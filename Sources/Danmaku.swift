@@ -294,13 +294,13 @@ enum DanmakuTitle {
         var total = 0, current = 0
         for ch in s {
             if let d = cnDigits[ch], d < 10 { current = d}
-            else if ch == "十" { total += (current == 0? 1: current) * 10; current = 0}
-            else if ch == "百" { total += (current == 0? 1: current) * 100; current = 0}
+            else if ch == "十" { total += (current == 0 ? 1 : current) * 10; current = 0}
+            else if ch == "百" { total += (current == 0 ? 1 : current) * 100; current = 0}
             else if ch == "零" { current = 0}
             else { return nil}
         }
         let v = total + current
-        return v > 0? v: nil
+        return v > 0 ? v : nil
     }
 }
 
@@ -359,7 +359,7 @@ final class DanmakuController: ObservableObject {
                  identity: String = "") {
         // identity 带模块/剧/线路/集唯一键：同名同集号的不同剧不得共用 lastKey 串弹幕
         let key = "\(identity)|\(title)|\(episodeIndex)|\(isLive)|\(providedURL ?? "")"
-        guard key!= lastKey else { return}
+        guard key != lastKey else { return}
         lastKey = key
         queryTitle = title
         self.episodeIndex = episodeIndex
@@ -495,7 +495,7 @@ final class DanmakuController: ObservableObject {
         ?? (UserDefaults.standard.object(forKey: memoryKey) as? Int)
         if let animeId = remembered {
             let stub = DanmakuAnime(id: animeId, title: DanmakuTitle.searchKeyword(queryTitle))
-            if await loadFromAnime(stub, gen: gen, manual: manualAnimeId!= nil) { return}
+            if await loadFromAnime(stub, gen: gen, manual: manualAnimeId != nil) { return}
             guard gen == generation else { return}
             // 记住的取不到（集越界等）落搜索，不静默
         }
@@ -568,7 +568,7 @@ final class DanmakuController: ObservableObject {
         items = loaded
         matchedAnimeId = anime.id
         candidates = []
-        sourceText = manual? "手动匹配": "自动匹配"
+        sourceText = manual ? "手动匹配" : "自动匹配"
         statusText = "已匹配《\(anime.title)》第 \(episodeNumber) 集 · \(loaded.count) 条"
         return true
     }
@@ -629,9 +629,9 @@ struct DanmakuOverlay: View {
         var i = lo
         while i < items.count, items[i].time <= currentTime {
             let it = items[i]
-            let dur = (it.mode == 4 || it.mode == 5)? fixedDur: scrollDur
+            let dur = (it.mode == 4 || it.mode == 5) ? fixedDur : scrollDur
             if currentTime < it.time + dur,
-            words.isEmpty ||!words.contains(where: { it.text.contains($0)}) {
+            words.isEmpty || !words.contains(where: { it.text.contains($0)}) {
                 visible.append(it)
             }
             i += 1
@@ -648,7 +648,7 @@ struct DanmakuOverlay: View {
             if it.mode == 5 || it.mode == 4 {
                 guard controller.fixedOn else { continue}
                 let isTop = it.mode == 5
-                var free = isTop? topLaneFreeAt: bottomLaneFreeAt
+                var free = isTop ? topLaneFreeAt : bottomLaneFreeAt
                 guard let lane = free.firstIndex(where: { $0 <= it.time}) else { continue}
                 free[lane] = it.time + fixedDur
                 if isTop { topLaneFreeAt = free} else { bottomLaneFreeAt = free}
@@ -696,7 +696,7 @@ struct DanmakuPanel: View {
                         Toggle("弹幕开关", isOn: $controller.isOn).foregroundStyle(.white)
                         Text("当前 \(controller.items.count) 条 · \(controller.sourceText)")
                         .font(.caption).foregroundStyle(.white.opacity(0.7))
-                        Text(controller.isLoading? "匹配中…": controller.statusText)
+                        Text(controller.isLoading ? "匹配中…" : controller.statusText)
                         .font(.caption).foregroundStyle(.white.opacity(0.7))
                         if let msg = controller.panelMessage {
                             Text(msg).font(.caption).foregroundStyle(.orange)
@@ -727,7 +727,7 @@ struct DanmakuPanel: View {
                         HStack {
                             TextField("搜索弹幕（剧名）", text: $keyword)
                             .textFieldStyle(.roundedBorder)
-                            Button(controller.searching? "搜索中": "搜索") {
+                            Button(controller.searching ? "搜索中" : "搜索") {
                                 controller.search(keyword: keyword)
                             }
                             .foregroundStyle(.white)
@@ -785,7 +785,7 @@ struct DanmakuPanel: View {
                 .foregroundStyle(.white)
                 .padding(.horizontal, 10).padding(.vertical, 6)
                 .background(selection.wrappedValue == idx
-                ? Theme.accent: Color.white.opacity(0.12),
+                ? Theme.accent : Color.white.opacity(0.12),
                 in: Capsule())
             }
         }
@@ -813,7 +813,7 @@ struct DanmakuPanel: View {
             }
             .padding(12)
             .background(controller.matchedAnimeId == anime.id
-            ? Theme.accent: Color.white.opacity(0.12),
+            ? Theme.accent : Color.white.opacity(0.12),
             in: RoundedRectangle(cornerRadius: Theme.Radius.m))
         }
     }
