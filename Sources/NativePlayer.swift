@@ -69,14 +69,14 @@ final class NativePlayerCoordinator: NSObject, ObservableObject, AVPictureInPict
     private(set) var wantsPlayback = false
     private var isLivePlayback = false
     private var lastBufferSeconds: Double = 60
-    private let interruptionMonitor = PlaybackInterruptionMonitor()
+    private let interruptionMonitor = MainActor.assumeIsolated { PlaybackInterruptionMonitor() }
     private var resumeSnapshot: (position: Double, wasPlaying: Bool)?
     private var resumeAttempts = 0
     private var resumeTask: Task<Void, Never>?
     // 断网/中断期间 item.failed 不立刻触发回退降档：等恢复先重建，
     // 重建仍失败才走 onFailure。否则切个网就被降内核/错误页困死。
     private var pendingFailureDuringInterruption = false
-    var isInterruptionSuppressed: Bool { interruptionMonitor.suppressesWatchdog }
+    var isInterruptionSuppressed: Bool { MainActor.assumeIsolated { interruptionMonitor.suppressesWatchdog } }
 
     var pipSupported: Bool { AVPictureInPictureController.isPictureInPictureSupported() }
     // 看门狗抑制判据：小窗活跃时进度冻结多半是小窗里暂停/系统挂起，不许误判卡死切内核
@@ -244,13 +244,15 @@ final class NativePlayerCoordinator: NSObject, ObservableObject, AVPictureInPict
     // MARK: 外界干扰恢复（BUG-21）
 
     private func startInterruptionMonitor() {
-        interruptionMonitor.onBegan = { [weak self] reason in
-            self?.handleInterruptionBegan(reason)
+        MainActor.assumeIsolated {
+            interruptionMonitor.onBegan = { [weak self] reason in
+                self?.handleInterruptionBegan(reason)
+            }
+            interruptionMonitor.onResume = { [weak self] reason in
+                self?.handleInterruptionResume(reason)
+            }
+            interruptionMonitor.start()
         }
-        interruptionMonitor.onResume = { [weak self] reason in
-            self?.handleInterruptionResume(reason)
-        }
-        interruptionMonitor.start()
     }
 
     private func handleInterruptionBegan(_ reason: PlaybackInterruptionReason) {
@@ -435,7 +437,7 @@ final class NativePlayerCoordinator: NSObject, ObservableObject, AVPictureInPict
         pause()
         resumeTask?.cancel(); resumeTask = nil
         resumeSnapshot = nil
-        interruptionMonitor.stop()
+        MainActor.assumeIsolated { interruptionMonitor.stop() }
         pipController?.delegate = nil
         pipController = nil
         pipLayer = nil
