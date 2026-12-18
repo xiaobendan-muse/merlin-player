@@ -1,6 +1,6 @@
 name: MerlinPlayer
 options:
-  bundleIdPrefix: com.merlin
+  bundleIdPrefix: com.xiaobendan
   deploymentTarget:
     iOS: "17.4"
 packages:
@@ -18,7 +18,7 @@ targets:
         product: AetherEngine
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.merlin.aetherkit
+        PRODUCT_BUNDLE_IDENTIFIER: com.xiaobendan.aetherkit
         SWIFT_VERSION: "6.0"
         CODE_SIGNING_ALLOWED: NO
         CODE_SIGNING_REQUIRED: NO
@@ -40,7 +40,7 @@ targets:
       - framework: CoreFoundation.framework
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.merlin.remuxkit
+        PRODUCT_BUNDLE_IDENTIFIER: com.xiaobendan.remuxkit
         CLANG_C_LANGUAGE_STANDARD: gnu17
         CODE_SIGNING_ALLOWED: NO
         CODE_SIGNING_REQUIRED: NO
@@ -82,9 +82,9 @@ targets:
     info:
       path: Sources/Info.plist
       properties:
-        CFBundleDisplayName: MerlinPlayer
-        CFBundleShortVersionString: "1.1.18"
-        CFBundleVersion: "31"
+        CFBundleDisplayName: 小笨蛋播放器
+        CFBundleShortVersionString: "0.1.0"
+        CFBundleVersion: "1"
         UILaunchStoryboardName: ""
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
@@ -96,9 +96,9 @@ targets:
           - audio
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.merlin.player
-        MARKETING_VERSION: "1.1.18"
-        CURRENT_PROJECT_VERSION: "31"
+        PRODUCT_BUNDLE_IDENTIFIER: com.xiaobendan.player
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
         SWIFT_VERSION: "5.0"
         SWIFT_OBJC_BRIDGING_HEADER: Sources/BridgingHeader.h
         ENABLE_BITCODE: NO

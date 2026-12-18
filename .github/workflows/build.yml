@@ -52,18 +52,18 @@ jobs:
           mkdir -p Payload
           cp -R "$APP" Payload/
           if find Payload -type f ! -perm -u+w | grep -q .; then echo "::error::IPA contains read-only files; signing tools cannot rewrite them"; find Payload -type f ! -perm -u+w; exit 1; fi
-          zip -qry MerlinPlayer.ipa Payload
-          ls -lh MerlinPlayer.ipa
+          zip -qry XiaobendanPlayer.ipa Payload
+          ls -lh XiaobendanPlayer.ipa
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: MerlinPlayer-ipa
-          path: MerlinPlayer.ipa
+          name: XiaobendanPlayer-ipa
+          path: XiaobendanPlayer.ipa
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="build-${{ github.run_number }}"
-          gh release create "$TAG" MerlinPlayer.ipa \
-            --title "MerlinPlayer $TAG" \
-            --notes "未签名 IPA，自签安装。Aether / 重封装内核 + Hamo JS 模块宿主。"
+          gh release create "$TAG" XiaobendanPlayer.ipa \
+            --title "小笨蛋播放器 $TAG" \
+            --notes "小笨蛋播放器 0.1.0，未签名 IPA，自签安装。基于朋友授权 fork 的 MerlinPlayer，含 Hamo JS 模块、猫源、Emby 与多播放内核；已修只读框架导致 LCSign 签名失败的问题。"
