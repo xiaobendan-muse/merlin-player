@@ -28,13 +28,26 @@ enum PlaybackInterruptionReason {
     case networkLost
 }
 
-@MainActor
-final class PlaybackInterruptionMonitor {
+// 不标 @MainActor：调用方 NativePlayerCoordinator/Remux 视图均为非隔离上下文
+// （run #277 实锤 init/onBegan/start/stop/suppressesWatchdog 全报隔离错误）。
+// 线程口径：通知观察者 queue=.main 且处理统一 hop @MainActor，NWPath 回调
+// 同样 hop，start/stop 只在主线程 UI 上下文调用；isInterrupted/isNetworkDown
+// 另加锁，因为看门狗在非主线程读 suppressesWatchdog。
+final class PlaybackInterruptionMonitor: @unchecked Sendable {
+    private let flagLock = NSLock()
+    private var _isInterrupted = false
+    private var _isNetworkDown = false
+    private var isInterrupted: Bool {
+        get { flagLock.lock(); defer { flagLock.unlock() }; return _isInterrupted }
+        set { flagLock.lock(); _isInterrupted = newValue; flagLock.unlock() }
+    }
+    private var isNetworkDown: Bool {
+        get { flagLock.lock(); defer { flagLock.unlock() }; return _isNetworkDown }
+        set { flagLock.lock(); _isNetworkDown = newValue; flagLock.unlock() }
+    }
     var onBegan: ((PlaybackInterruptionReason) -> Void)?
     var onResume: ((PlaybackInterruptionReason) -> Void)?
 
-    private(set) var isInterrupted = false
-    private(set) var isNetworkDown = false
     private var pausedByRouteChange = false
     private var observers: [NSObjectProtocol] = []
     private var pathMonitor: NWPathMonitor?

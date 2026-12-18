@@ -7,8 +7,11 @@ import UIKit
 
 // BUG-21 网络切换监听（AetherKit 独立 target，不能引主模块监听器，同口径实现）：
 // 断网置 networkDown 抑制回退看门狗，恢复 tick+1 触发视图退避重连/重建。
-@MainActor
-final class AetherNetworkMonitor: ObservableObject {
+// 不标 @MainActor：@StateObject 初始化在非隔离上下文，Swift 6 会报
+// main actor-isolated initializer 错误（主模块同类 run #277 实锤）。
+// @Published 只在 pathUpdateHandler 的 @MainActor hop 里改，start/stop
+// 只在视图 onAppear/onDisappear（主线程）调用。
+final class AetherNetworkMonitor: ObservableObject, @unchecked Sendable {
     @Published private(set) var isDown = false
     @Published private(set) var restoredTick = 0
     private var monitor: NWPathMonitor?
