@@ -298,7 +298,8 @@ struct RexOverlay: View {
         UIApplication.shared.connectedScenes
             .compactMap { $0 as? UIWindowScene }.first?.windows.first?.safeAreaInsets ?? .zero
     }
-    private var topInset: CGFloat { max(12, windowSafeArea.top + 4) }
+    // 内嵌竖屏小窗在状态栏下方，顶栏只需小边距；按全屏安全区加会把按钮顶出窗外被裁
+    private var topInset: CGFloat { windowSafeArea.top > 20 ? 8 : max(12, windowSafeArea.top + 4) }
     private var clockText: String {
         let f = DateFormatter(); f.dateFormat = "HH:mm"
         return f.string(from: Date())
