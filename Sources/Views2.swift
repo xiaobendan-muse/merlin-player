@@ -2143,7 +2143,7 @@ struct PlaybackSettingsView: View {
     @AppStorage(SettingsKey.bufferSeconds) private var bufferSeconds = 60.0
     @AppStorage(SettingsKey.autoPiP) private var autoPiP = true
     @AppStorage("showShortcuts") private var showShortcuts = false
-    @AppStorage("seekSeconds") private var seekSeconds = 15
+    @AppStorage("seekSeconds") private var seekSeconds = 10
     @AppStorage("controlHide") private var controlHide = 5
     @AppStorage(SettingsKey.defaultKernel) private var defaultKernel = "auto"
     @AppStorage(SettingsKey.remuxMaxBitrate) private var remuxMaxBitrate = 0.0
@@ -2293,7 +2293,7 @@ struct SettingsView: View {
     @AppStorage(SettingsKey.autoPiP) private var autoPiP = true
     @AppStorage("danmakuOn") private var danmakuOn = true
     @AppStorage("showShortcuts") private var showShortcuts = false
-    @AppStorage("seekSeconds") private var seekSeconds = 15
+    @AppStorage("seekSeconds") private var seekSeconds = 10
     @AppStorage("controlHide") private var controlHide = 5
     @AppStorage(SettingsKey.defaultKernel) private var defaultKernel = "auto"
     @AppStorage(SettingsKey.remuxMaxBitrate) private var remuxMaxBitrate = 0.0
@@ -3602,7 +3602,7 @@ struct MerlinPlayerView: View {
     @AppStorage(SettingsKey.longPressRate) private var longPressRate = 2.0
     @AppStorage(SettingsKey.doubleTapAction) private var doubleTapAction = "playPause"
     @AppStorage(SettingsKey.brightnessVolumeGesture) private var brightnessVolumeGesture = true
-    @AppStorage("seekSeconds") private var seekSeconds = 15
+    @AppStorage("seekSeconds") private var seekSeconds = 10
     @State private var rateBeforeLongPress: Float? = nil
     @Environment(\.dismiss) private var dismiss
 
@@ -4271,16 +4271,11 @@ enum OrientationResolver {
         apply(.portrait)
     }
     static func toggleFullscreen() {
+        // 手动旋转按钮恒翻转（映匣口径：旋转钮仍可旋转正在播放的视频）；
+        // 「全屏方向」只管自动进全屏的方向，见 autoRotate。
         manualOverride = true
-        if isLandscape { apply(.portrait); return }
-        // 进全屏按设置方向：横屏恒横、竖屏恒竖、自动按视频横竖（未知尺寸默认横）
-        switch fullscreenDirection {
-        case "portrait": apply(.portrait)
-        case "landscape": apply(.landscape)
-        default:
-            let s = lastVideoSize
-            apply(s.width > 0 && s.width <= s.height ? .portrait : .landscape)
-        }
+        inlineMode = false
+        apply(isLandscape ? .portrait : .landscape)
     }
     static func autoRotate(videoSize: CGSize) {
         guard !manualOverride, videoSize.width > 0, videoSize.height > 0 else { return }

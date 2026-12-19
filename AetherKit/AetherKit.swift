@@ -194,7 +194,7 @@ struct AetherTrialView: View {
     @State private var panel: String? = nil
     @State private var scrubTime: Double? = nil
     @AppStorage("showShortcuts") private var showShortcuts = false
-    @AppStorage("seekSeconds") private var seekSeconds = 15
+    @AppStorage("seekSeconds") private var seekSeconds = 10
     // 手势设置（播放设置「手势」区，四内核同键）
     @AppStorage("settings.longPressRate") private var longPressRate = 2.0
     @AppStorage("settings.doubleTapAction") private var doubleTapAction = "playPause"

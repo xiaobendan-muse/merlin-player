@@ -173,7 +173,7 @@ private struct FSPlayerTrialView: View {
     @State private var selectedExternal: Int? = nil
     @State private var mountedExternal = false
     @AppStorage("showShortcuts") private var showShortcuts = false
-    @AppStorage("seekSeconds") private var seekSeconds = 15
+    @AppStorage("seekSeconds") private var seekSeconds = 10
     // 手势设置（播放设置「手势」区，四内核同键）
     @AppStorage("settings.longPressRate") private var longPressRate = 2.0
     @AppStorage("settings.doubleTapAction") private var doubleTapAction = "playPause"

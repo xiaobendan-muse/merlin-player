@@ -22,7 +22,7 @@ struct RexOverlay: View {
     // 拖动进度条时只更新本地预览值，松手才 seek 一次。
     @State private var scrubTime: Double? = nil
     @AppStorage("showShortcuts") private var showShortcuts = false
-    @AppStorage("seekSeconds") private var seekSeconds = 15
+    @AppStorage("seekSeconds") private var seekSeconds = 10
 
     var body: some View {
         ZStack(alignment: .bottomTrailing) {
