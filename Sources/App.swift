@@ -1668,9 +1668,22 @@ struct DetailView: View {
 struct PlayerPage: View {
     let module: JSModule
     let detail: DetailResult
-    let source: DetailResult.Source
+    // 外部传入的线路/集（详情选集改它）；内部 @State 跟随同步换流。
+    // 旧版 episode 是 @State 初值，父级改 episodeIndex 后 @State 不更新，
+    // .id 在 AnyView 里又不保证重建 → 换集仍播第1集。
+    let externalSource: DetailResult.Source
+    let externalEpisode: DetailResult.Episode
+    @State var source: DetailResult.Source
     @State var episode: DetailResult.Episode
     var sourceItem: Item? = nil
+    init(module: JSModule, detail: DetailResult, source: DetailResult.Source,
+         episode: DetailResult.Episode, sourceItem: Item? = nil, inlineEmbedded: Bool = false) {
+        self.module = module; self.detail = detail
+        self.externalSource = source; self.externalEpisode = episode
+        _source = State(initialValue: source)
+        _episode = State(initialValue: episode)
+        self.sourceItem = sourceItem; self.inlineEmbedded = inlineEmbedded
+    }
     // 内嵌小窗模式（详情顶部自动播放）：不自动全屏，点全屏钮才全屏
     var inlineEmbedded = false
     @State private var resolved: ResolveResult?
@@ -1877,6 +1890,17 @@ struct PlayerPage: View {
                                        poster: (detail.poster?.isEmpty == false ? detail.poster : sourceItem?.poster),
                                        progressKey: "\(module.id)|\(detail.id)|\(source.id)|\(episode.id)|\(episode.name)", moduleId: module.id, itemId: sourceItem?.id ?? detail.id, itemRef: sourceItem?.ref)
             await resolve()
+        }
+        .onChange(of: externalEpisode) { _, newEp in
+            guard newEp.id != episode.id || newEp.name != episode.name else { return }
+            episode = newEp
+            Task { await resolve() }
+        }
+        .onChange(of: externalSource) { _, newSource in
+            guard newSource.id != source.id else { return }
+            source = newSource
+            episode = externalEpisode
+            Task { await resolve() }
         }
         .onAppear {
             // 卡顿记忆：本线路某内核卡过，下次直达替代内核跳过卡顿档；

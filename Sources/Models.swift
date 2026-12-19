@@ -129,7 +129,7 @@ extension KeyedDecodingContainer {
     // genres 兼容：数组 ["剧情"] / 字符串 "剧情,爱情" / type/category/genre 单字段
     func flexGenres(_ keys: [Key]) -> [String]? {
         for k in keys {
-            if let arr = try? decodeIfPresent([String].self, forKey: k), let arr, !arr.isEmpty { return arr }
+            if let arr = (try? decodeIfPresent([String].self, forKey: k)) ?? nil, !arr.isEmpty { return arr }
             if let str = flexString(k), !str.isEmpty {
                 let parts = str.split(whereSeparator: { ",，/、|".contains($0) }).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
                 if !parts.isEmpty { return parts }
