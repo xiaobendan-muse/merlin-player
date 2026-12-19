@@ -1187,6 +1187,44 @@ struct PosterImage: View {
             failedURL = s
         }
     }
+    private func loadLazyImage(s: String, module: JSModule) async {
+        if lazyData?.url != s { lazyData = nil }
+        let cacheKey = (module.id + "|" + s) as NSString
+        if let cached = Self.lazyCache.object(forKey: cacheKey) {
+            let data = cached as Data
+            if UIImage(data: data) != nil { lazyData = (s, data) }
+            else if !Task.isCancelled, normalized == s { failedURL = s }
+            return
+        }
+        struct LazyResult: Codable { var mimeType: String?; var base64: String }
+        let lazyDeclared = module.capabilities.map { $0.contains("lazyImage") } ?? true
+        var data: Data? = nil
+        if lazyDeclared {
+            let r: LazyResult? = try? await JSModuleHost(module: module)
+                .call("lazyImage", params: ["address": s])
+            if let r { data = Data(base64Encoded: r.base64) }
+        }
+        if let data, UIImage(data: data) != nil {
+            Self.lazyCache.setObject(data as NSData, forKey: cacheKey, cost: data.count)
+            if !Task.isCancelled, normalized == s {
+                withAnimation(Theme.Motion.fast) { lazyData = (s, data) }
+            }
+        } else if !Task.isCancelled, normalized == s {
+            failedURL = s
+        }
+    }
+    private func loadHTTPImage(s: String, parsed: (url: URL, headers: [String: String])) async {
+        if decodedImage?.url != s { decodedImage = nil }
+        let cacheKey = (module?.id ?? "") + "|" + (baseURL ?? "") + "|" + s
+        let ui = await Self.fetchImage(key: cacheKey, url: parsed.url, headers: parsed.headers)
+        if let ui {
+            if !Task.isCancelled, normalized == s {
+                withAnimation(Theme.Motion.fast) { decodedImage = (s, ui) }
+            }
+        } else if !Task.isCancelled, normalized == s {
+            failedURL = s
+        }
+    }
     @ViewBuilder private var mainBody: some View {
         if let s = normalized, s.hasPrefix("fengproxy://"), let module {
             // 映匣 getProxy 封面：回调模块 proxy(params) 拿图，与 lazyImage 同缓存/兜底
@@ -1208,30 +1246,7 @@ struct PosterImage: View {
                         .transition(.opacity)
                 } else { placeholder }
             }
-            .task(id: module.id + "|" + s) {
-                if lazyData?.url != s { lazyData = nil }
-                // 缓存键带模块 id：不同模块同名 image:// 地址不串图
-                if let cached = Self.lazyCache.object(forKey: (module.id + "|" + s) as NSString) {
-                    if UIImage(data: cached as Data) != nil { lazyData = (s, cached as Data) }
-                    else if !Task.isCancelled, normalized == s { failedURL = s }
-                    return
-                }
-                struct LazyResult: Codable { var mimeType: String?; var base64: String }
-                // capabilities 已声明且无 lazyImage：不白调（未声明的存量模块照调）
-                let lazyDeclared = module.capabilities.map { $0.contains("lazyImage") } ?? true
-                if lazyDeclared,
-                   let r: LazyResult = try? await JSModuleHost(module: module)
-                    .call("lazyImage", params: ["address": s]),
-                   let data = Data(base64Encoded: r.base64),
-                   UIImage(data: data) != nil {
-                    Self.lazyCache.setObject(data as NSData, forKey: (module.id + "|" + s) as NSString,
-                                             cost: data.count)
-                    // 旧任务迟到回写校验：url 已变或任务已取消不写
-                    if !Task.isCancelled, normalized == s { withAnimation(Theme.Motion.fast) { lazyData = (s, data) } }
-                } else if !Task.isCancelled, normalized == s {
-                    failedURL = s // lazyImage 失败走兜底链，不停在占位
-                }
-            }
+            .task(id: module.id + "|" + s) { await loadLazyImage(s: s, module: module) }
         } else if let s = normalized, s.hasPrefix("data:image"),
                   let comma = s.firstIndex(of: ","),
                   let data = Data(base64Encoded: String(s[s.index(after: comma)...])),
@@ -1252,17 +1267,7 @@ struct PosterImage: View {
                 } else { placeholder }
             }
             .task(id: (module?.id ?? "") + "|" + (baseURL ?? "") + "|" + s) {
-                if decodedImage?.url != s { decodedImage = nil }
-                // 缓存键含 module/base：同相对地址不同源不串图
-                let cacheKey = (module?.id ?? "") + "|" + (baseURL ?? "") + "|" + s
-                if let ui = await Self.fetchImage(key: cacheKey, url: parsed.url,
-                                                  headers: parsed.headers) {
-                    if !Task.isCancelled, normalized == s {
-                        withAnimation(Theme.Motion.fast) { decodedImage = (s, ui) }
-                    }
-                } else if !Task.isCancelled, normalized == s {
-                    failedURL = s // 网络/状态码/解码失败走兜底链，不停在破图占位
-                }
+                await loadHTTPImage(s: s, parsed: parsed)
             }
         } else {
             placeholder
