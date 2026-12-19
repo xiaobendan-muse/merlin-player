@@ -34,8 +34,15 @@ struct RexOverlay: View {
                 Spacer().allowsHitTesting(false)
                 centerControls
                 Spacer().allowsHitTesting(false)
-                bottomBar
-                if !isLive { progressBar }
+                VStack(spacing: 0) {
+                    bottomBar
+                    if !isLive { progressBar }
+                }
+                .padding(.vertical, 4)
+                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 22))
+                .overlay(RoundedRectangle(cornerRadius: 22).stroke(.white.opacity(0.18), lineWidth: 0.5))
+                .shadow(color: .black.opacity(0.25), radius: 12, y: 4)
+                .padding(.horizontal, 12).padding(.bottom, 8)
             }
             .background(
                 LinearGradient(colors: [.black.opacity(0.45), .clear, .clear, .black.opacity(0.45)],

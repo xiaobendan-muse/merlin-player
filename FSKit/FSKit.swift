@@ -386,8 +386,15 @@ private struct FSPlayerTrialView: View {
             centerControls
             Spacer()
             // 与 Aether/原生同序：底栏在前、进度条贴底，切内核控件不上下跳
-            bottomBar
-            if !isLive { progressBar }
+            VStack(spacing: 0) {
+                bottomBar
+                if !isLive { progressBar }
+            }
+            .padding(.vertical, 4)
+            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 22))
+            .overlay(RoundedRectangle(cornerRadius: 22).stroke(.white.opacity(0.18), lineWidth: 0.5))
+            .shadow(color: .black.opacity(0.25), radius: 12, y: 4)
+            .padding(.horizontal, 4).padding(.bottom, 4)
         }
         .padding(.top, inline ? 8 : max(12, (UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first?.windows.first?.safeAreaInsets.top ?? 0) + 4))
         .padding(.bottom, max(12, geo.safeAreaInsets.bottom + 4))
