@@ -1113,7 +1113,7 @@ struct TMDBDetailView: View {
                         Text("资源").font(.title3.bold())
                         if matching { ProgressView().controlSize(.small) }
                         Spacer()
-                        Text("已搜 \(searchedModules)/\(store.modules.filter { UserDefaults.standard.object(forKey: "match.module.\($0.id)") as? Bool ?? true }.count) 个模块")
+                        Text("已搜 \(searchedModules)/\(store.modules.filter { MatchScope.includes(moduleId: $0.id) }.count) 个模块")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                     if !embyDiag.isEmpty {
@@ -1471,7 +1471,7 @@ struct TMDBDetailView: View {
 
     private func matchEmby() async {
         let gen = matchGen
-        guard UserDefaults.standard.object(forKey: "match.emby") as? Bool ?? true else { return }
+        guard MatchScope.includesEmby() else { return }
         var found = 0, total = 0
         for server in embyStore.servers {
             let client = EmbyClient(server: server)
@@ -1515,9 +1515,7 @@ struct TMDBDetailView: View {
     }
 
     private func matchModules() async {
-        let enabled = store.enabledModules.filter {
-            UserDefaults.standard.object(forKey: "match.module.\($0.id)") as? Bool ?? true
-        }
+        let enabled = store.enabledModules.filter { MatchScope.includes(moduleId: $0.id) }
         guard !enabled.isEmpty else { matching = false; return }
         let gen = matchGen
         matching = true
@@ -1855,15 +1853,156 @@ struct MatchToggleRow: View {
     }
 }
 
+
+// MARK: - 搜索范围（自动匹配，借映匣形态重写）
+// 两种模式：排除未勾选（默认，勾选=参与，旧 match.* 开关口径）/
+// 只搜索勾选的（白名单，勾选集合存 match.optin）。
+// 控制对象：首页 TMDB 详情页自动匹配播放源（matchModules/matchEmby），
+// 不影响点播源手动进模块与全局搜索。
+enum MatchScope {
+    static var optInMode: Bool {
+        UserDefaults.standard.string(forKey: "settings.matchMode") == "optin"
+    }
+    static var optInIds: Set<String> {
+        Set(UserDefaults.standard.stringArray(forKey: "match.optin") ?? [])
+    }
+    static func includes(moduleId: String) -> Bool {
+        if optInMode { return optInIds.contains(moduleId) }
+        return UserDefaults.standard.object(forKey: "match.module.\(moduleId)") as? Bool ?? true
+    }
+    static func includesEmby() -> Bool {
+        if optInMode { return optInIds.contains("__emby") }
+        return UserDefaults.standard.object(forKey: "match.emby") as? Bool ?? true
+    }
+    static func setIncluded(moduleId: String, _ on: Bool) {
+        if optInMode {
+            var ids = optInIds
+            if on { ids.insert(moduleId) } else { ids.remove(moduleId) }
+            UserDefaults.standard.set(Array(ids), forKey: "match.optin")
+        } else {
+            UserDefaults.standard.set(on, forKey: "match.module.\(moduleId)")
+        }
+    }
+    static func setEmbyIncluded(_ on: Bool) {
+        if optInMode {
+            var ids = optInIds
+            if on { ids.insert("__emby") } else { ids.remove("__emby") }
+            UserDefaults.standard.set(Array(ids), forKey: "match.optin")
+        } else {
+            UserDefaults.standard.set(on, forKey: "match.emby")
+        }
+    }
+}
+
+struct SearchScopeView: View {
+    @EnvironmentObject var store: ModuleStore
+    @Environment(\.dismiss) var dismiss
+    @AppStorage("settings.matchMode") private var matchMode = "exclude"
+    @State private var refresh = 0
+
+    private var groups: [(id: String, name: String, modules: [JSModule])] {
+        var out: [(String, String, [JSModule])] = []
+        for sub in store.subscriptions.sorted(by: { $0.sortOrder < $1.sortOrder }) {
+            let mods = store.modules(in: sub)
+            if !mods.isEmpty { out.append((sub.id, sub.name, mods)) }
+        }
+        let standalone = store.modules.filter { m in
+            guard let sid = m.subscriptionId else { return true }
+            return !store.subscriptions.contains { $0.id == sid }
+        }
+        if !standalone.isEmpty { out.append(("__standalone", "未分组模块", standalone)) }
+        return out
+    }
+    private var totalCount: Int { store.modules.count + 1 }
+    private var includedCount: Int {
+        _ = refresh
+        return store.modules.filter { MatchScope.includes(moduleId: $0.id) }.count
+            + (MatchScope.includesEmby() ? 1 : 0)
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Text("勾选的源参与首页 TMDB 详情页的自动匹配搜索，未勾选的不参与。点播源里手动进模块、全局搜索不受影响。")
+                        .font(.footnote).foregroundStyle(.secondary)
+                    Picker("模式", selection: $matchMode) {
+                        Text("排除未勾选").tag("exclude")
+                        Text("只搜索勾选的").tag("optin")
+                    }
+                    .pickerStyle(.segmented)
+                    .onChange(of: matchMode) { _ in refresh += 1 }
+                    HStack {
+                        Text("搜索范围")
+                        Spacer()
+                        Text("搜索 \(includedCount)/\(totalCount) 个源")
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                Section("源") {
+                    scopeRow(title: "Emby", included: MatchScope.includesEmby()) {
+                        MatchScope.setEmbyIncluded($0); refresh += 1
+                    }
+                    ForEach(groups, id: \.id) { group in
+                        NavigationLink {
+                            Form {
+                                Section(group.name) {
+                                    ForEach(group.modules) { m in
+                                        scopeRow(title: m.name,
+                                                 included: MatchScope.includes(moduleId: m.id)) {
+                                            MatchScope.setIncluded(moduleId: m.id, $0)
+                                            refresh += 1
+                                        }
+                                    }
+                                }
+                            }
+                            .navigationTitle(group.name)
+                            .navigationBarTitleDisplayMode(.inline)
+                        } label: {
+                            HStack {
+                                Text(group.name).lineLimit(1)
+                                Spacer()
+                                Text("\(group.modules.filter { MatchScope.includes(moduleId: $0.id) }.count)/\(group.modules.count)")
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+            }
+            .navigationTitle("搜索范围")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { dismiss() }
+                }
+            }
+        }
+    }
+
+    private func scopeRow(title: String, included: Bool,
+                          set: @escaping (Bool) -> Void) -> some View {
+        Button {
+            set(!included)
+        } label: {
+            HStack {
+                Image(systemName: included ? "checkmark.circle.fill" : "circle")
+                    .foregroundStyle(included ? Theme.accent : .secondary)
+                Text(title).foregroundStyle(.primary).lineLimit(1)
+                Spacer()
+            }
+        }
+        .buttonStyle(.plain)
+    }
+}
+
 struct SettingsView: View {
     @EnvironmentObject var store: ModuleStore
     private var matchModulesList: [JSModule] { store.modules }
     private var matchEnabledCount: Int {
-        let emby = (UserDefaults.standard.object(forKey: "match.emby") as? Bool ?? true) ? 1 : 0
-        return emby + matchModulesList.filter {
-            UserDefaults.standard.object(forKey: "match.module.\($0.id)") as? Bool ?? true
-        }.count
+        matchModulesList.filter { MatchScope.includes(moduleId: $0.id) }.count
+            + (MatchScope.includesEmby() ? 1 : 0)
     }
+    @State private var showSearchScope = false
     // 环境变量行 = 导入模块 env 声明聚合（custom.* 与非网盘 cookies.*），
     // 不是宿主预置；八家网盘 cookies.* 在网盘页填，不在这里重复。
     private var envKeySources: [(key: String, sources: [String])] {
@@ -1961,26 +2100,15 @@ struct SettingsView: View {
                             Text("\(envKeySources.count) 项").foregroundStyle(.secondary)
                         }
                     }
-                    NavigationLink {
-                        Form {
-                            Section {
-                                Text("自动匹配是给首页 TMDB 详情页用的：打开一部片时，自动去开着的模块和 Emby 里搜同名资源挂到详情页「资源」区。关掉某个模块，它就不参与这种自动搜索（点播源里手动进模块不受影响，全局搜索也不受影响）。模块多时关掉慢的/不常用的，详情页出资源更快。")
-                                    .font(.footnote).foregroundStyle(.secondary)
-                            }
-                            Section("自动匹配") {
-                                MatchToggleRow(title: "Emby", key: "match.emby")
-                                ForEach(matchModulesList) { m in
-                                    MatchToggleRow(title: m.name, key: "match.module.\(m.id)")
-                                }
-                            }
-                        }
-                        .navigationTitle("自动匹配")
-                        .navigationBarTitleDisplayMode(.inline)
+                    Button {
+                        showSearchScope = true
                     } label: {
                         HStack {
-                            Text("自动匹配")
+                            Text("搜索范围（自动匹配）").foregroundStyle(.primary)
                             Spacer()
-                            Text("\(matchEnabledCount) 个开启").foregroundStyle(.secondary)
+                            Text("\(matchEnabledCount) 个源参与").foregroundStyle(.secondary)
+                            Image(systemName: "chevron.right")
+                                .font(.caption).foregroundStyle(.secondary)
                         }
                     }
                 }
@@ -2012,6 +2140,7 @@ struct SettingsView: View {
             .scrollContentBackground(.hidden)
             .background(Theme.bg.ignoresSafeArea())
             .navigationTitle("设置")
+            .sheet(isPresented: $showSearchScope) { SearchScopeView() }
         }
     }
 }
