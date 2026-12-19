@@ -4479,7 +4479,11 @@ enum OrientationResolver {
     // 模块详情全屏层开/关：开才允许按全屏方向自动旋转
     static func setFullscreenCover(_ shown: Bool) {
         userEnteredFullscreen = shown
-        if shown { manualOverride = false }
+        if shown {
+            manualOverride = false
+            // 尺寸早已拿到、onChange 不再触发：进全屏当场按已知尺寸自动转
+            if lastVideoSize.width > 0 { autoRotate(videoSize: lastVideoSize) }
+        }
     }
     static func endPlayer(_ token: Int) {
         guard token != 0, token == currentGeneration else { return }
@@ -4495,12 +4499,14 @@ enum OrientationResolver {
     static func toggleFullscreen() {
         // 全屏钮是进横屏的唯一入口：进全屏按「全屏方向」设置转，
         // 再点退回竖屏小窗态（映匣口径：旋转钮仍可旋转正在播放的视频）
-        manualOverride = true
         inlineMode = false
         if userEnteredFullscreen {
+            manualOverride = true
             userEnteredFullscreen = false
             apply(.portrait)
         } else {
+            // 进全屏不算手动覆盖：之后尺寸变化仍自动跟转（旧版置 manual 后 auto 全被挡）
+            manualOverride = false
             userEnteredFullscreen = true
             switch fullscreenDirection {
             case "landscape": apply(.landscape)
