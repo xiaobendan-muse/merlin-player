@@ -32,8 +32,8 @@ struct RexOverlay: View {
                 Spacer().allowsHitTesting(false)
                 centerControls
                 Spacer().allowsHitTesting(false)
-                if !isLive { progressBar }
                 bottomBar
+                if !isLive { progressBar }
             }
             .background(
                 LinearGradient(colors: [.black.opacity(0.45), .clear, .clear, .black.opacity(0.45)],
@@ -63,12 +63,9 @@ struct RexOverlay: View {
     private var topBar: some View {
         GeometryReader { geo in
             HStack(spacing: 10) {
-                glassButton("xmark") { onClose() }
+                glassButton("chevron.left") { onClose() }
                     .accessibilityLabel("关闭")
-                Text(title).font(.headline).foregroundStyle(.white)
-                    .lineLimit(1).truncationMode(.tail)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .layoutPriority(-1)
+                Spacer()
                 if isLive {
                     Text("LIVE").font(.caption.bold()).foregroundStyle(.white).lineLimit(1).fixedSize()
                         .padding(.horizontal, 8).padding(.vertical, 3)
@@ -93,6 +90,32 @@ struct RexOverlay: View {
                 }
                 .accessibilityLabel("弹幕")
                 Menu {
+                    Button { onInteract(); onPanel("kernel") } label: {
+                        Label("内核", systemImage: "cpu")
+                    }
+                    Button { onInteract(); coordinator.aspectFill.toggle(); UserDefaults.standard.set(coordinator.aspectFill, forKey: SettingsKey.aspectFill) } label: {
+                        Label(coordinator.aspectFill ? "画面适应" : "画面填充", systemImage: "aspectratio")
+                    }
+                    if hasVariants {
+                        Button { onInteract(); onPanel("variants") } label: {
+                            Label(variantLabel, systemImage: "rectangle.on.rectangle")
+                        }
+                    }
+                    if hasEpisodes && !isLive {
+                        Button { onInteract(); onPanel("episodes") } label: {
+                            Label("选集", systemImage: "list.bullet")
+                        }
+                    }
+                    if let onNext, !isLive {
+                        Button { onInteract(); onNext() } label: {
+                            Label("下一集", systemImage: "forward.end")
+                        }
+                    }
+                    if !isLive {
+                        Button { onInteract(); onPanel("skip") } label: {
+                            Label("跳过片头 / 片尾", systemImage: "forward.frame")
+                        }
+                    }
                     Button { onInteract(); onRotate() } label: {
                         Label("旋转画面", systemImage: "rotate.right")
                     }
@@ -108,7 +131,7 @@ struct RexOverlay: View {
                         }
                     }
                 } label: {
-                    Image(systemName: "ellipsis").font(.headline.bold()).foregroundStyle(.white)
+                    Image(systemName: "gearshape").font(.headline.bold()).foregroundStyle(.white)
                         .frame(width: 44, height: 44)
                         .background(.ultraThinMaterial, in: Circle())
                         .overlay(Circle().stroke(.white.opacity(0.25), lineWidth: 0.5))
@@ -128,7 +151,7 @@ struct RexOverlay: View {
 
     private var centerControls: some View {
         HStack(spacing: 36) {
-            if showShortcuts && !isLive {
+            if !isLive {
                 glassButton("gobackward") {
                     onInteract()
                     coordinator.seek(time: TimeInterval(max(0, coordinator.currentTime - seekSeconds)))
@@ -146,7 +169,7 @@ struct RexOverlay: View {
                     .contentShape(Rectangle())
             }
             .accessibilityLabel(coordinator.isPaused ? "播放" : "暂停")
-            if showShortcuts && !isLive {
+            if !isLive {
                 glassButton("goforward") {
                     onInteract()
                     coordinator.seek(time: TimeInterval(coordinator.currentTime + seekSeconds))
@@ -159,8 +182,6 @@ struct RexOverlay: View {
     // 进度条：44 热区，拖动气泡定宽 140 跟随圆点并按实测宽钳制不出界，松手才 seek
     private var progressBar: some View {
         HStack(spacing: 10) {
-            Text(fmt(Int(scrubTime ?? Double(coordinator.currentTime))))
-                .font(.caption.monospacedDigit()).foregroundStyle(.white)
             GeometryReader { geo in
                 // 总时长未知（demuxer 也没探到）不许拉满冒充播完：比例 0、
                 // 右侧显 --:-- 明说拿不到；已知时按真实总时长算比例
@@ -207,47 +228,29 @@ struct RexOverlay: View {
                 }
             }
             .frame(height: 44)
-            Text(coordinator.totalTime > 0 ? fmt(coordinator.totalTime) : "--:--")
-                .font(.caption.monospacedDigit()).foregroundStyle(.white)
         }
         .padding(.horizontal, 16)
         .transition(.asymmetric(insertion: .move(edge: .bottom).combined(with: .opacity),
                                 removal: .move(edge: .bottom).combined(with: .opacity)))
     }
 
-    // 底栏 pill 固定顺序：内核/倍速/填充/清晰度/选集/下一集/跳过/全屏，与 Aether 页一致
+    // 底栏照映匣：左时间胶囊、右倍速+全屏；内核/填充/清晰度/选集/下一集/跳过进顶栏更多菜单
     private var bottomBar: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 10) {
-                Button { onInteract(); onPanel("kernel") } label: {
-                    pill(kernel == "auto" ? "自动" : kernel == "aether" ? "Aether" : kernel == "fsplayer" ? "FSPlayer" : kernel == "remux" ? "重封装" : kernel == "avplayer" ? "AV" : (kernel.isEmpty ? "内核" : kernel))
+        HStack(spacing: 10) {
+            Text("\(fmt(Int(coordinator.currentTime))) / \(coordinator.totalTime > 0 ? fmt(coordinator.totalTime) : "--:--")")
+                .font(.subheadline.monospacedDigit()).foregroundStyle(.white)
+                .padding(.horizontal, 14).padding(.vertical, 8)
+                .background(.ultraThinMaterial, in: Capsule())
+            Spacer()
+            if !isLive {
+                Button { onInteract(); setSpeed(!showSpeed) } label: {
+                    pill(coordinator.rate == 1 ? "倍速" : String(format: "%.2gx", coordinator.rate))
                 }
-                if !isLive {
-                    Button { onInteract(); setSpeed(!showSpeed) } label: {
-                        pill(coordinator.rate == 1 ? "倍速" : String(format: "%.2gx", coordinator.rate))
-                    }
-                }
-                Button { onInteract(); coordinator.aspectFill.toggle(); UserDefaults.standard.set(coordinator.aspectFill, forKey: SettingsKey.aspectFill) } label: {
-                    pill(coordinator.aspectFill ? "填充" : "适应")
-                }
-                if hasVariants {
-                    Button { onInteract(); onPanel("variants") } label: { pill(variantLabel) }
-                }
-                if hasEpisodes && !isLive {
-                    Button { onInteract(); onPanel("episodes") } label: { pill("选集") }
-                }
-                if let onNext, !isLive {
-                    Button { onInteract(); onNext() } label: { pill("下一集") }
-                }
-                if !isLive {
-                    Button { onInteract(); onPanel("skip") } label: { pill("跳过") }
-                }
-                glassButton("arrow.up.left.and.arrow.down.right") { onInteract(); onFullscreen() }
-                    .accessibilityLabel("全屏")
             }
-            .padding(.horizontal, 16)
+            glassButton("arrow.up.left.and.arrow.down.right") { onInteract(); onFullscreen() }
+                .accessibilityLabel("全屏")
         }
-        .padding(.bottom, 14)
+        .padding(.horizontal, 16)
         .transition(.asymmetric(insertion: .move(edge: .bottom).combined(with: .opacity),
                                 removal: .move(edge: .bottom).combined(with: .opacity)))
     }

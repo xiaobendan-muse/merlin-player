@@ -408,8 +408,8 @@ struct AetherTrialView: View {
                     Spacer()
                     centerControls
                     Spacer()
-                    if !isLive { progressBar }
                     bottomBar
+                    if !isLive { progressBar }
                 }
                 .padding(.top, max(12, geo.safeAreaInsets.top + 4))
                 .padding(.bottom, max(12, geo.safeAreaInsets.bottom + 4))
@@ -672,12 +672,9 @@ struct AetherTrialView: View {
     private var topBar: some View {
         GeometryReader { geo in
         HStack(spacing: 10) {
-            glassButton("xmark") { close() }
+            glassButton("chevron.left") { close() }
                 .accessibilityLabel("关闭")
-            Text(title).font(.headline).foregroundStyle(.white)
-                .lineLimit(1).truncationMode(.tail)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .layoutPriority(-1)
+                Spacer()
             if isLive {
                 Text("LIVE").font(.caption.bold()).foregroundStyle(.white).lineLimit(1).fixedSize()
                     .padding(.horizontal, 8).padding(.vertical, 3)
@@ -707,7 +704,37 @@ struct AetherTrialView: View {
                 .accessibilityLabel("弹幕")
             }
             Menu {
-                Button { pokeControls(); openPanel("tracks") } label: {
+                Button { pokeControls(); openPanel("kernel") } label: {
+                        Label("内核", systemImage: "cpu")
+                    }
+                    Button {
+                        aspectFill.toggle()
+                        UserDefaults.standard.set(aspectFill, forKey: "settings.aspectFill")
+                        applyGravity(); pokeControls()
+                    } label: {
+                        Label(aspectFill ? "画面适应" : "画面填充", systemImage: "aspectratio")
+                    }
+                    if variantLabels.count > 1 {
+                        Button { pokeControls(); openPanel("variants") } label: {
+                            Label(variantLabels.indices.contains(currentVariant) ? variantLabels[currentVariant] : "清晰度", systemImage: "rectangle.on.rectangle")
+                        }
+                    }
+                    if !episodeNames.isEmpty && !isLive {
+                        Button { pokeControls(); openPanel("episodes") } label: {
+                            Label("选集", systemImage: "list.bullet")
+                        }
+                    }
+                    if let onNext, !isLive {
+                        Button { pokeControls(); onNext() } label: {
+                            Label("下一集", systemImage: "forward.end")
+                        }
+                    }
+                    if !isLive && onMarkIntro != nil {
+                        Button { pokeControls(); openPanel("skip") } label: {
+                            Label("跳过片头 / 片尾", systemImage: "forward.frame")
+                        }
+                    }
+                    Button { pokeControls(); openPanel("tracks") } label: {
                     Label("字幕 / 音轨", systemImage: "captions.bubble")
                 }
                 Button { pokeControls(); openPanel("info") } label: {
@@ -719,7 +746,7 @@ struct AetherTrialView: View {
                     }
                 }
             } label: {
-                Image(systemName: "ellipsis").font(.headline.bold()).foregroundStyle(.white)
+                Image(systemName: "gearshape").font(.headline.bold()).foregroundStyle(.white)
                     .frame(width: 44, height: 44)
                     .background(.ultraThinMaterial, in: Circle())
                     .overlay(Circle().stroke(.white.opacity(0.25), lineWidth: 0.5))
@@ -736,7 +763,7 @@ struct AetherTrialView: View {
 
     private var centerControls: some View {
         HStack(spacing: 36) {
-            if showShortcuts && !isLive {
+            if !isLive {
                 glassButton("gobackward") {
                     pokeControls()
                     if let engine { let target = max(pos - Double(seekSeconds), 0); Task { await engine.seek(to: target) } }
@@ -750,7 +777,7 @@ struct AetherTrialView: View {
                     .contentShape(Rectangle())
             }
             .accessibilityLabel(playing ? "暂停" : "播放")
-            if showShortcuts && !isLive {
+            if !isLive {
                 glassButton("goforward") {
                     pokeControls()
                     if let engine { let target = pos + Double(seekSeconds); Task { await engine.seek(to: target) } }
@@ -763,7 +790,6 @@ struct AetherTrialView: View {
     // 进度条：44 热区自绘（替 Slider 紫轨），拖动气泡定宽 140 跟圆点比例钳制，松手才 seek
     private var progressBar: some View {
         HStack(spacing: 10) {
-            Text(fmt(scrubTime ?? pos)).font(.caption.monospacedDigit()).foregroundStyle(.white)
             GeometryReader { geo in
                 let total = max(1, dur)
                 let frac = min(1, max(0, (scrubTime ?? pos) / total))
@@ -803,48 +829,29 @@ struct AetherTrialView: View {
                 }
             }
             .frame(height: 44)
-            Text(fmt(dur)).font(.caption.monospacedDigit()).foregroundStyle(.white)
         }
         .padding(.horizontal, 16)
         .transition(.asymmetric(insertion: .move(edge: .bottom).combined(with: .opacity),
                                 removal: .move(edge: .bottom).combined(with: .opacity)))
     }
 
-    // 底栏 pill 固定顺序：内核/倍速/填充/清晰度/选集/下一集/跳过/全屏（无数据项不占位）
+    // 底栏照映匣：左时间胶囊、右倍速+全屏；其余进顶栏更多菜单
     private var bottomBar: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 10) {
-                Button { pokeControls(); openPanel("kernel") } label: { pill(kernelLabel) }
-                if !isLive {
-                    Button { pokeControls(); setSpeed(!showSpeed) } label: {
-                        pill(rate == 1 ? "倍速" : String(format: "%.2gx", rate))
-                    }
+        HStack(spacing: 10) {
+            Text("\(fmt(scrubTime ?? pos)) / \(fmt(dur))")
+                .font(.subheadline.monospacedDigit()).foregroundStyle(.white)
+                .padding(.horizontal, 14).padding(.vertical, 8)
+                .background(.ultraThinMaterial, in: Capsule())
+            Spacer()
+            if !isLive {
+                Button { pokeControls(); setSpeed(!showSpeed) } label: {
+                    pill(rate == 1 ? "倍速" : String(format: "%.2gx", rate))
                 }
-                Button {
-                    aspectFill.toggle()
-                    UserDefaults.standard.set(aspectFill, forKey: "settings.aspectFill")
-                    applyGravity(); pokeControls()
-                } label: { pill(aspectFill ? "填充" : "适应") }
-                if variantLabels.count > 1 {
-                    Button { pokeControls(); openPanel("variants") } label: {
-                        pill(variantLabels.indices.contains(currentVariant) ? variantLabels[currentVariant] : "清晰度")
-                    }
-                }
-                if !episodeNames.isEmpty && !isLive {
-                    Button { pokeControls(); openPanel("episodes") } label: { pill("选集") }
-                }
-                if let onNext, !isLive {
-                    Button { pokeControls(); onNext() } label: { pill("下一集") }
-                }
-                if !isLive && onMarkIntro != nil {
-                    Button { pokeControls(); openPanel("skip") } label: { pill("跳过") }
-                }
-                glassButton("arrow.up.left.and.arrow.down.right") { pokeControls(); onFullscreen() }
-                    .accessibilityLabel("全屏")
             }
-            .padding(.horizontal, 16)
+            glassButton("arrow.up.left.and.arrow.down.right") { pokeControls(); onFullscreen() }
+                .accessibilityLabel("全屏")
         }
-        .padding(.bottom, 14)
+        .padding(.horizontal, 16)
         .transition(.asymmetric(insertion: .move(edge: .bottom).combined(with: .opacity),
                                 removal: .move(edge: .bottom).combined(with: .opacity)))
     }

@@ -131,14 +131,8 @@ struct TMDBHomeView: View {
             ZStack {
                 Theme.bg.ignoresSafeArea()
                 if tmdbKey.isEmpty {
-                    VStack(spacing: 14) {
-                        Image(systemName: "film.stack").font(.system(size: 52))
-                            .foregroundStyle(Theme.accent)
-                        Text("首页需要 TMDB API Key").font(.title3.bold())
-                        Text("到「设置 → TMDB」填入你的 TMDB API Key，\n首页电影 / 剧集 / 动漫的海报与评分才会显示；\n没填 Key 时海报是空白占位，不是坏了")
-                            .font(.subheadline).foregroundStyle(.secondary)
-                            .multilineTextAlignment(.center)
-                    }.padding()
+                    // 不填 TMDB 也有内容：直接拉已启用源的首页推荐（照映匣，源即首页）
+                    SourceHomeView()
                 } else if loading && sections.isEmpty {
                     ProgressView().controlSize(.large)
                 } else if let error, sections.isEmpty {
@@ -972,6 +966,95 @@ struct ShowAllResourcesButton: View {
     }
 }
 
+
+// MARK: - 无 TMDB 首页（源推荐）
+struct SourceHomeView: View {
+    @EnvironmentObject var store: ModuleStore
+    @State private var sections: [(JSModule, [Item])] = []
+    @State private var loading = true
+
+    var body: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 22) {
+                HStack(spacing: 8) {
+                    Image(systemName: "key.fill").foregroundStyle(Theme.accent)
+                    Text("未填 TMDB Key，首页显示源推荐；填了 Key 显示电影 / 剧集海报墙。")
+                        .font(.footnote).foregroundStyle(.secondary)
+                    Spacer()
+                }
+                .padding(12)
+                .background(Theme.card, in: RoundedRectangle(cornerRadius: Theme.Radius.m))
+                .padding(.horizontal, 16)
+                if loading && sections.isEmpty {
+                    ProgressView().controlSize(.large)
+                        .frame(maxWidth: .infinity).padding(.top, 60)
+                } else if sections.isEmpty {
+                    VStack(spacing: 12) {
+                        Text("还没有可用的源，去「点播源」添加订阅").foregroundStyle(.secondary)
+                        Button("重试") { Task { await load() } }
+                    }
+                    .frame(maxWidth: .infinity).padding(.top, 60)
+                }
+                ForEach(sections, id: \.0.id) { module, items in
+                    VStack(alignment: .leading, spacing: 10) {
+                        NavigationLink { ModuleHomeView(module: module) } label: {
+                            HStack {
+                                Text(module.name).font(.title3.bold())
+                                Image(systemName: "chevron.right").font(.subheadline.bold())
+                                    .foregroundStyle(.secondary)
+                                Spacer()
+                            }.padding(.horizontal, 16)
+                        }.buttonStyle(.plain)
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            LazyHStack(alignment: .top, spacing: 12) {
+                                ForEach(items.prefix(20)) { item in
+                                    NavigationLink { DetailView(module: module, item: item) } label: {
+                                        ItemCard(item: item, module: module).frame(width: 118)
+                                    }.buttonStyle(.plain)
+                                }
+                            }.padding(.horizontal, 16)
+                        }
+                    }
+                }
+            }
+            .padding(.vertical, 16)
+        }
+        .refreshable { await load() }
+        .task { if sections.isEmpty { await load() } }
+    }
+
+    private func load() async {
+        loading = true
+        let modules = Array(store.modules.filter { $0.isEnabled }.prefix(6))
+        var result: [(JSModule, [Item])] = []
+        await withTaskGroup(of: (Int, JSModule, [Item]).self) { group in
+            for (idx, m) in modules.enumerated() {
+                group.addTask {
+                    let host = JSModuleHost(module: m)
+                    if let r: HomeResult = try? await host.call("home", params: ["extra": [:]]),
+                       !r.items.isEmpty {
+                        return (idx, m, r.items)
+                    }
+                    if let r: HomeResult = try? await host.call("home", params: ["extra": [:]]),
+                       let first = r.categories.first,
+                       let list: ListResult = try? await host.call("category", params: [
+                           "categoryId": first.id, "page": 1, "filters": [:], "extra": [:]]) {
+                        return (idx, m, list.items)
+                    }
+                    return (idx, m, [])
+                }
+            }
+            var collected: [(Int, JSModule, [Item])] = []
+            for await v in group { collected.append(v) }
+            result = collected.sorted { $0.0 < $1.0 }
+                .filter { !$0.2.isEmpty }
+                .map { ($0.1, $0.2) }
+        }
+        sections = result
+        loading = false
+    }
+}
+
 struct TMDBDetailView: View {
     let item: TMDBItem
     @EnvironmentObject var store: ModuleStore
@@ -1004,7 +1087,7 @@ struct TMDBDetailView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 ZStack(alignment: .bottom) {
-                    Color.clear.aspectRatio(16 / 9, contentMode: .fit)
+                    Color.clear.frame(height: UIScreen.main.bounds.height * 0.62)
                         .overlay {
                             PosterImage(urlString: item.backdrop_path.map { "https://image.tmdb.org/t/p/w1280" + $0 } ?? item.posterURL)
                         }
@@ -2152,6 +2235,12 @@ struct PlaybackSettingsView: View {
     @AppStorage(SettingsKey.doubleTapAction) private var doubleTapAction = "playPause"
     @AppStorage(SettingsKey.brightnessVolumeGesture) private var brightnessVolumeGesture = true
 
+    private func stepSeek(_ dir: Int) {
+        let steps = [5, 10, 15, 30, 60]
+        let idx = steps.firstIndex(of: seekSeconds) ?? 1
+        seekSeconds = steps[min(steps.count - 1, max(0, idx + dir))]
+    }
+
     var body: some View {
         Form {
             Section("自动播放") {
@@ -2207,10 +2296,14 @@ struct PlaybackSettingsView: View {
                         Text(String(format: "%g×", r)).tag(r)
                     }
                 }
-                Picker("快进快退时长", selection: $seekSeconds) {
-                    ForEach([5, 10, 15, 30, 60], id: \.self) { s in
-                        Text("\(s) 秒").tag(s)
-                    }
+                HStack {
+                    Text("快进快退时长")
+                    Spacer()
+                    Button { stepSeek(-1) } label: { Image(systemName: "minus") }
+                        .buttonStyle(.borderless)
+                    Text("\(seekSeconds)秒").monospacedDigit().frame(minWidth: 52)
+                    Button { stepSeek(1) } label: { Image(systemName: "plus") }
+                        .buttonStyle(.borderless)
                 }
                 Picker("双击", selection: $doubleTapAction) {
                     Text("播放 / 暂停").tag("playPause")
@@ -2232,7 +2325,15 @@ struct PlaybackSettingsView: View {
                     .font(.caption2).foregroundStyle(.secondary)
                 Toggle("自动画中画", isOn: $autoPiP)
                 Toggle("显示快捷按钮", isOn: $showShortcuts)
-                Stepper("控件自动隐藏 \(controlHide) 秒", value: $controlHide, in: 2...15)
+                HStack {
+                    Text("控件自动隐藏")
+                    Spacer()
+                    Button { controlHide = max(2, controlHide - 1) } label: { Image(systemName: "minus") }
+                        .buttonStyle(.borderless)
+                    Text("\(controlHide)秒").monospacedDigit().frame(minWidth: 52)
+                    Button { controlHide = min(15, controlHide + 1) } label: { Image(systemName: "plus") }
+                        .buttonStyle(.borderless)
+                }
                 HStack {
                     Text("播放缓冲")
                     Spacer()
@@ -2757,7 +2858,7 @@ struct EmbyDetailView: View {
             VStack(alignment: .leading, spacing: 20) {
                 // 段1 头图+标题+元信息；演员/剧照无数据整段隐藏不占位
                 ZStack(alignment: .bottom) {
-                    Color.clear.aspectRatio(16 / 9, contentMode: .fit)
+                    Color.clear.frame(height: UIScreen.main.bounds.height * 0.62)
                         .overlay { PosterImage(urlString: client.imageURL(item: item, type: "Backdrop") ?? client.imageURL(item: item)) }
                         .clipped()
                     LinearGradient(colors: [.clear, Theme.bg.opacity(0.55), Theme.bg],

@@ -1119,6 +1119,7 @@ struct DetailView: View {
     @State private var expandedResourceGroups: Set<String> = []
     @ObservedObject var watchlist = WatchlistStore.shared
     @EnvironmentObject var store: ModuleStore
+    @Environment(\.dismiss) private var dismissDetail
     @State private var showSwitchSource = false
     @State private var episodeReversed = false
 
@@ -1130,27 +1131,47 @@ struct DetailView: View {
                 DetailSkeletonView(posterURL: item.backdrop ?? item.poster, module: module, title: item.title)
                     .ignoresSafeArea(edges: .top)
             } else if let detail {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 20) {
+                // 照映匣：自动播放时播放窗固定顶部不跟滚，下方内容滚；不自动播放背景大图随页滚
+                VStack(spacing: 0) {
+                    if isAutoPlay(detail) {
                         header(detail)
+                    }
+                    ScrollView {
                         VStack(alignment: .leading, spacing: 20) {
-                            playRow(detail)
-                            actionRow(detail)
-                            if let summary = detail.summary, !summary.isEmpty {
-                                ExpandableText(text: summary)
+                            if !isAutoPlay(detail) {
+                                header(detail)
                             }
-                            DetailRatingRow(primaryLabel: "站方评分",
-                                            primaryValue: detail.rating,
-                                            doubanValue: detail.doubanRating)
-                            episodesSection(detail)
-                            castSection(detail)
-                            stillsSection(detail)
+                            VStack(alignment: .leading, spacing: 20) {
+                                playRow(detail)
+                                actionRow(detail)
+                                if let summary = detail.summary, !summary.isEmpty {
+                                    ExpandableText(text: summary)
+                                }
+                                DetailRatingRow(primaryLabel: "站方评分",
+                                                primaryValue: detail.rating,
+                                                doubanValue: detail.doubanRating)
+                                episodesSection(detail)
+                                castSection(detail)
+                                stillsSection(detail)
+                            }
+                            .padding(.horizontal, 20)
+                            .padding(.bottom, 32)
                         }
-                        .padding(.horizontal, 20)
-                        .padding(.bottom, 32)
                     }
                 }
                 .ignoresSafeArea(edges: .top)
+                .overlay(alignment: .topLeading) {
+                    // 返回悬浮在播放窗/背景图上，顶到状态栏下不占整条
+                    Button { dismissDetail() } label: {
+                        Image(systemName: "chevron.left").font(.headline.bold())
+                            .foregroundStyle(.white)
+                            .frame(width: 44, height: 44)
+                            .background(.ultraThinMaterial, in: Circle())
+                    }
+                    .padding(.leading, 12)
+                    .padding(.top, 54)
+                    .accessibilityLabel("返回")
+                }
             } else if let error {
                 VStack(spacing: 12) {
                     Image(systemName: "exclamationmark.triangle").font(.largeTitle).foregroundStyle(.orange)
@@ -1162,32 +1183,34 @@ struct DetailView: View {
         }
         .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
+        .navigationBarBackButtonHidden(true)
         .toolbar(.hidden, for: .tabBar)
-        .toolbarBackground(.hidden, for: .navigationBar)
+        .toolbar(.hidden, for: .navigationBar)
         .edgeSwipeBack()
         .task { if detail == nil { await load() } }
     }
 
+    private func isAutoPlay(_ d: DetailResult) -> Bool {
+        UserDefaults.standard.bool(forKey: "settings.autoPlayOnDetail")
+            && d.sources.indices.contains(sourceIndex)
+            && d.sources[sourceIndex].episodes.indices.contains(episodeIndex)
+    }
+
     private func header(_ d: DetailResult) -> some View {
-        // 自动播放开：顶部播放区内嵌小窗播（映匣形态），点全屏钮才全屏，不直接全屏黑屏探测
-        if UserDefaults.standard.bool(forKey: "settings.autoPlayOnDetail"),
-           d.sources.indices.contains(sourceIndex),
-           d.sources[sourceIndex].episodes.indices.contains(episodeIndex) {
-            return AnyView(VStack(spacing: 10) {
-                Color.clear.frame(height: 96)
+        // 自动播放开：播放窗固定顶部（状态栏下）内嵌小窗播，不跟滚、不带标题
+        if isAutoPlay(d) {
+            return AnyView(
                 PlayerPage(module: module, detail: d,
                            source: d.sources[sourceIndex],
                            episode: d.sources[sourceIndex].episodes[episodeIndex],
                            sourceItem: item, inlineEmbedded: true)
-                Text(d.title).font(.title2.bold())
-                    .multilineTextAlignment(.center).lineLimit(3)
-                    .padding(.horizontal, 28)
-                Text(metaLine(d)).font(.subheadline).foregroundStyle(.secondary)
-            })
+                    .padding(.top, 50)
+                    .background(Color.black)
+            )
         }
         return AnyView(ZStack(alignment: .bottom) {
-            // 沉浸式大背景：高度加大到 460，标题压图下沿、渐变过渡到页面底色
-            Color.clear.frame(height: 460)
+            // 沉浸式大背景：占大半屏（屏高 62%），标题压图下沿、渐变过渡到页面底色
+            Color.clear.frame(height: UIScreen.main.bounds.height * 0.62)
                 .overlay {
                     PosterImage(urlString: item.backdrop ?? d.backdrop ?? d.poster ?? item.poster, module: module)
                 }
@@ -1803,9 +1826,6 @@ struct PlayerPage: View {
                 if !isLandscape {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
-                        Text(detail.title).font(.headline)
-                        Text("\(source.name) · \(episode.name)")
-                            .font(.subheadline).foregroundStyle(.secondary)
                         if let variants = resolved?.variants, variants.count > 1 {
                             Text("清晰度").font(.subheadline.bold())
                             ScrollView(.horizontal, showsIndicators: false) {
@@ -1862,11 +1882,25 @@ struct PlayerPage: View {
                 }
             }
         }
-        .navigationTitle(inlineEmbedded ? "" : episode.name)
+        .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
+        .navigationBarBackButtonHidden(true)
         .toolbar(.hidden, for: .tabBar)
-        .toolbarBackground(.hidden, for: .navigationBar)
-        .toolbarColorScheme(.dark, for: .navigationBar)
+        .toolbar(.hidden, for: .navigationBar)
+        .overlay(alignment: .topLeading) {
+            // 返回悬浮，播放窗顶到状态栏下不占整条；内嵌时详情页已有返回
+            if !inlineEmbedded && !showFullscreen {
+                Button { dismissPage() } label: {
+                    Image(systemName: "chevron.left").font(.headline.bold())
+                        .foregroundStyle(.white)
+                        .frame(width: 44, height: 44)
+                        .background(.ultraThinMaterial, in: Circle())
+                }
+                .padding(.leading, 12)
+                .padding(.top, 8)
+                .accessibilityLabel("返回")
+            }
+        }
         .task {
             HistoryStore.shared.record(id: "\(module.id)|\(detail.id)",
                                        title: "\(detail.title) · \(episode.name)",
