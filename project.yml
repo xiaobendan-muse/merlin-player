@@ -129,8 +129,8 @@ targets:
       path: Sources/Info.plist
       properties:
         CFBundleDisplayName: Fengplayer
-        CFBundleShortVersionString: "0.3.13"
-        CFBundleVersion: "15"
+        CFBundleShortVersionString: "0.3.14"
+        CFBundleVersion: "16"
         UILaunchStoryboardName: ""
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
@@ -143,8 +143,8 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.feng.player
-        MARKETING_VERSION: "0.3.13"
-        CURRENT_PROJECT_VERSION: "15"
+        MARKETING_VERSION: "0.3.14"
+        CURRENT_PROJECT_VERSION: "16"
         SWIFT_VERSION: "5.0"
         SWIFT_OBJC_BRIDGING_HEADER: Sources/BridgingHeader.h
         ENABLE_BITCODE: NO

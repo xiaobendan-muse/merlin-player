@@ -18,8 +18,8 @@ final class JSModuleHost {
     init(module: JSModule) { self.module = module }
 
     // MARK: - 对外入口
-    func call<T: Decodable>(_ entry: String, params: [String: Any]) async throws -> T {
-        let json = try await run(entry: entry, params: params)
+    func call<T: Decodable>(_ entry: String, params: [String: Any], timeout: Double = 90) async throws -> T {
+        let json = try await run(entry: entry, params: params, timeout: timeout)
         guard let data = json.data(using: .utf8) else { throw JSError.message("返回为空") }
         do { return try JSONDecoder().decode(T.self, from: data) }
         catch { throw JSError.message("返回格式不对: \(error.localizedDescription)\n\(String(json.prefix(300)))") }
@@ -122,6 +122,7 @@ final class JSModuleHost {
 
     // MARK: - 核心执行
     private func run(entry: String, params: [String: Any],
+                     timeout: Double = 90,
                      configOverride: [String: Any]? = nil,
                      action: (handler: String, id: String)? = nil) async throws -> String {
         let module = self.module
@@ -156,7 +157,7 @@ final class JSModuleHost {
                     finish(.failure(JSError.message(message)))
                 }
                 timer = entryTimer
-                entryTimer.start(after: 90, message: "入口超时（90 秒）")
+                entryTimer.start(after: timeout, message: "入口超时（\(Int(timeout)) 秒）")
                 self.installBridges(ctx: ctx, queue: queue, registry: registry,
                                     onFirstDownload: {
                                         if entry == "resolve" {

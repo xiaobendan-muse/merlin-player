@@ -1678,7 +1678,7 @@ struct TMDBDetailView: View {
                 group.addTask {
                     let host = JSModuleHost(module: module)
                     guard let r: ListResult = try? await host.call(
-                        "search", params: ["keyword": title, "page": 1, "extra": [:]])
+                        "search", params: ["keyword": title, "page": 1, "extra": [:]], timeout: 10)
                     else { return nil }
                     let exact = r.items.filter { self.normalize($0.title) == self.normalize(title) }
                     // 前缀命中须紧跟季/集/版等后缀标记，防续集同名前缀误认领
@@ -1693,7 +1693,7 @@ struct TMDBDetailView: View {
                     for hit in exact + loose {
                         var params: [String: Any] = ["itemId": hit.id, "extra": [:]]
                         params["ref"] = hit.ref?.foundation ?? [:]
-                        guard let detail: DetailResult = try? await host.call("detail", params: params),
+                        guard let detail: DetailResult = try? await host.call("detail", params: params, timeout: 10),
                               !detail.sources.isEmpty else { continue }
                         if !year.isEmpty, let dy = detail.year, !dy.isEmpty,
                            let a = Int(year.prefix(4)), let b = Int(dy.prefix(4)), abs(a - b) > 1 {
@@ -4689,19 +4689,27 @@ struct GlobalSearchView: View {
         let servers = MatchScope.includesEmby() ? embyStore.servers : []
         let modules = scopedModules
         searching = true; results = []; embyResults = []; searched = 0
-        for server in servers {
-            if let items = try? await EmbyClient(server: server).search(kw), !items.isEmpty,
-               gen == searchGen {
-                embyResults.append((server, items))
+        // Emby 与模块并行，不串行堵在前面（映匣式全源并发+单源超时）
+        let embyTask = Task { [servers] in
+            await withTaskGroup(of: (EmbyServer, [EmbyItem])?.self) { group in
+                for server in servers {
+                    group.addTask {
+                        guard let items = try? await EmbyClient(server: server).search(kw),
+                              !items.isEmpty else { return nil }
+                        return (server, items)
+                    }
+                }
+                var out: [(EmbyServer, [EmbyItem])] = []
+                for await r in group { if let r { out.append(r) } }
+                return out
             }
-            guard gen == searchGen else { return }
         }
         await withTaskGroup(of: (JSModule, [Item])?.self) { group in
             for module in modules {
                 group.addTask {
                     let host = JSModuleHost(module: module)
                     guard let r: ListResult = try? await host.call(
-                        "search", params: ["keyword": kw, "page": 1, "extra": [:]]),
+                        "search", params: ["keyword": kw, "page": 1, "extra": [:]], timeout: 10),
                           !r.items.isEmpty else { return nil }
                     return (module, r.items)
                 }
@@ -4712,7 +4720,10 @@ struct GlobalSearchView: View {
                 if let result { results.append(result) }
             }
         }
-        if gen == searchGen { searching = false }
+        if gen == searchGen {
+            embyResults = await embyTask.value
+            searching = false
+        } else { embyTask.cancel() }
     }
 }
 
