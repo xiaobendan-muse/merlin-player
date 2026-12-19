@@ -119,7 +119,7 @@ enum StreamProbe {
         if text.contains("#EXT-X-STREAM-INF") {
             // master：画质优先选最高码率档（与选档口径一致），记它的 CODECS
             let variants = parseMaster(text, base: url)
-            guard let best = variants.max(by: { $0.bandwidth < $1.bandwidth }) else { return result }
+            guard let best = Self.pickVariant(variants) else { return result }
             codecs = best.codecs.lowercased()
             playlistURL = best.url
             result.audioPlaylistURL = parseAudioRendition(text, base: url)
@@ -255,6 +255,17 @@ enum StreamProbe {
             }
         }
         return out
+    }
+
+    // 码率上限选档：settings.remuxMaxBitrate（Mbps，0=不限）；取不超上限最高档，全超取最低档
+    static func pickVariant(_ variants: [MasterVariant]) -> MasterVariant? {
+        guard !variants.isEmpty else { return nil }
+        let capMbps = UserDefaults.standard.double(forKey: "settings.remuxMaxBitrate")
+        guard capMbps > 0 else { return variants.max(by: { $0.bandwidth < $1.bandwidth }) }
+        let cap = Int(capMbps * 1_000_000)
+        let under = variants.filter { $0.bandwidth <= cap }
+        return under.max(by: { $0.bandwidth < $1.bandwidth })
+            ?? variants.min(by: { $0.bandwidth < $1.bandwidth })
     }
 
     static func parseAudioRendition(_ text: String, base: URL) -> URL? {
@@ -924,7 +935,7 @@ enum RemuxFeeder {
             // 供字节途中清单变 master（重定向档位）：解析最高档再拉
             if text.contains("#EXT-X-STREAM-INF") {
                 let variants = StreamProbe.parseMaster(text, base: playlistURL)
-                if let best = variants.max(by: { $0.bandwidth < $1.bandwidth }) {
+                if let best = StreamProbe.pickVariant(variants) {
                     await feedHLS(source: source, playlistURL: best.url, headers: headers)
                     return
                 }

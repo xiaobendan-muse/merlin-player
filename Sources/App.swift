@@ -1629,7 +1629,10 @@ struct PlayerPage: View {
     @State private var currentURL: URL?
     @State private var currentHeaders: [String: String] = [:]
     // 自动切换：Aether 起始+预探怪流直达 FS，黑屏/失败自动切 FS
-    @State private var kernel: String = "aether"
+    @State private var kernel: String = {
+        let d = UserDefaults.standard.string(forKey: "settings.defaultKernel") ?? "auto"
+        return d == "auto" ? "aether" : d
+    }()
     // 用户手动切过（含自动回退降档）后，resolve 的模块自报 kernel 不得再覆盖；
     @State private var kernelManuallySet = false
     // 自动路由预探结果（按 URL 记，切集/切档重新探）：怪流预探直达 FSPlayer

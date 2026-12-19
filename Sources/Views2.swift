@@ -32,6 +32,8 @@ enum SettingsKey {
     static let rememberProgress = "settings.rememberProgress"
     static let autoRotate = "settings.autoRotate"
     static let bufferSeconds = "settings.bufferSeconds"
+    static let defaultKernel = "settings.defaultKernel"
+    static let remuxMaxBitrate = "settings.remuxMaxBitrate" // Mbps，0=不限
     static let autoPiP = "settings.autoPiP"
     static let watchlist = "watchlist.v1"
     static let progress = "progress.v1"
@@ -2137,6 +2139,8 @@ struct PlaybackSettingsView: View {
     @AppStorage("showShortcuts") private var showShortcuts = false
     @AppStorage("seekSeconds") private var seekSeconds = 15
     @AppStorage("controlHide") private var controlHide = 5
+    @AppStorage(SettingsKey.defaultKernel) private var defaultKernel = "auto"
+    @AppStorage(SettingsKey.remuxMaxBitrate) private var remuxMaxBitrate = 0.0
 
     var body: some View {
         Form {
@@ -2145,6 +2149,25 @@ struct PlaybackSettingsView: View {
                 Toggle("剧集自动播放下一集", isOn: $autoNextEpisode)
                 Toggle("开始播放时全屏", isOn: $startFullscreen)
                 Text("自动播放只在详情顶部小窗播，点全屏钮才全屏；关掉「开始播放时全屏」后，手动点播也先在小窗播。")
+                    .font(.caption2).foregroundStyle(.secondary)
+            }
+            Section("内核") {
+                Picker("默认内核", selection: $defaultKernel) {
+                    Text("自动推荐").tag("auto")
+                    Text("Aether").tag("aether")
+                    Text("FSPlayer").tag("fsplayer")
+                    Text("Remux").tag("remux")
+                    Text("系统原生").tag("avplayer")
+                }
+                Text("作用于模块起始播放；模块自报内核、分离音轨与卡顿记忆仍可覆盖，播放失败自动降档不变。")
+                    .font(.caption2).foregroundStyle(.secondary)
+                Picker("重封装码率上限", selection: $remuxMaxBitrate) {
+                    Text("不限").tag(0.0)
+                    Text("≤4 Mbps").tag(4.0)
+                    Text("≤10 Mbps").tag(10.0)
+                    Text("≤25 Mbps").tag(25.0)
+                }
+                Text("只作用于重封装选档：取不超上限的最高档，全超则取最低档。")
                     .font(.caption2).foregroundStyle(.secondary)
             }
             Section("广告与弹幕") {
@@ -2236,6 +2259,8 @@ struct SettingsView: View {
     @AppStorage("showShortcuts") private var showShortcuts = false
     @AppStorage("seekSeconds") private var seekSeconds = 15
     @AppStorage("controlHide") private var controlHide = 5
+    @AppStorage(SettingsKey.defaultKernel) private var defaultKernel = "auto"
+    @AppStorage(SettingsKey.remuxMaxBitrate) private var remuxMaxBitrate = 0.0
     @AppStorage("settings.adSkip") private var adSkip = true
     @AppStorage("settings.autoPlayOnDetail") private var autoPlayOnDetail = false
 
@@ -2976,6 +3001,12 @@ struct DirectPlayerPage: View {
     private var effectiveStartKernel: String {
         // Emby 直达 FS（用户拍板不再猜取流形态）：卡顿记忆不压过 FS 起始，手动切走仍可
         if startKernel == "fsplayer" { return "fsplayer" }
+        // 设置默认内核：auto=Aether 起始+预探路由，其余直达所选（卡顿记忆仍优先，见下行顺序需保持）
+        // 注：卡顿记忆判断在 return 前，先取 userDefault 再组合
+        let userDefault = UserDefaults.standard.string(forKey: SettingsKey.defaultKernel) ?? "auto"
+        if userDefault != "auto", StallMemory.preferredKernel(line: stallLine) == nil {
+            return userDefault
+        }
         return StallMemory.preferredKernel(line: stallLine) ?? startKernel
     }
     private var autoRouteEligible: Bool {
