@@ -544,7 +544,7 @@ struct ModuleHomeView: View {
     @State private var page = 1
     @State private var filters: [String: String] = [:]
     // 筛选默认折叠（片C）：只留折叠条一行，点开才展全部筛选行
-    @State private var filterExpanded = false
+    @State private var filterExpanded = true
     private var filterSummary: String {
         effectiveFilters.compactMap { f -> String? in
             guard let v = filters[f.key], !v.isEmpty,
@@ -572,12 +572,15 @@ struct ModuleHomeView: View {
                     if !categories.isEmpty {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 8) {
+                            chip("推荐", active: homeMode, slideId: "chip-cat") {
+                                Task { await loadHome() }
+                            }
                             ForEach(categories) { c in
-                                chip(c.name, active: selected?.id == c.id, slideId: "chip-cat") {
+                                chip(c.name, active: !homeMode && selected?.id == c.id, slideId: "chip-cat") {
                                     selected = c
                                     selectedChild = nil
                                     filters = [:]
-                                    filterExpanded = false
+                                    filterExpanded = true
                                     Task { await loadCategory(reset: true) }
                                 }
                             }
@@ -592,14 +595,14 @@ struct ModuleHomeView: View {
                                 chip("全部", active: selectedChild == nil, slideId: "chip-subcat") {
                                     selectedChild = nil
                                     filters = [:]
-                                    filterExpanded = false
+                                    filterExpanded = true
                                     Task { await loadCategory(reset: true) }
                                 }
                                 ForEach(kids) { c in
                                     chip(c.name, active: selectedChild?.id == c.id, slideId: "chip-subcat") {
                                         selectedChild = c
                                         filters = [:]
-                                        filterExpanded = false
+                                        filterExpanded = true
                                         Task { await loadCategory(reset: true) }
                                     }
                                 }
