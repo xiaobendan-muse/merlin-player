@@ -168,6 +168,7 @@ struct AetherTrialView: View {
     var isLive: Bool = false
     // 当前内核（宿主传入）：菜单勾选与 pill 标签以真实值为准，不硬编码勾 Aether
     var currentKernel: String = "aether"
+    var failedKernels: [String] = []
     // 弹幕由宿主 overlay 呈现，状态下传供顶栏「弹」入口与面板开关（同 Native 位）
     var danmakuOn: Bool = true
     var danmakuCount: Int = 0
@@ -291,6 +292,7 @@ struct AetherTrialView: View {
                         Text(failMsg).font(.footnote).foregroundStyle(.white.opacity(0.85))
                             .multilineTextAlignment(.center).padding(.horizontal, 32)
                     }
+                    kernelSwitchRow(current: "aether")
                     HStack(spacing: 14) {
                         Button("重试") {
                             // 真重建续原位置，不从头（BUG-21）
@@ -299,8 +301,6 @@ struct AetherTrialView: View {
                             wantsPlayback = true
                             failed = false; loadAttempt += 1
                         }
-                        Button("切 FSPlayer") { switchKernel("fsplayer") }
-                        Button("切重封装") { switchKernel("remux") }
                         Button("关闭") { close() }
                     }
                     .foregroundStyle(.white)
@@ -1347,6 +1347,36 @@ struct AetherTrialView: View {
             }
         }
     }
+
+    // 失败页全内核切换：当前标明、已试失败标灰不可点、其余逐个可切
+    @ViewBuilder private func kernelSwitchRow(current: String) -> some View {
+        VStack(spacing: 6) {
+            Text("切换内核").font(.caption).foregroundStyle(.white.opacity(0.7))
+            HStack(spacing: 8) {
+                ForEach([("aether", "Aether"), ("fsplayer", "FSPlayer"),
+                         ("remux", "Remux"), ("avplayer", "系统原生")], id: \.0) { value, label in
+                    let isCurrent = value == current
+                    let triedFailed = failedKernels.contains(value) || isCurrent
+                    Button {
+                        if !triedFailed { switchKernel(value) }
+                    } label: {
+                        VStack(spacing: 2) {
+                            Text(label).font(.footnote.bold())
+                            Text(isCurrent ? "当前·失败" : (triedFailed ? "已试失败" : "切换"))
+                                .font(.caption2)
+                        }
+                        .foregroundStyle(triedFailed ? .white.opacity(0.35) : .white)
+                        .padding(.horizontal, 12).padding(.vertical, 8)
+                        .background(triedFailed ? Color.white.opacity(0.06)
+                                                : Color.white.opacity(0.18),
+                                    in: RoundedRectangle(cornerRadius: 10))
+                    }
+                    .disabled(triedFailed)
+                }
+            }
+        }
+    }
+
     @MainActor private func switchKernel(_ k: String) {
         guard k != currentKernel else { return }
         invalidateLoad()
@@ -1428,7 +1458,7 @@ public func stopAetherPiPSession() {
                                 onOpenDanmakuPanel: (() -> Void)? = nil,
                                 externalSubtitles: [AetherExternalSubtitle] = [],
                                 onKernel: ((String) -> Void)? = nil, onAutoFailure: (() -> Void)? = nil, onTime: ((Double) -> Void)? = nil, onPlayingChange: ((Bool) -> Void)? = nil, onVideoSize: ((CGSize) -> Void)? = nil, startAt: Double = 0,
-                                onMarkIntro: ((Double) -> Void)? = nil, onMarkOutro: ((Double) -> Void)? = nil, onResetSkip: (() -> Void)? = nil, skipOutro: Double = 0) -> AnyView {
+                                onMarkIntro: ((Double) -> Void)? = nil, onMarkOutro: ((Double) -> Void)? = nil, onResetSkip: (() -> Void)? = nil, skipOutro: Double = 0, failedKernels: [String] = []) -> AnyView {
     var v = AetherTrialView(url: url, headers: headers)
     v.onClose = onClose
     v.onFullscreen = onFullscreen
@@ -1457,5 +1487,6 @@ public func stopAetherPiPSession() {
     v.onMarkOutro = onMarkOutro
     v.onResetSkip = onResetSkip
     v.skipOutro = skipOutro
+    v.failedKernels = failedKernels
     return AnyView(v)
 }

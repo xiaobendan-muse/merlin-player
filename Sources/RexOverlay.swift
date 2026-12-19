@@ -341,3 +341,39 @@ struct RexOverlay: View {
         }
     }
 }
+
+
+/// 失败页全内核切换行（主模块版）：当前标明、已试失败标灰、其余可切
+struct KernelSwitchRow: View {
+    let current: String
+    var failedKernels: [String] = []
+    let onSwitch: (String) -> Void
+
+    var body: some View {
+        VStack(spacing: 6) {
+            Text("切换内核").font(.caption).foregroundStyle(.white.opacity(0.7))
+            HStack(spacing: 8) {
+                ForEach([("aether", "Aether"), ("fsplayer", "FSPlayer"),
+                         ("remux", "Remux"), ("avplayer", "系统原生")], id: \.0) { value, label in
+                    let isCurrent = value == current
+                    let triedFailed = failedKernels.contains(value) || isCurrent
+                    Button {
+                        if !triedFailed { onSwitch(value) }
+                    } label: {
+                        VStack(spacing: 2) {
+                            Text(label).font(.footnote.bold())
+                            Text(isCurrent ? "当前·失败" : (triedFailed ? "已试失败" : "切换"))
+                                .font(.caption2)
+                        }
+                        .foregroundStyle(triedFailed ? .white.opacity(0.35) : .white)
+                        .padding(.horizontal, 12).padding(.vertical, 8)
+                        .background(triedFailed ? Color.white.opacity(0.06)
+                                                : Color.white.opacity(0.18),
+                                    in: RoundedRectangle(cornerRadius: 10))
+                    }
+                    .disabled(triedFailed)
+                }
+            }
+        }
+    }
+}

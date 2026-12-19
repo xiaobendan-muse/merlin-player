@@ -1636,6 +1636,13 @@ struct PlayerPage: View {
     @State private var autoFSURL: String? = nil
     // FS 自动回退状态位（按 URL 记）：FS 已失败过的 URL 不再自动进 FS，防 Aether↔FS 互踢
     @State private var fsFailedURL: String? = nil
+    var failedKernelList: [String] {
+        var list: [String] = []
+        if fsFailedURL == url.absoluteString { list.append("fsplayer") }
+        if remuxFailedURL == url.absoluteString { list.append("remux") }
+        if nativeFallbackURL == url.absoluteString { list.append("avplayer") }
+        return list
+    }
     @State private var probeDoneURL: String? = nil
     // AV 直连失败自动降档只降一次（按 URL 记，防环）
     @State private var nativeFallbackURL: String? = nil
@@ -1893,6 +1900,7 @@ struct PlayerPage: View {
                                         autoRouted: fsFailedURL == url.absoluteString, isLive: isLiveStream,
                                         fallbackLabel: resolved?.audio != nil
                                             ? "无声播放（分离音轨未合流）" : "切 Aether 播放",
+                                        failedKernels: failedKernelList,
                                         onClose: { OrientationResolver.exitPlayer(); showFullscreen = false },
                                         onKernelChange: { k in
                                             kernelManuallySet = true
@@ -1991,6 +1999,7 @@ struct PlayerPage: View {
                                 UserDefaults.standard.removeObject(forKey: "skipOutro." + show)
                             },
                             skipOutro: isLiveStream ? 0 : Double(UserDefaults.standard.integer(forKey: "skipOutro." + detail.title)),
+                            failedKernels: failedKernelList,
                             onFailure: fsFailedURL == url.absoluteString ? nil : { _ in
                                 // FS 失败自动降重封装（分离音轨已强制重封装不会进 FS）；
                                 // 重封装也失败过则降 Aether，链有界不互踢
@@ -2077,7 +2086,8 @@ struct PlayerPage: View {
                                                 UserDefaults.standard.removeObject(forKey: "skipIntro." + show)
                                                 UserDefaults.standard.removeObject(forKey: "skipOutro." + show)
                                             },
-                                            skipOutro: isLiveStream ? 0 : Double(UserDefaults.standard.integer(forKey: "skipOutro." + detail.title)))
+                                            skipOutro: isLiveStream ? 0 : Double(UserDefaults.standard.integer(forKey: "skipOutro." + detail.title)),
+                                            failedKernels: failedKernelList)
                             .ignoresSafeArea()
                             .id("aether" + url.absoluteString + kernel + episode.id)
                             // Aether 页接管：停旧 Native 小窗，防跨内核双播
@@ -2129,6 +2139,7 @@ struct PlayerPage: View {
                                       // 手动点击不走 nativeFallbackURL 一次守卫，自动降过也能再选
                                       fallbackLabel: resolved?.audio != nil
                                           ? "切重封装合流播放" : "切 Aether 播放",
+                                      failedKernels: failedKernelList,
                                       onErrorFallback: {
                                           kernelManuallySet = true
                                           StallMemory.clear(line: stallLine, ifBadKernel: resolved?.audio != nil ? "remux" : "aether")

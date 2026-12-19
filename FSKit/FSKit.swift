@@ -43,7 +43,8 @@ public struct FSExternalSubtitle {
     onResetSkip: (() -> Void)? = nil,
     skipOutro: Double = 0,
     // 自动回退出口：宿主按 URL 防环后才传入；nil 时失败落错误页手动选，不静默换内核
-    onFailure: ((String) -> Void)? = nil
+    onFailure: ((String) -> Void)? = nil,
+    failedKernels: [String] = []
 ) -> AnyView {
     var v = FSPlayerTrialView(url: url, headers: headers, title: title, isLive: isLive,
                               startAt: startAt, onClose: onClose, onKernel: onKernel, onTime: onTime,
@@ -59,7 +60,7 @@ public struct FSExternalSubtitle {
     v.externalSubtitles = externalSubtitles
     v.onVideoSize = onVideoSize
     v.onMarkIntro = onMarkIntro; v.onMarkOutro = onMarkOutro; v.onResetSkip = onResetSkip
-    v.skipOutro = skipOutro; v.onFailure = onFailure
+    v.skipOutro = skipOutro; v.onFailure = onFailure; v.failedKernels = failedKernels
     return AnyView(v)
 }
 
@@ -123,6 +124,7 @@ private struct FSPlayerTrialView: View {
     var onSelectVariant: ((Int) -> Void)? = nil
     var onNext: (() -> Void)? = nil
     var currentKernel: String = "fsplayer"
+    var failedKernels: [String] = []
     var danmakuOn: Bool = true
     var danmakuCount: Int = 0
     var onToggleDanmaku: ((Bool) -> Void)? = nil
@@ -267,10 +269,9 @@ private struct FSPlayerTrialView: View {
                     Text(failMsg).font(.footnote).foregroundStyle(.white.opacity(0.85))
                         .multilineTextAlignment(.center).padding(.horizontal, 32)
                 }
+                kernelSwitchRow(current: "fsplayer")
                 HStack(spacing: 14) {
                     Button("重试") { retry() }
-                    Button("切 Aether") { switchKernel("aether") }
-                    Button("切重封装") { switchKernel("remux") }
                     Button("关闭") { close() }
                 }
                 .foregroundStyle(.white)
@@ -827,6 +828,36 @@ private struct FSPlayerTrialView: View {
         holder.shutdown()
         if FSPiPSession.holder === holder { FSPiPSession.holder = nil }
         onClose()
+    }
+
+
+    // 失败页全内核切换：当前标明、已试失败标灰不可点、其余逐个可切
+    @ViewBuilder private func kernelSwitchRow(current: String) -> some View {
+        VStack(spacing: 6) {
+            Text("切换内核").font(.caption).foregroundStyle(.white.opacity(0.7))
+            HStack(spacing: 8) {
+                ForEach([("aether", "Aether"), ("fsplayer", "FSPlayer"),
+                         ("remux", "Remux"), ("avplayer", "系统原生")], id: \.0) { value, label in
+                    let isCurrent = value == current
+                    let triedFailed = failedKernels.contains(value) || isCurrent
+                    Button {
+                        if !triedFailed { switchKernel(value) }
+                    } label: {
+                        VStack(spacing: 2) {
+                            Text(label).font(.footnote.bold())
+                            Text(isCurrent ? "当前·失败" : (triedFailed ? "已试失败" : "切换"))
+                                .font(.caption2)
+                        }
+                        .foregroundStyle(triedFailed ? .white.opacity(0.35) : .white)
+                        .padding(.horizontal, 12).padding(.vertical, 8)
+                        .background(triedFailed ? Color.white.opacity(0.06)
+                                                : Color.white.opacity(0.18),
+                                    in: RoundedRectangle(cornerRadius: 10))
+                    }
+                    .disabled(triedFailed)
+                }
+            }
+        }
     }
 
     private func switchKernel(_ k: String) {

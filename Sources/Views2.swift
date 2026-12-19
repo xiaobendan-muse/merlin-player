@@ -2951,6 +2951,13 @@ struct DirectPlayerPage: View {
     @State private var autoFSURL: String? = nil
     // 自动回退状态位（按 URL 记）：FS/重封装已失败过的 URL 不再自动进，防互踢成环
     @State private var fsFailedURL: String? = nil
+    var failedKernelList: [String] {
+        var list: [String] = []
+        if fsFailedURL == activeURL { list.append("fsplayer") }
+        if remuxFailedURL == activeURL { list.append("remux") }
+        if nativeFallbackURL == activeURL { list.append("avplayer") }
+        return list
+    }
     @State private var remuxFailedURL: String? = nil
     @State private var probeDoneURL: String? = nil
     // AV 直连失败自动降 Aether 只降一次（按 URL 记，防环）
@@ -3041,6 +3048,7 @@ struct DirectPlayerPage: View {
                                     onOpenDanmakuPanel: { showDanmakuPanel = true },
                                     onTime: { aetherTime = $0 }, onPlayingChange: { danmakuPlaying = $0 },
                                     autoRouted: fsFailedURL == activeURL, isLive: isLive,
+                                    failedKernels: failedKernelList,
                                     onClose: { OrientationResolver.exitPlayer(); dismiss() },
                                     onKernelChange: { k in
                                         StallMemory.clear(line: stallLine, ifBadKernel: k)
@@ -3119,6 +3127,7 @@ struct DirectPlayerPage: View {
                             UserDefaults.standard.removeObject(forKey: "skipOutro." + show)
                         },
                         skipOutro: isLive ? 0 : Double(UserDefaults.standard.integer(forKey: "skipOutro." + showName)),
+                        failedKernels: failedKernelList,
                         onFailure: fsFailedURL == activeURL ? nil : { _ in
                             // FS 失败自动降重封装；重封装也失败过则降 Aether，链有界不互踢
                             fsFailedURL = activeURL
@@ -3180,7 +3189,8 @@ struct DirectPlayerPage: View {
                         }, onResetSkip: { [show = showName] in
                             UserDefaults.standard.removeObject(forKey: "skipIntro." + show)
                             UserDefaults.standard.removeObject(forKey: "skipOutro." + show)
-                        }, skipOutro: isLive ? 0 : Double(UserDefaults.standard.integer(forKey: "skipOutro." + showName)))
+                        }, skipOutro: isLive ? 0 : Double(UserDefaults.standard.integer(forKey: "skipOutro." + showName)),
+                        failedKernels: failedKernelList)
                         .id(activeURL + "|aether|" + (kernel ?? effectiveStartKernel) + "|\(curEp)")
                         // Aether 页接管：停旧 Native 小窗，防跨内核双播
                         .onAppear { NativePiPSession.shared.takeover(except: nil) }
@@ -3217,6 +3227,7 @@ struct DirectPlayerPage: View {
                                  isLive: isLive,
                                  // 直连页无分离音轨，AV 失败手动出口与自动降档同路：切 Aether
                                  fallbackLabel: "切 Aether 播放",
+                        failedKernels: failedKernelList,
                                  onErrorFallback: { StallMemory.clear(line: stallLine, ifBadKernel: "aether"); kernel = "aether" })
                     .id(activeURL + (kernel ?? effectiveStartKernel) + "|\(curEp)")
                     .ignoresSafeArea()
@@ -3422,6 +3433,8 @@ struct MerlinPlayerView: View {
     // 重封装内层失败须走宿主 onFallback（无声 AV/Aether），文案与动作必须一致。
     // fallbackLabel 传 nil 则只剩「关闭」出口；onErrorFallback 为 nil 时默认切 Aether
     var fallbackLabel: String? = "切 Aether 播放"
+    var failedKernels: [String] = []
+    var currentKernelName: String = "avplayer"
     var onErrorFallback: (() -> Void)? = nil
     // 重封装重建/干扰恢复时宿主下传的续播位置（>5 优先于进度记录，BUG-21）
     var resumeAt: Double = 0
@@ -3545,13 +3558,22 @@ struct MerlinPlayerView: View {
                     Text("播放失败").font(.headline).foregroundStyle(.white)
                     Text(err).font(.footnote).foregroundStyle(.white.opacity(0.85))
                         .multilineTextAlignment(.center).padding(.horizontal, 32)
+                    // 全内核切换：分离音轨等特殊回退仍走 fallbackLabel 主出口，
+                    // 其余逐个可切，当前/已试失败标灰
+                    KernelSwitchRow(current: currentKernelName,
+                                    failedKernels: failedKernels) { value in
+                        if value == "aether", onErrorFallback != nil {
+                            onErrorFallback?()
+                        } else {
+                            kernel = value
+                        }
+                    }
                     HStack(spacing: 14) {
-                        // 重试真重建（同 URL 强制重载+续原位置），不是只清错误文字
                         Button("重试") { coordinator.retryPlayback() }
                             .foregroundStyle(.white)
                             .padding(.horizontal, 20).padding(.vertical, 10)
                             .background(.ultraThinMaterial, in: Capsule())
-                        if let fallbackLabel {
+                        if let fallbackLabel, fallbackLabel != "切 Aether 播放" {
                             Button(fallbackLabel) {
                                 if let onErrorFallback { onErrorFallback() }
                                 else { kernel = "aether" }

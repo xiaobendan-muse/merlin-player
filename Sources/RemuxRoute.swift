@@ -1831,6 +1831,7 @@ struct RemuxPlayerView: View {
     var isLive = false
     // 错误页主出口文案：分离音轨回退只能无声播，文案须说清，不许写「切 Aether」误导
     var fallbackLabel = "切 Aether 播放"
+    var failedKernels: [String] = []
     var onClose: () -> Void = {}
     var onKernelChange: (String) -> Void = { _ in }
     var onFallback: () -> Void = {}
@@ -1961,6 +1962,8 @@ struct RemuxPlayerView: View {
             notice: noticeText,
             fallbackLabel: fallbackLabel,
             onErrorFallback: errorFallback,
+            failedKernels: failedKernels,
+            currentKernelName: "remux",
             resumeAt: isLive ? 0 : lastPlayerTime
         )
         .ignoresSafeArea()
@@ -1972,8 +1975,14 @@ struct RemuxPlayerView: View {
             Image(systemName: "play.slash").font(.largeTitle).foregroundStyle(.orange)
             Text(message).font(.footnote).foregroundStyle(.white.opacity(0.85))
                 .multilineTextAlignment(.center).padding(.horizontal, 32)
+            KernelSwitchRow(current: "remux", failedKernels: failedKernels) { value in
+                if value == "aether" { onFallback() }
+                else { onKernelChange(value) }
+            }
             HStack(spacing: 14) {
-                capsuleButton(fallbackLabel) { onFallback() }
+                if fallbackLabel != "切 Aether 播放" {
+                    capsuleButton(fallbackLabel) { onFallback() }
+                }
                 capsuleButton("重试") { errorText = nil; attempt += 1 }
                 capsuleButton("关闭") { onClose() }
             }
