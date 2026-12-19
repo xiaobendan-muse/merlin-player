@@ -358,6 +358,16 @@ final class JSModuleHost {
             switch name {
             case "http":
                 Self.http(obj) { err, res in done(err, res) }
+            case "httpSync":
+                // drpy prelude req 是同步的：在 JS 队列线程阻塞等结果（非主线程）
+                let sem = DispatchSemaphore(value: 0)
+                var syncErr: String?
+                var syncRes: Any?
+                Self.http(obj) { err, res in
+                    syncErr = err; syncRes = res; sem.signal()
+                }
+                _ = sem.wait(timeout: .now() + 65)
+                done(syncErr ?? (syncRes == nil ? "请求超时" : nil), syncRes, sync: true)
             case "sleep":
                 let ms = min(max((obj["ms"] as? NSNumber)?.doubleValue ?? 0, 0), 60000)
                 queue.asyncAfter(deadline: .now() + ms / 1000) { done(nil, ["ok": true]) }
@@ -918,6 +928,69 @@ final class JSModuleHost {
             else resolve(res ? JSON.parse(res) : null);
           });
         });
+      }
+      function callSync(name, payload){
+        var out = null, errOut = null;
+        __native(name, JSON.stringify(payload || {}), function(err, res){
+          errOut = err; out = res ? JSON.parse(res) : null;
+        });
+        if (errOut) throw new Error(String(errOut));
+        return out;
+      }
+      // 映匣 drpy prelude 兼容：同步 req / local / ENV（pdfa/pdfh 未实现明报错）
+      if (typeof globalThis.req !== 'function') {
+        globalThis.req = function(url, opts){
+          opts = opts || {};
+          var o = { url: String(url), method: opts.method || 'GET',
+                    headers: opts.headers || {}, responseType: 'text' };
+          if (opts.body !== undefined) o.data = opts.body;
+          if (opts.data !== undefined) o.data = opts.data;
+          if (opts.timeout !== undefined) o.timeout = opts.timeout;
+          try {
+            var r = callSync('httpSync', o);
+            var content = (r && r.data !== undefined) ? r.data : '';
+            return { code: (r && r.status) || 0, content: content,
+                     headers: (r && r.headers) || {} };
+          } catch (e) {
+            return { code: 0, content: '', headers: {}, error: String(e && e.message || e) };
+          }
+        };
+      }
+      if (typeof globalThis.local !== 'object') {
+        globalThis.local = {
+          get: function(k){
+            var r = callSync('storageGet', {key: 'drpy:' + String(k)});
+            return r ? r.value : null;
+          },
+          set: function(k, v){
+            callSync('storageSet', {key: 'drpy:' + String(k), value: v});
+          },
+          delete: function(k){
+            callSync('storageDelete', {key: 'drpy:' + String(k)});
+          }
+        };
+      }
+      if (typeof globalThis.ENV !== 'object') {
+        globalThis.ENV = {
+          get: function(k){
+            k = String(k);
+            var env = globalThis.$env || {};
+            var cookies = env.cookies || {}, custom = env.custom || {};
+            if (custom[k]) return custom[k];
+            var base = k.replace(/_cookie$/, '');
+            if (cookies[base]) return cookies[base];
+            if (cookies[k]) return cookies[k];
+            return '';
+          }
+        };
+      }
+      if (typeof globalThis.pdfa !== 'function') {
+        globalThis.pdfa = function(){
+          throw new Error('该映匣模块用了 pdfa 选择器，Fengplayer 暂不支持');
+        };
+        globalThis.pdfh = function(){
+          throw new Error('该映匣模块用了 pdfh 选择器，Fengplayer 暂不支持');
+        };
       }
       // 二进制识别：Uint8Array/ArrayBuffer/其它 TypedArray/DataView 一律转
       // base64 + dataEncoding 过桥，避免 JSON.stringify 把字节变成 {"0":..} 对象

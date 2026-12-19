@@ -337,7 +337,18 @@ final class ModuleStore: ObservableObject {
 
     /// 手动单导入与订阅同口径版本择优：旧版/同版不覆盖现行版，明细报跳过。
     func importCode(_ code: String, sourceURL: String?) async throws -> ModuleImportResult {
-        let m = try await probeModule(code: code, sourceURL: sourceURL)
+        var code = code
+        if DrpyAdapter.isDrpy(code) {
+            let base = sourceURL.flatMap { URL(string: $0)?.deletingPathExtension().lastPathComponent }
+                ?? "drpy"
+            code = DrpyAdapter.wrap(code: code, id: "drpy." + base, name: base)
+        }
+        let m: JSModule
+        do {
+            m = try await probeModule(code: code, sourceURL: sourceURL)
+        } catch {
+            throw JSError.message(Self.humanImportError(error))
+        }
         var result = ModuleImportResult(title: m.name)
         switch upsertVersioned(m) {
         case .installed: result.installed = 1
@@ -397,6 +408,15 @@ final class ModuleStore: ObservableObject {
         if Self.looksLikeSubscription(data) {
             return try await importSubscription(data: data, sourceURL: sourceURL)
         }
+        if DrpyAdapter.isYingxiaSubscription(data) {
+            return try await importYingxiaSubscription(data: data, sourceURL: sourceURL)
+        }
+        // JSON 但不是已知订阅格式：人话提示，不当 JS 解析抛 SyntaxError
+        let head = String(data: data.prefix(64), encoding: .utf8)?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if head.hasPrefix("{") || head.hasPrefix("[") {
+            throw JSError.message("格式不支持：这是 JSON 文件，但不是 Hamo 订阅（.hawk）也不是映匣订阅（sites 列表）。请确认订阅链接是否正确。")
+        }
         guard let code = String(data: data, encoding: .utf8),
               !code.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw JSError.message("内容不是 UTF-8 文本")
@@ -430,6 +450,95 @@ final class ModuleStore: ObservableObject {
 
     /// .hawk 订阅：逐项下载+校验脚本 meta.id 与清单一致后才落盘；
     /// 同订阅重导同步新增/更新/删除，失败项保留旧版不误删。
+    static func humanImportError(_ error: Error) -> String {
+        let msg = error.localizedDescription
+        if msg.contains("SyntaxError") || msg.contains("Unexpected token") {
+            return "格式不支持：文件不是 Hamo 模块（apiVersion 3），也不是可适配的映匣 drpy 模块。请确认链接指向模块/订阅文件本身。"
+        }
+        return msg
+    }
+
+    /// 映匣订阅（yingxia.json sites 列表）：逐站下载 drpy 模块包适配层导入，
+    /// 跑不了的逐条人话报因，不抛 SyntaxError 原文。
+    func importYingxiaSubscription(data: Data, sourceURL: String?) async throws -> ModuleImportResult {
+        guard let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let sites = obj["sites"] as? [[String: Any]] else {
+            throw JSError.message("映匣订阅格式不对：缺 sites 列表")
+        }
+        let subId = "yingxia." + (sourceURL.flatMap { URL(string: $0)?.host } ?? "local")
+        let subName = "映匣订阅"
+        var result = ModuleImportResult(title: subName, isSubscription: true)
+        let entries: [(key: String, name: String, api: String)] = sites.compactMap { site in
+            guard let api = site["api"] as? String, !api.isEmpty else { return nil }
+            let key = (site["key"] as? String) ?? (site["name"] as? String) ?? api
+            let name = (site["name"] as? String) ?? key
+            return (key, name, api)
+        }
+        guard !entries.isEmpty else {
+            throw JSError.message("映匣订阅里没有可导入的站点（sites 缺 api）")
+        }
+        var downloaded: [Int: Result<Data, Error>] = [:]
+        var doneCount = 0
+        importProgress = "导入映匣订阅 0/\(entries.count)（并行下载）"
+        await withTaskGroup(of: (Int, Result<Data, Error>).self) { group in
+            var iterator = Array(entries.enumerated()).makeIterator()
+            func enqueue() {
+                guard let item = iterator.next() else { return }
+                group.addTask {
+                    do {
+                        return (item.offset, .success(
+                            try await self.download(item.element.api, maxBytes: 1_500_000)))
+                    } catch {
+                        return (item.offset, .failure(error))
+                    }
+                }
+            }
+            for _ in 0..<min(8, entries.count) { enqueue() }
+            for await (index, outcome) in group {
+                downloaded[index] = outcome
+                doneCount += 1
+                importProgress = "导入映匣订阅 \(doneCount)/\(entries.count)（并行下载）"
+                enqueue()
+            }
+        }
+        for (index, entry) in entries.enumerated() {
+            do {
+                guard let outcome = downloaded[index] else {
+                    throw JSError.message("下载未完成")
+                }
+                let codeData = try outcome.get()
+                guard var code = String(data: codeData, encoding: .utf8), !code.isEmpty else {
+                    throw JSError.message("脚本不是 UTF-8 文本（可能是加密模块）")
+                }
+                if DrpyAdapter.isDrpy(code) {
+                    code = DrpyAdapter.wrap(code: code, id: "drpy." + entry.key,
+                                            name: entry.name)
+                }
+                let m = try await probeModule(
+                    code: code, sourceURL: entry.api,
+                    subscriptionId: subId, subscriptionName: subName,
+                    subscriptionURL: sourceURL)
+                switch upsertVersioned(m) {
+                case .installed: result.installed += 1
+                case .updated: result.updated += 1
+                case .skipped: result.skipped.append("\(entry.name)：已导入，跳过")
+                }
+            } catch {
+                result.failures.append(
+                    "\(entry.name)：映匣模块暂跑不了（\(Self.humanImportError(error))）")
+            }
+        }
+        guard result.installed + result.updated + result.skipped.count > 0 else {
+            throw JSError.message(
+                "映匣订阅导入失败：\(entries.count) 个站点都跑不了。\n"
+                + result.failures.prefix(5).joined(separator: "\n"))
+        }
+        upsertSubscriptionRecord(id: subId, name: subName, url: sourceURL,
+                                 error: result.failures.isEmpty ? nil
+                                     : "失败 \(result.failures.count) 个")
+        return result
+    }
+
     func importSubscription(data: Data, sourceURL: String?) async throws -> ModuleImportResult {
         guard data.count <= 1_500_000 else {
             throw JSError.message("订阅文件过大（上限 1,500,000 字节）")
