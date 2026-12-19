@@ -1308,7 +1308,7 @@ struct DetailView: View {
             }
             Spacer()
         }
-        .sheet(isPresented: $showSwitchSource) {
+        .fullScreenCover(isPresented: $showSwitchSource) {
             NavigationStack {
                 List {
                     Section("在其他模块搜「\(d.title)」") {

@@ -87,7 +87,7 @@ struct NetdiskView: View {
             }
         }
         .navigationTitle("网盘账号")
-        .sheet(item: $loginTarget, onDismiss: { refreshTick += 1 }) { item in
+        .fullScreenCover(item: $loginTarget, onDismiss: { refreshTick += 1 }) { item in
             NavigationStack {
                 CookieLoginView(urlString: item.url, storageKey: item.key,
                                 verified: item.verified, captureTick: captureTick) { captured in

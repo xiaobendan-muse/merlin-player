@@ -673,21 +673,21 @@ struct LibraryView: View {
             .navigationDestination(item: $navEntry) { entry in
                 libraryEntryDestination(entry)
             }
-            .sheet(isPresented: $showImport) { ImportView() }
-            .sheet(isPresented: $showEnvVars) { EnvVarsView() }
-            .sheet(isPresented: $showAddEmby) { AddEmbyView() }
-            .sheet(isPresented: $showAddCat) { AddCatView() }
-            .sheet(isPresented: $showGlobalSearch) { GlobalSearchView() }
-            .sheet(item: $configModule) { m in ModuleConfigView(module: m) }
-            .sheet(isPresented: Binding(get: { openFolderId != nil },
+            .fullScreenCover(isPresented: $showImport) { ImportView() }
+            .fullScreenCover(isPresented: $showEnvVars) { EnvVarsView() }
+            .fullScreenCover(isPresented: $showAddEmby) { AddEmbyView() }
+            .fullScreenCover(isPresented: $showAddCat) { AddCatView() }
+            .fullScreenCover(isPresented: $showGlobalSearch) { GlobalSearchView() }
+            .fullScreenCover(item: $configModule) { m in ModuleConfigView(module: m) }
+            .fullScreenCover(isPresented: Binding(get: { openFolderId != nil },
                                          set: { if !$0 { openFolderId = nil } })) {
                 if let folderId = openFolderId {
                     folderSheet(folderId: folderId)
                         .presentationDetents([.medium, .large])
                 }
             }
-            .sheet(isPresented: $showCreateFolder) { createFolderSheet }
-            .sheet(isPresented: Binding(get: { openSubscriptionId != nil },
+            .fullScreenCover(isPresented: $showCreateFolder) { createFolderSheet }
+            .fullScreenCover(isPresented: Binding(get: { openSubscriptionId != nil },
                                          set: { if !$0 { openSubscriptionId = nil } })) {
                 if let subId = openSubscriptionId {
                     SubscriptionDetailView(recordId: subId)
@@ -1482,7 +1482,7 @@ struct LibraryView: View {
                     libraryEntryDestination(entry)
                 }
             }
-            .sheet(item: $folderConfigModule) { m in ModuleConfigView(module: m) }
+            .fullScreenCover(item: $folderConfigModule) { m in ModuleConfigView(module: m) }
             .alert("文件夹名称", isPresented: $showFolderRename) {
                 TextField("名称", text: $folderRenameText)
                 Button("保存") {

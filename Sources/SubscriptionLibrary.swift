@@ -289,7 +289,7 @@ struct SubscriptionDetailView: View {
         }
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
-        .sheet(item: $configModule) { module in
+        .fullScreenCover(item: $configModule) { module in
             ModuleConfigView(module: module)
         }
         .confirmationDialog(

@@ -190,8 +190,8 @@ struct MediaLibraryView: View {
                     .accessibilityLabel("文件夹设置")
                 }
             }
-            .sheet(isPresented: $showAddEmby) { AddEmbyView() }
-            .sheet(isPresented: $showFolderSettings) {
+            .fullScreenCover(isPresented: $showAddEmby) { AddEmbyView() }
+            .fullScreenCover(isPresented: $showFolderSettings) {
                 NavigationStack {
                     Form {
                         Section("订阅文件夹显隐") {

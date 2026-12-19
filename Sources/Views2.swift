@@ -1529,7 +1529,7 @@ struct TMDBDetailView: View {
                     }
                     .padding(.trailing, 4)
                 }
-                .sheet(item: Binding(
+                .fullScreenCover(item: Binding(
                     get: { linePickerModuleId.map { LinePickerId(id: $0) } },
                     set: { linePickerModuleId = $0?.id })) { picker in
                     NavigationStack {
@@ -2512,7 +2512,7 @@ struct SettingsView: View {
             .scrollContentBackground(.hidden)
             .background(Theme.bg.ignoresSafeArea())
             .navigationTitle("设置")
-            .sheet(isPresented: $showSearchScope) { SearchScopeView() }
+            .fullScreenCover(isPresented: $showSearchScope) { SearchScopeView() }
         }
     }
 }
@@ -4618,7 +4618,7 @@ struct AddCatView: View {
                     Button("关闭") { dismiss() }
                 }
             }
-            .sheet(isPresented: $showConfig) {
+            .fullScreenCover(isPresented: $showConfig) {
                 NavigationStack {
                     CatConfigWebView()
                         .navigationTitle("猫源配置")
@@ -4743,7 +4743,7 @@ struct GlobalSearchView: View {
                     }
                 }
             }
-            .sheet(isPresented: $showSearchScope) { SearchScopeView() }
+            .fullScreenCover(isPresented: $showSearchScope) { SearchScopeView() }
         }
     }
     private func search() async {
