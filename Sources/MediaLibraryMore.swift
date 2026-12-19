@@ -56,6 +56,7 @@ struct MediaLibraryView: View {
     @AppStorage("catBase") private var catBase = ""
     @State private var searchText = ""
     @State private var showFolderSettings = false
+    @State private var showAddEmby = false
 
     private var enabledSubs: [SubscriptionRecord] {
         store.subscriptions.filter { $0.enabled }
@@ -75,6 +76,21 @@ struct MediaLibraryView: View {
     var body: some View {
         NavigationStack {
             ScrollView {
+                VStack(spacing: 14) {
+                HStack(spacing: 8) {
+                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                    TextField("搜索媒体库", text: $searchText)
+                        .autocorrectionDisabled()
+                    if !searchText.isEmpty {
+                        Button { searchText = "" } label: {
+                            Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                .padding(.horizontal, 12).padding(.vertical, 10)
+                .background(Color.secondary.opacity(0.12),
+                            in: RoundedRectangle(cornerRadius: 12))
+                .padding(.horizontal, 16).padding(.top, 8)
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 14), count: 4),
                           spacing: 18) {
                     ForEach(embyStore.servers.filter { matches($0.name) }) { server in
@@ -82,6 +98,16 @@ struct MediaLibraryView: View {
                             EmbyHomeView(server: server)
                         } label: {
                             MediaGridCell(title: server.name) {
+                                Image(systemName: "play.tv.fill")
+                                    .font(.system(size: 30))
+                                    .foregroundStyle(.green)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    if embyStore.servers.isEmpty && matches("Emby") {
+                        Button { showAddEmby = true } label: {
+                            MediaGridCell(title: "Emby") {
                                 Image(systemName: "play.tv.fill")
                                     .font(.system(size: 30))
                                     .foregroundStyle(.green)
@@ -116,7 +142,7 @@ struct MediaLibraryView: View {
                     // 订阅成文件夹：九宫格小图标预览 + 名字，点进该订阅模块列表
                     ForEach(enabledSubs.filter { matches($0.name) }) { sub in
                         NavigationLink {
-                            SubscriptionDetailView(recordId: sub.id)
+                            SubscriptionModulesGridView(subscription: sub)
                         } label: {
                             MediaGridCell(title: sub.name) {
                                 let mods = Array(store.modules(in: sub).filter { $0.isEnabled }.prefix(9))
@@ -144,6 +170,7 @@ struct MediaLibraryView: View {
                     }
                 }
                 .padding(16)
+                }
                 if enabledSubs.isEmpty && standaloneModules.isEmpty && embyStore.servers.isEmpty {
                     VStack(spacing: 10) {
                         Image(systemName: "square.grid.2x2").font(.system(size: 40))
@@ -155,7 +182,6 @@ struct MediaLibraryView: View {
                 }
             }
             .navigationTitle("媒体库")
-            .searchable(text: $searchText, prompt: "搜索媒体库")
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button { showFolderSettings = true } label: {
@@ -164,6 +190,7 @@ struct MediaLibraryView: View {
                     .accessibilityLabel("文件夹设置")
                 }
             }
+            .sheet(isPresented: $showAddEmby) { AddEmbyView() }
             .sheet(isPresented: $showFolderSettings) {
                 NavigationStack {
                     Form {
@@ -184,6 +211,72 @@ struct MediaLibraryView: View {
                     .navigationBarTitleDisplayMode(.inline)
                 }
                 .presentationDetents([.medium, .large])
+            }
+        }
+    }
+}
+
+
+// MARK: - 订阅文件夹内页（模块图标网格，点模块进模块首页；管理在点播源页）
+
+struct SubscriptionModulesGridView: View {
+    @EnvironmentObject var store: ModuleStore
+    let subscription: SubscriptionRecord
+    @State private var searchText = ""
+
+    private var modules: [JSModule] {
+        store.modules(in: subscription).filter { $0.isEnabled }
+            .filter { searchText.isEmpty || $0.name.localizedCaseInsensitiveContains(searchText) }
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 14) {
+                HStack(spacing: 8) {
+                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                    TextField("搜索模块", text: $searchText)
+                        .autocorrectionDisabled()
+                    if !searchText.isEmpty {
+                        Button { searchText = "" } label: {
+                            Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                .padding(.horizontal, 12).padding(.vertical, 10)
+                .background(Color.secondary.opacity(0.12),
+                            in: RoundedRectangle(cornerRadius: 12))
+                .padding(.horizontal, 16).padding(.top, 8)
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 14), count: 4),
+                          spacing: 18) {
+                    ForEach(modules) { module in
+                        NavigationLink {
+                            ModuleHomeView(module: module)
+                        } label: {
+                            MediaGridCell(title: module.name) {
+                                ModuleIconView(module: module, size: 48)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(16)
+                if modules.isEmpty {
+                    Text(searchText.isEmpty ? "这个订阅里没有启用的模块" : "没有匹配的模块")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                        .padding(.top, 40)
+                }
+            }
+        }
+        .navigationTitle(subscription.name)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                NavigationLink {
+                    SubscriptionDetailView(recordId: subscription.id)
+                } label: {
+                    Image(systemName: "slider.horizontal.3")
+                }
+                .accessibilityLabel("订阅管理")
             }
         }
     }
