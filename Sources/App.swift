@@ -1155,6 +1155,9 @@ struct DetailView: View {
                                 header(detail)
                             }
                             VStack(alignment: .leading, spacing: 20) {
+                                if isAutoPlay(detail) {
+                                    titleBlock(detail)
+                                }
                                 actionRow(detail)
                                 if let summary = detail.summary, !summary.isEmpty {
                                     ExpandableText(text: summary)
@@ -1167,6 +1170,8 @@ struct DetailView: View {
                                 stillsSection(detail)
                             }
                             .padding(.horizontal, 20)
+                            // 缓存/收藏/换源与播放窗留距，不贴窗底
+                            .padding(.top, isAutoPlay(detail) ? 16 : 0)
                             .padding(.bottom, 32)
                         }
                     }
@@ -1239,6 +1244,23 @@ struct DetailView: View {
             }
             .padding(.bottom, 8)
         })
+    }
+
+    // 照映匣：播放窗下标题+年份/类型/状态+评分块
+    private func titleBlock(_ d: DetailResult) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(d.title).font(.title2.bold()).lineLimit(2)
+            HStack(spacing: 8) {
+                let meta = metaLine(d)
+                if !meta.isEmpty {
+                    Text(meta).font(.subheadline).foregroundStyle(.secondary)
+                }
+                if let r = d.rating ?? d.doubanRating, r > 0 {
+                    Label(String(format: "%.1f", r), systemImage: "star.fill")
+                        .font(.subheadline.bold()).foregroundStyle(.orange)
+                }
+            }
+        }
     }
 
     private func metaLine(_ d: DetailResult) -> String {
