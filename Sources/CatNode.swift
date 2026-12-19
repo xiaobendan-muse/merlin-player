@@ -17,6 +17,7 @@ final class CatNode: ObservableObject {
     // 代次守卫：每次 startNode 递增。旧代的 pollCheck 超时/线程结束回调
     // 迟到时一律丢弃，防止把新一代 started 复位后双开 node_start。
     private var generation = 0
+    private var removed = false
     private var restartAttempts = 0
     private var watchdogTask: Task<Void, Never>?
     private var listener: NWListener?
@@ -38,10 +39,20 @@ final class CatNode: ObservableObject {
         defer { importing = false }
         status = "下载脚本中…"
         do {
-            let md5Text = try await fetchText(md5Address.isEmpty ? Self.md5URL : md5Address)
-            let expected = md5Text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             let md5Addr = md5Address.isEmpty ? Self.md5URL : md5Address
-            let jsAddr = md5Addr.hasSuffix(".md5") ? String(md5Addr.dropLast(4)) : Self.jsURL
+            // 验真最小档：只许 https、地址须 .md5 结尾（js 同路推导）、MD5 须 32 位 hex
+            guard md5Addr.lowercased().hasPrefix("https://") else {
+                status = "脚本地址须为 https，不启动"; return
+            }
+            guard md5Addr.hasSuffix(".md5") else {
+                status = "脚本地址须以 .md5 结尾，不启动"; return
+            }
+            let md5Text = try await fetchText(md5Addr)
+            let expected = md5Text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard expected.count == 32, expected.allSatisfy({ $0.isHexDigit }) else {
+                status = "MD5 格式不对，不启动"; return
+            }
+            let jsAddr = String(md5Addr.dropLast(4))
             let js = try await fetchData(jsAddr)
             guard Self.md5(js) == expected else {
                 status = "MD5 校验失败，不启动"
@@ -49,6 +60,8 @@ final class CatNode: ObservableObject {
             }
             try js.write(to: dataDir.appendingPathComponent("index.js"), options: .atomic)
             UserDefaults.standard.set(expected, forKey: "cat.md5")
+            UserDefaults.standard.set(true, forKey: "cat.installed")
+            removed = false
             if running {
                 status = "脚本已更新，重启 App 后生效（当前服务运行中）"
                 return
@@ -68,16 +81,47 @@ final class CatNode: ObservableObject {
 
     func startIfDownloaded() {
         if running { ensureWatchdog(); return }
-        guard !started,
-              FileManager.default.fileExists(atPath: dataDir.appendingPathComponent("index.js").path)
+        // 只认已安装标记（删除后重启不复活）；旧用户无标记但有 cat.md5 视为已安装补标记
+        let d = UserDefaults.standard
+        if !d.bool(forKey: "cat.installed") {
+            guard d.string(forKey: "cat.md5") != nil else { return }
+            d.set(true, forKey: "cat.installed")
+        }
+        // 启动前复验落盘哈希，被换脚本不启动
+        let script = dataDir.appendingPathComponent("index.js")
+        if let expected = d.string(forKey: "cat.md5"),
+           let data = try? Data(contentsOf: script), Self.md5(data) != expected.lowercased() {
+            status = "脚本校验失败，不启动（请重新导入）"
+            return
+        }
+        guard !started, FileManager.default.fileExists(atPath: script.path)
         else { if started { ensureWatchdog() }; return }
         status = "启动中…"
         restartAttempts = 0
         startNode()
     }
 
+    // 删除猫源：墓碑停自愈/看门狗/9989、删脚本目录、清配置与标记。
+    // 进程内 Node 无安全停机，运行中服务重启 App 后彻底停（不假承诺立即停）
+    func remove() {
+        removed = true
+        generation += 1
+        watchdogTask?.cancel(); watchdogTask = nil
+        listener?.cancel(); listener = nil
+        let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("CatNode")
+        try? FileManager.default.removeItem(at: dir)
+        let d = UserDefaults.standard
+        d.removeObject(forKey: "cat.md5")
+        d.removeObject(forKey: "cat.profile")
+        d.removeObject(forKey: "cat.installed")
+        d.set("", forKey: "catBase")
+        running = false
+        status = "已删除（运行中服务重启 App 后彻底停）"
+    }
+
     private func startNode() {
-        guard !started else { return }
+        guard !removed, !started else { return }
         // 同进程双开 node_start 不安全：旧线程没退出前只提示、不重建；
         // 线程退出后由 nodeThreadDidFinish 接手自动重启
         guard nodeThreadFinished else {
@@ -240,7 +284,7 @@ final class CatNode: ObservableObject {
 
     private func nodeThreadDidFinish(gen: Int) {
         // 旧代线程结束回调迟到（或与看门狗重复触发）：新一代已启动时丢弃，防双开
-        guard gen == generation else { return }
+        guard !removed, gen == generation else { return }
         nodeThreadFinished = true
         running = false
         started = false

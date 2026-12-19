@@ -413,7 +413,7 @@ struct AetherTrialView: View {
                     bottomBar
                     if !isLive { progressBar }
                 }
-                .padding(.top, max(12, geo.safeAreaInsets.top + 4))
+                .padding(.top, inline ? 8 : max(12, (UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first?.windows.first?.safeAreaInsets.top ?? 0) + 4))
                 .padding(.bottom, max(12, geo.safeAreaInsets.bottom + 4))
                 .padding(.leading, max(12, geo.safeAreaInsets.leading + 4))
                 .padding(.trailing, max(12, geo.safeAreaInsets.trailing + 4))
@@ -578,15 +578,24 @@ struct AetherTrialView: View {
                             onVideoSize?(size)
                         }
                         if !didStart && dur > 0 {
-                            didStart = true
                             // 干扰重建续播位置优先于初始 startAt（同 URL 才认，防切集串位）
                             let effectiveStart = (resumeURL == url && resumeStartAt > 5)
                                 ? resumeStartAt : startAt
                             if effectiveStart > 5 && effectiveStart < dur - 10 {
-                                await engine.seek(to: effectiveStart)
+                                // seek 落地（pos 进目标±2s）才清 pending，未落地每轮重试；
+                                // 旧版先置 didStart，seek 被吞就从 0 播并覆盖进度
+                                if pos >= effectiveStart - 2 {
+                                    didStart = true
+                                    resumeStartAt = 0
+                                    resumeURL = nil
+                                } else {
+                                    await engine.seek(to: effectiveStart)
+                                }
+                            } else {
+                                didStart = true
+                                resumeStartAt = 0
+                                resumeURL = nil
                             }
-                            resumeStartAt = 0
-                            resumeURL = nil
                         }
                         if !didSkipOutro && !didEnd && skipOutro > 0 && dur > skipOutro + 30 && pos > 5 && pos >= dur - skipOutro {
                             didSkipOutro = true
@@ -1373,13 +1382,25 @@ struct AetherTrialView: View {
 
     @MainActor private func togglePlay() {
         if playing { wantsPlayback = false; resumeTask?.cancel(); engine?.pause(); playing = false }
-        else { wantsPlayback = true; engine?.play(); playing = true; scheduleHide() }
+        else {
+            wantsPlayback = true
+            // 失败态点播放真重建（旧版只 engine.play()，死引擎静默无响应）
+            var isError = false
+            if let engine, case .error = engine.playbackPhase { isError = true }
+            if isError || failed {
+                failed = false
+                resumeStartAt = isLive ? 0 : pos
+                resumeURL = url
+                loadAttempt += 1
+            } else { engine?.play() }
+            playing = true; scheduleHide()
+        }
     }
     // MARK: 外界干扰恢复（BUG-21）
     @MainActor private func handleInterruptionBegan(pauseNow: Bool) {
         interrupted = true
         if resumeSnapshot == nil {
-            resumeSnapshot = (position: pos, wasPlaying: wantsPlayback && playing)
+            resumeSnapshot = (position: pos, wasPlaying: wantsPlayback)
         }
         // 来电/拔耳机真暂停；切后台/断网不强制停（PiP/后台音频不能杀）
         if pauseNow { engine?.pause(); playing = false }
@@ -1420,12 +1441,8 @@ struct AetherTrialView: View {
                 }
                 try? await Task.sleep(nanoseconds: 2_500_000_000)
                 if Task.isCancelled { return }
-                switch engine.playbackPhase {
-                case .playing, .loading, .rebuffering, .stalled:
-                    return
-                default:
-                    continue
-                }
+                // loading/rebuffering/stalled 不算恢复成功，继续退避到落错误页
+                if engine.playbackPhase == .playing { return }
             }
             if wantsPlayback && engine?.playbackPhase != .playing {
                 failed = true

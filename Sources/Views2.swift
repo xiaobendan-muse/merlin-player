@@ -3233,6 +3233,8 @@ struct DirectPlayerPage: View {
     @State private var initialResolved = false
     @State private var initialDiag = ""
     @State private var epIndex: Int? = nil
+    @State private var selectGen = 0
+    @State private var resolvingEpisode = false
     @State private var variantIndex: Int? = nil
     @State private var currentURL: String? = nil
     // 弹幕时钟：Aether onTime / Native·Remux onTime 回调共用，宿主 overlay 一份
@@ -3345,7 +3347,12 @@ struct DirectPlayerPage: View {
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
-            if resolveInitialURL != nil && !initialResolved {
+            if resolvingEpisode {
+                VStack(spacing: 10) {
+                    ProgressView().tint(.white)
+                    Text("取流中…").font(.footnote).foregroundStyle(.white.opacity(0.9))
+                }
+            } else if resolveInitialURL != nil && !initialResolved {
                 PlayerLoadingView(stage: initialDiag.isEmpty ? "向服务器取流…" : initialDiag,
                                   timeout: 15, onCancel: { OrientationResolver.exitPlayer(); dismiss() })
             } else if let url = validURL {
@@ -3418,7 +3425,7 @@ struct DirectPlayerPage: View {
                                 let key = (progressKey.isEmpty ? "direct|\(title)|\(urlString)" : progressKey) + "|\(curEp)"
                                 if !isLive && t > 5 && (UserDefaults.standard.object(forKey: SettingsKey.rememberProgress) as? Bool ?? true) {
                                     var dict = UserDefaults.standard.dictionary(forKey: SettingsKey.progress) as? [String: Int] ?? [:]
-                                    dict[key] = Int(t)
+                                    if ProgressGate.shouldWrite(key: key, t: Int(t)) { dict[key] = Int(t) }
                                     UserDefaults.standard.set(dict, forKey: SettingsKey.progress)
                                 }
                             }
@@ -3487,7 +3494,7 @@ struct DirectPlayerPage: View {
                                 let key = (progressKey.isEmpty ? "direct|\(title)|\(urlString)" : progressKey) + "|\(curEp)"
                                 if !isLive && t > 5 && (UserDefaults.standard.object(forKey: SettingsKey.rememberProgress) as? Bool ?? true) {
                                     var dict = UserDefaults.standard.dictionary(forKey: SettingsKey.progress) as? [String: Int] ?? [:]
-                                    dict[key] = Int(t)
+                                    if ProgressGate.shouldWrite(key: key, t: Int(t)) { dict[key] = Int(t) }
                                     UserDefaults.standard.set(dict, forKey: SettingsKey.progress)
                                 }
                             }
@@ -3702,23 +3709,37 @@ final class WebSniffer: NSObject, WKNavigationDelegate {
 extension DirectPlayerPage {
     func selectEpisode(_ idx: Int) {
         guard episodeTitles.indices.contains(idx) else { return }
+        selectGen += 1
+        let gen = selectGen
         epIndex = idx
         aetherTime = 0   // 弹幕时钟随切集归零，旧集时刻不串新集窗口
-        recordHistory(ep: idx)
-        currentTitle = episodeTitles[idx]
         // 清晰度串台修复：旧集档位作废（标签/下标都不沿用），本集只有 resolve 回的单 url
         variantIndex = nil
         variantsStale = true
         if let resolveEpisodeURL {
+            // 解析期先停旧流（哨兵空串防回落首集 urlString）、标题/历史等成功后才换，
+            // 代次守卫防 A→B→A 串台；旧版旧流顶新标题播、进度写进新集
+            resolvingEpisode = true
+            currentURL = ""
             Task { @MainActor in
-                if let r = await resolveEpisodeURL(idx), epIndex == idx {
+                let r = await resolveEpisodeURL(idx)
+                guard gen == selectGen else { return }
+                resolvingEpisode = false
+                if let r {
                     currentURL = r.url
                     resolvedHeaders = r.headers
+                } else if episodeURLs.indices.contains(idx), !episodeURLs[idx].isEmpty {
+                    currentURL = episodeURLs[idx]
+                } else {
+                    currentURL = nil
                 }
-                else if epIndex == idx, episodeURLs.indices.contains(idx) { currentURL = episodeURLs[idx] }
+                currentTitle = episodeTitles[idx]
+                recordHistory(ep: idx)
             }
         } else if episodeURLs.indices.contains(idx), !episodeURLs[idx].isEmpty {
             currentURL = episodeURLs[idx]
+            currentTitle = episodeTitles[idx]
+            recordHistory(ep: idx)
         }
     }
 }
@@ -4038,7 +4059,7 @@ struct MerlinPlayerView: View {
                     if !isLive, !progressKey.isEmpty, cur > 5, cur % 5 == 0,
                        UserDefaults.standard.object(forKey: SettingsKey.rememberProgress) as? Bool ?? true {
                         var dict = UserDefaults.standard.dictionary(forKey: SettingsKey.progress) as? [String: Int] ?? [:]
-                        dict[progressKey] = cur
+                        if ProgressGate.shouldWrite(key: progressKey, t: cur) { dict[progressKey] = cur }
                         UserDefaults.standard.set(dict, forKey: SettingsKey.progress)
                     }
                     let remux = remuxState?()
@@ -4130,7 +4151,7 @@ struct MerlinPlayerView: View {
                 let cur = coordinator.currentTime, total = coordinator.totalTime
                 let remuxDone = remuxState.map { $0().finished } ?? true
                 if remuxDone && total > 0 && cur >= total - 10 { dict.removeValue(forKey: progressKey) }
-                else if cur > 5 { dict[progressKey] = cur }
+                else if cur > 5 { if ProgressGate.shouldWrite(key: progressKey, t: cur) { dict[progressKey] = cur } }
                 UserDefaults.standard.set(dict, forKey: SettingsKey.progress)
             }
             coordinator.teardown()

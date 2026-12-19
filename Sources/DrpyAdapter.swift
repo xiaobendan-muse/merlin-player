@@ -128,7 +128,7 @@ enum DrpyAdapter {
               var r = parseRet(await D.play(flag, epId, []));
               var url = r.url || r.playUrl || '';
               if (!url) throw new Error('取链失败：空地址');
-              return { url: String(url), headers: r.header || r.headers || {},
+              return { url: String(url), headers: r.header || r.headers || {}, parse: r.parse,
                        format: /\\.m3u8(\\?|$)/i.test(String(url)) ? 'hls' : 'auto' };
             }
           };

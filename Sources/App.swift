@@ -1175,9 +1175,9 @@ struct DetailView: View {
                         }
                     }
                 }
-                // 自动播放：不忽略安全区，播放窗紧贴状态栏下、无留白垫条；
-                // 不自动播放：背景大图沉浸到顶，返回钮悬浮在图上
-                .ignoresSafeArea(edges: isAutoPlay(detail) ? [] : .top)
+                // 自动播放：忽略顶部安全区（导航栏隐藏仍占 inset，旧版窗顶黑边高），
+                // header 只垫状态栏高度，16:9 窗紧贴状态栏下
+                .ignoresSafeArea(edges: .top)
                 .overlay(alignment: .topLeading) {
                     if !isAutoPlay(detail) {
                         FloatingBackButton { dismissDetail() }
@@ -1212,6 +1212,8 @@ struct DetailView: View {
     private func header(_ d: DetailResult) -> some View {
         // 自动播放开：播放窗固定顶部（状态栏下）内嵌小窗播，不跟滚、不带标题
         if isAutoPlay(d) {
+            let topInset = UIApplication.shared.connectedScenes
+                .compactMap { $0 as? UIWindowScene }.first?.windows.first?.safeAreaInsets.top ?? 0
             return AnyView(
                 PlayerPage(module: module, detail: d,
                            source: d.sources[sourceIndex],
@@ -1219,6 +1221,7 @@ struct DetailView: View {
                            sourceItem: item, inlineEmbedded: true)
                     .frame(height: UIScreen.main.bounds.width * 9 / 16)
                     .clipped()
+                    .padding(.top, topInset)
                     .background(Color.black)
             )
         }
@@ -1821,18 +1824,7 @@ struct PlayerPage: View {
                             ScrollView(.horizontal, showsIndicators: false) {
                                 HStack(spacing: 8) {
                                     ForEach(Array(variants.enumerated()), id: \.offset) { idx, v in
-                                        Button(v.label) {
-                                            currentVariant = idx
-                                            currentHeaders = v.headers ?? resolved?.headers ?? [:]
-                                            if let u = Self.playURL(v.url) {
-                                                let fmt = resolved?.format
-                                                let hdrs = currentHeaders
-                                                Task {
-                                                    currentURL = await applyAdSkip(
-                                                        url: u, headers: hdrs, format: fmt)
-                                                }
-                                            }
-                                        }
+                                        Button(v.label) { selectVariant(idx) }
                                         .padding(.horizontal, 14).padding(.vertical, 7)
                                         .background(currentURL?.absoluteString == v.url
                                                     ? AnyShapeStyle(Theme.accent)
@@ -1970,12 +1962,7 @@ struct PlayerPage: View {
                                         },
                                         variantLabels: (resolved?.variants ?? []).map { $0.label },
                                         currentVariant: currentVariant,
-                                        onSelectVariant: { idx in
-                                            guard let v = resolved?.variants, v.indices.contains(idx) else { return }
-                                            currentVariant = idx
-                                            currentURL = Self.playURL(v[idx].url)
-                                            currentHeaders = v[idx].headers ?? resolved?.headers ?? [:]
-                                        },
+                                        onSelectVariant: { idx in selectVariant(idx) },
                                         onNext: nextEpisodeAction,
                                         onFullscreenTap: inline ? { showFullscreen = true } : nil, inline: inline)
                             .ignoresSafeArea(edges: inline ? [] : .all)
@@ -1995,12 +1982,7 @@ struct PlayerPage: View {
                             },
                             variantLabels: (resolved?.variants ?? []).map { $0.label },
                             currentVariant: currentVariant,
-                            onSelectVariant: { idx in
-                                guard let v = resolved?.variants, v.indices.contains(idx) else { return }
-                                currentVariant = idx
-                                currentURL = Self.playURL(v[idx].url)
-                                currentHeaders = v[idx].headers ?? resolved?.headers ?? [:]
-                            },
+                            onSelectVariant: { idx in selectVariant(idx) },
                             onNext: nextEpisodeAction,
                             isLive: isLiveStream, currentKernel: kernel == "auto" ? "auto" : "fsplayer",
                             danmakuOn: danmaku.isOn, danmakuCount: danmaku.items.count,
@@ -2021,7 +2003,7 @@ struct PlayerPage: View {
                                     aetherTime = t
                                     if !live && t > 5 && (UserDefaults.standard.object(forKey: SettingsKey.rememberProgress) as? Bool ?? true) {
                                         var dict = UserDefaults.standard.dictionary(forKey: SettingsKey.progress) as? [String: Int] ?? [:]
-                                        dict[key] = Int(t)
+                                        if ProgressGate.shouldWrite(key: key, t: Int(t)) { dict[key] = Int(t) }
                                         UserDefaults.standard.set(dict, forKey: SettingsKey.progress)
                                     }
                                 }
@@ -2069,12 +2051,7 @@ struct PlayerPage: View {
                                             },
                                             variantLabels: (resolved?.variants ?? []).map { $0.label },
                                             currentVariant: currentVariant,
-                                            onSelectVariant: { idx in
-                                                guard let v = resolved?.variants, v.indices.contains(idx) else { return }
-                                                currentVariant = idx
-                                                currentURL = Self.playURL(v[idx].url)
-                                                currentHeaders = v[idx].headers ?? resolved?.headers ?? [:]
-                                            },
+                                            onSelectVariant: { idx in selectVariant(idx) },
                                             onNext: nextEpisodeAction,
                                             isLive: isLiveStream,
                                             currentKernel: kernel,
@@ -2109,7 +2086,7 @@ struct PlayerPage: View {
                                                     // 直播不记进度；点播按设置节流落盘（key 按值捕获，切集不串写）
                                                     if !live && t > 5 && (UserDefaults.standard.object(forKey: SettingsKey.rememberProgress) as? Bool ?? true) {
                                                         var dict = UserDefaults.standard.dictionary(forKey: SettingsKey.progress) as? [String: Int] ?? [:]
-                                                        dict[key] = Int(t)
+                                                        if ProgressGate.shouldWrite(key: key, t: Int(t)) { dict[key] = Int(t) }
                                                         UserDefaults.standard.set(dict, forKey: SettingsKey.progress)
                                                     }
                                                 }
@@ -2168,12 +2145,7 @@ struct PlayerPage: View {
                                       },
                                       variantLabels: (resolved?.variants ?? []).map { $0.label },
                                       currentVariant: currentVariant,
-                                      onSelectVariant: { idx in
-                                          guard let v = resolved?.variants, v.indices.contains(idx) else { return }
-                                          currentVariant = idx
-                                          currentURL = Self.playURL(v[idx].url)
-                                          currentHeaders = v[idx].headers ?? resolved?.headers ?? [:]
-                                      },
+                                      onSelectVariant: { idx in selectVariant(idx) },
                                       onNext: nextEpisodeAction, isLive: isLiveStream,
                                       notice: (resolved?.audio != nil && (kernel == "avplayer" || isLiveStream))
                                           ? "分离音轨未合流（无声）· 切重封装可合流" : nil,
@@ -2289,13 +2261,34 @@ struct PlayerPage: View {
     // 本地文件/直播不清洗；代理失败回原地址不挡播放。
     private func applyAdSkip(url: URL, headers: [String: String],
                              format: String?) async -> URL {
-        guard url.scheme == "http" || url.scheme == "https", !isLiveStream else { return url }
+        guard url.scheme == "http" || url.scheme == "https" else { return url }
         let fmt = format?.lowercased() ?? ""
         let isHLS = url.pathExtension.lowercased() == "m3u8" || fmt == "hls"
         guard isHLS else { return url }
+        if isLiveStream {
+            // 直播不清洗，但 format:"hls" 无后缀仍给 .m3u8 形态（raw 只绝对化不删段）
+            if url.pathExtension.lowercased() == "m3u8" { return url }
+            return await AdSkipProxy.shared.playlistURL(for: url, headers: headers, clean: false) ?? url
+        }
         let clean = AdSkip.enabled
         if !clean && url.pathExtension.lowercased() == "m3u8" { return url }
         return await AdSkipProxy.shared.playlistURL(for: url, headers: headers, clean: clean) ?? url
+    }
+    // 切清晰度统一入口：面板/chips 都走 AdSkip 清洗（旧版面板裸赋值广告回来），
+    // 代次+档位双守卫防连点/切集串档
+    private func selectVariant(_ idx: Int) {
+        guard let v = resolved?.variants, v.indices.contains(idx),
+              let u = Self.playURL(v[idx].url) else { return }
+        currentVariant = idx
+        currentHeaders = v[idx].headers ?? resolved?.headers ?? [:]
+        let hdrs = currentHeaders
+        let fmt = resolved?.format
+        let gen = resolveGen
+        Task {
+            let cleaned = await applyAdSkip(url: u, headers: hdrs, format: fmt)
+            guard gen == resolveGen, currentVariant == idx else { return }
+            currentURL = cleaned
+        }
     }
     private func resolve() async {
         resolveGen += 1; let gen = resolveGen
@@ -2350,7 +2343,10 @@ struct PlayerPage: View {
                 currentVariant = 0
             }
             // 不预下载：整文件下载与播放抢带宽且播放器不用该缓存（PreloadCache 已下线）
-            if r.type == "web" {
+            // parse:1 与 type:"web" 同路嗅探；url 已是直链后缀的标错模块跳过嗅探直播
+            let directExt = ["m3u8", "mp4", "flv", "mpd"].contains(
+                URL(string: r.url)?.pathExtension.lowercased() ?? "")
+            if r.type == "web" || (r.needsParse && !directExt) {
                 // 嗅探是第二个 await：期间切集/重试会 bump resolveGen，旧嗅探结果不得覆盖新一轮状态
                 let found: String?
                 if let pageURL = URL(string: r.url) {
@@ -2359,20 +2355,26 @@ struct PlayerPage: View {
                 guard gen == resolveGen else { return }
                 if let found, let url = Self.playURL(found) {
                     currentHeaders = r.headers ?? [:]
-                    currentURL = await applyAdSkip(url: url, headers: currentHeaders,
-                                                   format: r.format)
+                    let cleaned = await applyAdSkip(url: url, headers: currentHeaders,
+                                                    format: r.format)
+                    guard gen == resolveGen else { return }
+                    currentURL = cleaned
                 } else {
                     error = "网页嗅探未找到播放地址"
                 }
             } else if let variants = r.variants, variants.indices.contains(currentVariant),
                       let url = Self.playURL(variants[currentVariant].url) {
                 currentHeaders = variants[currentVariant].headers ?? r.headers ?? [:]
-                currentURL = await applyAdSkip(url: url, headers: currentHeaders,
-                                               format: r.format)
+                let cleaned = await applyAdSkip(url: url, headers: currentHeaders,
+                                                format: r.format)
+                guard gen == resolveGen else { return }
+                currentURL = cleaned
             } else if let url = Self.playURL(r.url) {
                 currentHeaders = r.headers ?? [:]
-                currentURL = await applyAdSkip(url: url, headers: currentHeaders,
-                                               format: r.format)
+                let cleaned = await applyAdSkip(url: url, headers: currentHeaders,
+                                                format: r.format)
+                guard gen == resolveGen else { return }
+                currentURL = cleaned
             } else {
                 error = "播放地址无效"
             }

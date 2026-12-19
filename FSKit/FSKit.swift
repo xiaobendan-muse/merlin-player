@@ -375,7 +375,7 @@ private struct FSPlayerTrialView: View {
             bottomBar
             if !isLive { progressBar }
         }
-        .padding(.top, max(12, geo.safeAreaInsets.top + 4))
+        .padding(.top, inline ? 8 : max(12, (UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first?.windows.first?.safeAreaInsets.top ?? 0) + 4))
         .padding(.bottom, max(12, geo.safeAreaInsets.bottom + 4))
         .padding(.leading, max(12, geo.safeAreaInsets.leading + 4))
         .padding(.trailing, max(12, geo.safeAreaInsets.trailing + 4))
@@ -896,7 +896,12 @@ private struct FSPlayerTrialView: View {
             playing = false
         } else {
             wantsPlayback = true
-            p.play()
+            // 失败/冻结态点播放真重建续当前位（旧版只 p.play() 静默死）
+            if failed || (sawPlaying && Date().timeIntervalSince(lastPosAdvance) > 15) {
+                retryFromCurrent()
+            } else {
+                p.play()
+            }
             playing = true
         }
         onPlayingChange(playing)
@@ -960,6 +965,12 @@ private struct FSPlayerTrialView: View {
         onKernel(k)
     }
 
+    // 重建续当前位：retry() 用 startAt prop 会回旧续播位，先把当前 pos 记为待 seek 目标
+    @State private var retryResumeAt: Double = 0
+    private func retryFromCurrent() {
+        retryResumeAt = isLive ? 0 : pos
+        retry()
+    }
     private func retry() {
         holder.shutdown()
         failed = false
@@ -1021,12 +1032,17 @@ private struct FSPlayerTrialView: View {
     }
 
     private func seekStartIfNeeded() {
-        guard !didSeekStart, !isLive, startAt > 5, let p = holder.player else { return }
-        // 时长未知时先等轮询拿到 dur 再 seek，避免 seek 到未就绪被吞
+        let target = retryResumeAt > 5 ? retryResumeAt : startAt
+        guard !didSeekStart, !isLive, target > 5, let p = holder.player else { return }
+        // 时长未知时先等轮询拿到 dur 再 seek；落地（真实 pos 进目标±2s）才清，
+        // 未落地每轮重试（旧版先置 didSeekStart，赋值被吞永不重试、从 0 覆盖进度）
         if dur > 0 || p.isPreparedToPlay {
-            didSeekStart = true
-            p.currentPlaybackTime = startAt
-            pos = startAt
+            if abs(p.currentPlaybackTime - target) <= 2 {
+                didSeekStart = true
+                retryResumeAt = 0
+            } else {
+                p.currentPlaybackTime = target
+            }
         }
     }
 

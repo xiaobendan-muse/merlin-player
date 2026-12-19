@@ -1422,6 +1422,8 @@ struct LibraryView: View {
         case .module(let m):
             store.remove(m)
         case .cat:
+            // 真删除：停看门狗/删脚本与配置，不只清 catBase（旧版重启复活照跑）
+            CatNode.shared.remove()
             catBase = ""
         case .emby(let server):
             embyStore.remove(server)

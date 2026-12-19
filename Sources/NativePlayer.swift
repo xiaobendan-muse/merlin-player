@@ -273,6 +273,12 @@ final class NativePlayerCoordinator: NSObject, ObservableObject, AVPictureInPict
 
     func play() {
         wantsPlayback = true
+        // 死 item 点播放真重建（旧版只 playImmediately，failed item 永远无响应静默死）
+        if player.currentItem == nil || player.currentItem?.status == .failed
+            || pendingFailureDuringInterruption || errorText != nil {
+            retryPlayback()
+            return
+        }
         isPaused = false
         player.playImmediately(atRate: rate)
     }
@@ -304,7 +310,7 @@ final class NativePlayerCoordinator: NSObject, ObservableObject, AVPictureInPict
         if resumeSnapshot == nil {
             let pos = player.currentTime().seconds
             resumeSnapshot = (position: pos.isFinite ? max(0, pos) : Double(currentTime),
-                              wasPlaying: wantsPlayback && player.timeControlStatus != .paused)
+                              wasPlaying: wantsPlayback)
         }
         // 来电/拔耳机真暂停（系统也会停，显式停保位置）；切后台/断网不强制停：
         // PiP/后台音频正播不能杀，断网让 AVPlayer 自己等数据，恢复时自查补播。
@@ -340,8 +346,8 @@ final class NativePlayerCoordinator: NSObject, ObservableObject, AVPictureInPict
                 self.performResume(snapshot: snapshot)
                 try? await Task.sleep(nanoseconds: 2_500_000_000)
                 guard !Task.isCancelled else { return }
-                if self.player.timeControlStatus == .playing
-                    || self.player.timeControlStatus == .waitingToPlayAtSpecifiedRate {
+                // waiting 不算恢复成功（死 item 也停 waiting），继续退避到落错误页
+                if self.player.timeControlStatus == .playing {
                     return
                 }
             }

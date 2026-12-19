@@ -299,12 +299,13 @@ struct DetailResult: Codable {
 
 struct ResolveResult: Codable {
     var url: String
-    enum CodingKeys: String, CodingKey { case url, headers, type, kernel, format, variants, audio, danmaku, subtitles }
+    enum CodingKeys: String, CodingKey { case url, headers, type, kernel, format, parse, variants, audio, danmaku, subtitles }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         url = c.flexString(.url) ?? ""
         headers = c.flexStringDict(.headers)
         type = c.flexString(.type); kernel = c.flexString(.kernel); format = c.flexString(.format)
+        parse = c.flexString(.parse)
         variants = try? c.decodeIfPresent([Variant].self, forKey: .variants) ?? nil
         audio = try? c.decodeIfPresent(AudioTrack.self, forKey: .audio) ?? nil
         // danmaku 形态：字符串 / [字符串] / [{url|api}] / {url|api}
@@ -326,6 +327,7 @@ struct ResolveResult: Codable {
         try c.encodeIfPresent(type, forKey: .type)
         try c.encodeIfPresent(kernel, forKey: .kernel)
         try c.encodeIfPresent(format, forKey: .format)
+        try c.encodeIfPresent(parse, forKey: .parse)
         try c.encodeIfPresent(variants, forKey: .variants)
         try c.encodeIfPresent(audio, forKey: .audio)
         try c.encodeIfPresent(danmaku, forKey: .danmaku)
@@ -359,6 +361,9 @@ struct ResolveResult: Codable {
     var type: String?
     var kernel: String?
     var format: String?
+    var parse: String?
+    // parse:1 = url 是播放页不是直链，须网页嗅探（旧版解码层丢弃，HTML 当流播）
+    var needsParse: Bool { ["1", "true"].contains(parse?.lowercased() ?? "") }
     var variants: [Variant]?
     var danmaku: String?
     var audio: AudioTrack?

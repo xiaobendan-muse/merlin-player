@@ -62,6 +62,23 @@ final class HistoryStore: ObservableObject {
     }
 }
 
+// 续播写盘门控：起播追赶期（从 0 推进、seek 未落地）小值不许覆盖已存进度。
+// 同 key 首次倒退写记时，60 秒内拦；超时放行（用户手动拖回重看）。落地后正常写。
+enum ProgressGate {
+    private static var firstBackward: [String: Date] = [:]
+    static func shouldWrite(key: String, t: Int) -> Bool {
+        let saved = (UserDefaults.standard.dictionary(forKey: SettingsKey.progress)
+                     as? [String: Int] ?? [:])[key] ?? 0
+        guard saved > 5, t < saved - 2 else { firstBackward[key] = nil; return true }
+        if let since = firstBackward[key] {
+            if Date().timeIntervalSince(since) > 60 { return true }
+            return false
+        }
+        firstBackward[key] = Date()
+        return false
+    }
+}
+
 struct HistoryView: View {
     @ObservedObject var store = HistoryStore.shared
     @EnvironmentObject var modules: ModuleStore
