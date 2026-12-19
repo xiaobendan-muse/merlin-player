@@ -745,11 +745,13 @@ struct DanmakuOverlay: View {
                 let placed = layout(width: geo.size.width, height: geo.size.height, at: t)
                 Canvas { context, _ in
                     if textCache.map.count > 400 { textCache.map.removeAll() }
+                    let fontNameSnapshot = controller.fontName
+                    let boldSnapshot = controller.bold
                     for p in placed {
                         let font = controller.font(size: p.fontSize)
                         func resolved(_ variant: Int, _ colorValue: Int, _ make: () -> Text) -> GraphicsContext.ResolvedText {
                             let key = TextKey(id: p.item.id, fontSize: p.fontSize,
-                                              fontName: controller.fontName, bold: controller.bold,
+                                              fontName: fontNameSnapshot, bold: boldSnapshot,
                                               variant: variant, colorValue: colorValue)
                             if let hit = textCache.map[key] { return hit }
                             let r = context.resolve(make())

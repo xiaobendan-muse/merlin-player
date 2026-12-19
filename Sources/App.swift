@@ -1648,9 +1648,10 @@ struct PlayerPage: View {
     @State private var fsFailedURL: String? = nil
     var failedKernelList: [String] {
         var list: [String] = []
-        if fsFailedURL == url.absoluteString { list.append("fsplayer") }
-        if remuxFailedURL == url.absoluteString { list.append("remux") }
-        if nativeFallbackURL == url.absoluteString { list.append("avplayer") }
+        let cur = currentURL?.absoluteString
+        if fsFailedURL == cur { list.append("fsplayer") }
+        if remuxFailedURL == cur { list.append("remux") }
+        if nativeFallbackURL == cur { list.append("avplayer") }
         return list
     }
     @State private var probeDoneURL: String? = nil

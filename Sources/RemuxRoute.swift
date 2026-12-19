@@ -1972,9 +1972,9 @@ struct RemuxPlayerView: View {
             remuxState: stateProvider,
             notice: noticeText,
             fallbackLabel: fallbackLabel,
-            onErrorFallback: errorFallback,
             failedKernels: failedKernels,
             currentKernelName: "remux",
+            onErrorFallback: errorFallback,
             resumeAt: isLive ? 0 : lastPlayerTime
         )
         .ignoresSafeArea()

@@ -43,8 +43,8 @@ public struct FSExternalSubtitle {
     onResetSkip: (() -> Void)? = nil,
     skipOutro: Double = 0,
     // 自动回退出口：宿主按 URL 防环后才传入；nil 时失败落错误页手动选，不静默换内核
-    onFailure: ((String) -> Void)? = nil,
-    failedKernels: [String] = []
+    failedKernels: [String] = [],
+    onFailure: ((String) -> Void)? = nil
 ) -> AnyView {
     var v = FSPlayerTrialView(url: url, headers: headers, title: title, isLive: isLive,
                               startAt: startAt, onClose: onClose, onKernel: onKernel, onTime: onTime,
