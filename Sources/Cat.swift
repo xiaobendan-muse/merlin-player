@@ -959,7 +959,8 @@ struct CatDetailView: View {
                                  resolveEpisodeURL: { idx in
                                      let eps = groups.indices.contains(groupIndex) ? groups[groupIndex].1 : episodes
                                      guard eps.indices.contains(idx) else { return nil }
-                                     return (try? await CatClient(base: base).play(site: effSite, flag: eps[idx].1, id: eps[idx].2))?.url ?? eps[idx].2
+                                     let u = (try? await CatClient(base: base).play(site: effSite, flag: eps[idx].1, id: eps[idx].2))?.url ?? eps[idx].2
+                                     return (url: u, headers: [:])
                                  })
             }
             }

@@ -3055,9 +3055,14 @@ struct DirectPlayerPage: View {
     var historyModuleId: String? = nil
     var historyItemId: String? = nil
     var historyItemRef: JSONValue? = nil
-    var resolveEpisodeURL: ((Int) async -> String?)? = nil
-    // 初始集异步取流（Emby PlaybackInfo）：解析完才进播放器，失败显诊断并兜底 urlString
-    var resolveInitialURL: (() async throws -> String)? = nil
+    var resolveEpisodeURL: ((Int) async -> (url: String, headers: [String: String])?)? = nil
+    // 初始集异步取流（Emby PlaybackInfo）：解析完才进播放器，失败显诊断并兜底 urlString；
+    // 回传 headers 并入播放头（Emby RequiredHttpHeaders 不丢）
+    var resolveInitialURL: (() async throws -> (url: String, headers: [String: String]))? = nil
+    @State private var resolvedHeaders: [String: String] = [:]
+    private var effectiveHeaders: [String: String] {
+        headers.merging(resolvedHeaders) { _, new in new }
+    }
     @State private var initialResolved = false
     @State private var initialDiag = ""
     @State private var epIndex: Int? = nil
@@ -3173,7 +3178,7 @@ struct DirectPlayerPage: View {
                                       extraActionLabel: "跳过探测直接播",
                                       onExtraAction: { probeDoneURL = activeURL })
                 } else if useRemux {
-                    RemuxPlayerView(url: url, headers: headers, title: activeTitle,
+                    RemuxPlayerView(url: url, headers: effectiveHeaders, title: activeTitle,
                                     danmakuInfoText: danmakuInfoText,
                                     onOpenDanmakuPanel: { showDanmakuPanel = true },
                                     onTime: { aetherTime = $0 }, onPlayingChange: { danmakuPlaying = $0 },
@@ -3206,7 +3211,7 @@ struct DirectPlayerPage: View {
                         .ignoresSafeArea()
                 } else if useFS {
                     makeFSPlayerTrialView(
-                        url: url, headers: headers,
+                        url: url, headers: effectiveHeaders,
                         onClose: { OrientationResolver.exitPlayer(); dismiss() },
                         onFullscreen: { OrientationResolver.toggleFullscreen() },
                         title: activeTitle, episodeNames: episodeTitles, currentEpisode: curEp,
@@ -3270,7 +3275,7 @@ struct DirectPlayerPage: View {
                         .playerOrientation(isLive: isLive)
                 } else if (kernel ?? effectiveStartKernel) == "aether" || (kernel ?? effectiveStartKernel) == "auto" {
                     makeAetherTrialView(
-                        url: url, headers: headers,
+                        url: url, headers: effectiveHeaders,
                         onClose: { OrientationResolver.exitPlayer(); dismiss() },
                         onFullscreen: { OrientationResolver.toggleFullscreen() },
                         title: activeTitle, episodeNames: episodeTitles, currentEpisode: curEp,
@@ -3327,7 +3332,7 @@ struct DirectPlayerPage: View {
                         .ignoresSafeArea()
                         .playerOrientation(isLive: isLive)
                 } else {
-                MerlinPlayerView(url: url, headers: headers,
+                MerlinPlayerView(url: url, headers: effectiveHeaders,
                                  title: activeTitle,
                                  danmakuInfoText: danmakuInfoText,
                                  onOpenDanmakuPanel: { showDanmakuPanel = true },
@@ -3396,7 +3401,9 @@ struct DirectPlayerPage: View {
         .task {
             guard let resolveInitialURL, !initialResolved else { return }
             do {
-                currentURL = try await resolveInitialURL()
+                let resolved = try await resolveInitialURL()
+                currentURL = resolved.url
+                resolvedHeaders = resolved.headers
             } catch {
                 initialDiag = "取流失败：\(error.localizedDescription)，已兜底直链"
                 try? await Task.sleep(nanoseconds: 1_200_000_000)
@@ -3417,7 +3424,7 @@ struct DirectPlayerPage: View {
             // 按进入时的原始串记账：activeURL 与 url.absoluteString 编码形态可能不同，
             // 旧版拿两者互比会把结果丢掉、probePending 永不解除
             let target = activeURL
-            let r = await StreamProbe.probe(url: url, headers: headers, isLive: isLive)
+            let r = await StreamProbe.probe(url: url, headers: effectiveHeaders, isLive: isLive)
             // 期间切集/切档或用户已点「跳过探测直接播」：结果作废，不中途换内核
             guard activeURL == target, probeDoneURL != target else { return }
             if let size = r.videoSize {
@@ -3523,7 +3530,10 @@ extension DirectPlayerPage {
         variantsStale = true
         if let resolveEpisodeURL {
             Task { @MainActor in
-                if let u = await resolveEpisodeURL(idx), epIndex == idx { currentURL = u }
+                if let r = await resolveEpisodeURL(idx), epIndex == idx {
+                    currentURL = r.url
+                    resolvedHeaders = r.headers
+                }
                 else if epIndex == idx, episodeURLs.indices.contains(idx) { currentURL = episodeURLs[idx] }
             }
         } else if episodeURLs.indices.contains(idx), !episodeURLs[idx].isEmpty {
@@ -3735,7 +3745,7 @@ struct MerlinPlayerView: View {
                                 .background(.ultraThinMaterial, in: Capsule())
                         }
                         Button("复制诊断") {
-                            let text = "Fengplayer 播放诊断\n内核: \(currentKernelName)\n错误: \(err)\n地址: \(url.scheme ?? "")://\(url.host ?? "")\(url.port.map { ":\($0)" } ?? "")\(url.path)\nAdSkip: \(AdSkip.enabled ? "开" : "关")\nheaders键: \(headers.keys.sorted().joined(separator: ","))\n时间: \(Date())"
+                            let text = "Fengplayer 播放诊断\n内核: \(currentKernelName)\n错误: \(err)\n地址: \(url.scheme ?? "")://\(url.host ?? "")\(url.port.map { ":\($0)" } ?? "")\(url.path)?\(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.map(\.name).joined(separator: "&") ?? "")\nAdSkip: \(AdSkip.enabled ? "开" : "关")\nheaders键: \(headers.keys.sorted().joined(separator: ","))\n时间: \(Date())"
                             UIPasteboard.general.string = text
                         }
                         .foregroundStyle(.white)

@@ -349,7 +349,7 @@ struct AetherTrialView: View {
                         }
                         Button("复制诊断") {
                             let u = url
-                            let text = "Fengplayer 播放诊断\n内核: Aether\n错误: \(failMsg)\n地址: \(u.scheme ?? "")://\(u.host ?? "")\(u.path)\nAdSkip: \((UserDefaults.standard.object(forKey: "settings.adSkip") as? Bool ?? true) ? "开" : "关")\n时间: \(Date())"
+                            let text = "Fengplayer 播放诊断\n内核: Aether\n错误: \(failMsg)\n地址: \(u.scheme ?? "")://\(u.host ?? "")\(u.path)?\(URLComponents(url: u, resolvingAgainstBaseURL: false)?.queryItems?.map(\.name).joined(separator: "&") ?? "")\nAdSkip: \((UserDefaults.standard.object(forKey: "settings.adSkip") as? Bool ?? true) ? "开" : "关")\n时间: \(Date())"
                             UIPasteboard.general.string = text
                         }
                         Button("关闭") { close() }

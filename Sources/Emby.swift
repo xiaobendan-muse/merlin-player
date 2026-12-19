@@ -224,7 +224,9 @@ final class EmbyClient {
                 s = base + rel
             }
         }
-        if !server.token.isEmpty && !s.lowercased().contains("api_key=") {
+        // api_key 只补同 host 地址：外链 CDN 签名 URL 追加参数会破签名回 404
+        let sameHost = URLComponents(string: s)?.host == URLComponents(string: base)?.host
+        if sameHost, !server.token.isEmpty, !s.lowercased().contains("api_key=") {
             s += (s.contains("?") ? "&" : "?") + "api_key=" + enc(server.token)
         }
         return s
@@ -232,12 +234,14 @@ final class EmbyClient {
 
     /// 候选探活：Range bytes=0-0 拿到响应头即取消，不下整片。
     /// 返回 HTTP 状态码，网络错误/超时回 -1（探活失败不等于地址坏）。
-    private func probeStatus(_ urlString: String, useRange: Bool = true) async -> Int {
+    private func probeStatus(_ urlString: String, useRange: Bool = true,
+                             extraHeaders: [String: String] = [:]) async -> Int {
         guard let url = URL(string: urlString) else { return -2 }
         var req = URLRequest(url: url)
         req.timeoutInterval = 8
         if useRange { req.setValue("bytes=0-0", forHTTPHeaderField: "Range") }
         for (k, v) in playbackHeaders { req.setValue(v, forHTTPHeaderField: k) }
+        for (k, v) in extraHeaders { req.setValue(v, forHTTPHeaderField: k) }
         let delegate = EmbyProbeDelegate()
         let session = URLSession(configuration: .ephemeral, delegate: delegate, delegateQueue: nil)
         defer { session.invalidateAndCancel() }
@@ -252,7 +256,7 @@ final class EmbyClient {
     /// 旧版两参全缺、无容器后缀，双内核都播不了（1.1.18 真机）。
     func streamURL(itemId: String) -> String {
         let ps = UUID().uuidString.replacingOccurrences(of: "-", with: "")
-        return "\(normalizedBase)/Videos/\(enc(itemId))/stream?static=true&MediaSourceId=\(enc(itemId))&PlaySessionId=\(ps)&api_key=\(enc(server.token))"
+        return "\(normalizedBase)/Videos/\(enc(itemId))/stream?Static=true&MediaSourceId=\(enc(itemId))&DeviceId=feng-player&PlaySessionId=\(ps)&api_key=\(enc(server.token))"
     }
     /// 正规取流：POST PlaybackInfo 拿 MediaSources，组候选链逐个探活取首个可用：
     /// DirectStreamUrl → stream.{Container} → stream（无后缀）→ TranscodingUrl。
@@ -295,7 +299,9 @@ final class EmbyClient {
                 size: (src["Size"] as? NSNumber)?.int64Value)
         }
     }
-    func playbackURL(itemId: String, mediaSourceId: String? = nil) async throws -> String {
+    /// 返回可播地址 + 播放头（RequiredHttpHeaders 并入，远程源必填头不丢）
+    func playbackURL(itemId: String, mediaSourceId: String? = nil) async throws
+        -> (url: String, headers: [String: String]) {
         let (sources, playSession) = try await playbackInfo(itemId: itemId)
         // 指定版本（详情资源卡点选）优先；未指定按直串支持选首个
         let src = sources.first { ($0["Id"] as? String) == mediaSourceId }
@@ -310,12 +316,22 @@ final class EmbyClient {
         container = ["mpegts": "ts", "matroska": "mkv", "quicktime": "mov", "strm": ""][container] ?? container
         let supportsDirect = (src["SupportsDirectStream"] as? Bool) == true
             || (src["SupportsDirectPlay"] as? Bool) == true
+        // 远程源必填头（strm/外链源常见）：探活与播放都必须带
+        let requiredHeaders = (src["RequiredHttpHeaders"] as? [String: String]) ?? [:]
+        let playHeaders = playbackHeaders.merging(requiredHeaders) { _, new in new }
         func constructed(ext: String) -> String {
-            "\(normalizedBase)/Videos/\(enc(itemId))/stream\(ext)?static=true&MediaSourceId=\(enc(msId))&PlaySessionId=\(enc(playSession))&api_key=\(enc(server.token))"
+            "\(normalizedBase)/Videos/\(enc(itemId))/stream\(ext)?Static=true&MediaSourceId=\(enc(msId))&DeviceId=feng-player&PlaySessionId=\(enc(playSession))&api_key=\(enc(server.token))"
         }
         var candidates: [(label: String, url: String)] = []
         if let direct = src["DirectStreamUrl"] as? String, !direct.isEmpty {
             candidates.append(("DirectStreamUrl", absolutize(direct)))
+        }
+        // 远程源（Protocol=Http）：Path 即真实可播地址（strm 解析后形态），
+        // 拼 /Videos/stream 服务端只会回 404；原样用不追加 api_key 破签名
+        if (src["Protocol"] as? String) == "Http",
+           let path = src["Path"] as? String,
+           path.lowercased().hasPrefix("http://") || path.lowercased().hasPrefix("https://") {
+            candidates.append(("Path", path))
         }
         if supportsDirect {
             if !container.isEmpty { candidates.append(("stream.\(container)", constructed(ext: ".\(container)"))) }
@@ -329,8 +345,8 @@ final class EmbyClient {
             candidates.append(("stream", constructed(ext: "")))
         }
         // 兜底形态：MediaSourceId 作 Videos id / 无 static / Download
-        candidates.append(("stream-msId", "\(normalizedBase)/Videos/\(enc(msId))/stream?static=true&MediaSourceId=\(enc(msId))&PlaySessionId=\(enc(playSession))&api_key=\(enc(server.token))"))
-        candidates.append(("stream-nostatic", "\(normalizedBase)/Videos/\(enc(itemId))/stream?MediaSourceId=\(enc(msId))&PlaySessionId=\(enc(playSession))&api_key=\(enc(server.token))"))
+        candidates.append(("stream-msId", "\(normalizedBase)/Videos/\(enc(msId))/stream?Static=true&MediaSourceId=\(enc(msId))&DeviceId=feng-player&PlaySessionId=\(enc(playSession))&api_key=\(enc(server.token))"))
+        candidates.append(("stream-nostatic", "\(normalizedBase)/Videos/\(enc(itemId))/stream?MediaSourceId=\(enc(msId))&DeviceId=feng-player&PlaySessionId=\(enc(playSession))&api_key=\(enc(server.token))"))
         // 去重保序
         var seen = Set<String>()
         candidates = candidates.filter { seen.insert($0.url).inserted }
@@ -339,13 +355,13 @@ final class EmbyClient {
         }
         var results: [(label: String, url: String, status: Int)] = []
         for cand in candidates {
-            var status = await probeStatus(cand.url)
+            var status = await probeStatus(cand.url, extraHeaders: requiredHeaders)
             // 部分 Emby/反代对 Range bytes=0-0 回 404/416，地址本身可播：无 Range 复探一次
             if status == 404 || status == 405 || status == 416 {
-                let plain = await probeStatus(cand.url, useRange: false)
+                let plain = await probeStatus(cand.url, useRange: false, extraHeaders: requiredHeaders)
                 if plain == 200 || plain == 206 { status = plain }
             }
-            if status == 200 || status == 206 { return cand.url }
+            if status == 200 || status == 206 { return (cand.url, playHeaders) }
             results.append((cand.label, cand.url, status))
         }
         // 全 404/410：形态全错，抛诊断不兜底（兜底直链同形态只会再 404 一遍）
@@ -356,9 +372,9 @@ final class EmbyClient {
         }
         // 探活 inconclusive（网络错/405/403 等）：优先首个非 404 候选，探活不误杀可播地址
         if let first = results.first(where: { $0.status != 404 && $0.status != 410 }) {
-            return first.url
+            return (first.url, playHeaders)
         }
-        return candidates[0].url
+        return (candidates[0].url, playHeaders)
     }
 }
 
