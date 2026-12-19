@@ -35,6 +35,10 @@ enum SettingsKey {
     static let defaultKernel = "settings.defaultKernel"
     static let remuxMaxBitrate = "settings.remuxMaxBitrate" // Mbps，0=不限
     static let autoPiP = "settings.autoPiP"
+    static let fullscreenDirection = "settings.fullscreenDirection" // auto/landscape/portrait
+    static let longPressRate = "settings.longPressRate"
+    static let doubleTapAction = "settings.doubleTapAction" // playPause/seek/fullscreen/off
+    static let brightnessVolumeGesture = "settings.brightnessVolumeGesture"
     static let watchlist = "watchlist.v1"
     static let progress = "progress.v1"
 }
@@ -2143,6 +2147,10 @@ struct PlaybackSettingsView: View {
     @AppStorage("controlHide") private var controlHide = 5
     @AppStorage(SettingsKey.defaultKernel) private var defaultKernel = "auto"
     @AppStorage(SettingsKey.remuxMaxBitrate) private var remuxMaxBitrate = 0.0
+    @AppStorage(SettingsKey.fullscreenDirection) private var fullscreenDirection = "auto"
+    @AppStorage(SettingsKey.longPressRate) private var longPressRate = 2.0
+    @AppStorage(SettingsKey.doubleTapAction) private var doubleTapAction = "playPause"
+    @AppStorage(SettingsKey.brightnessVolumeGesture) private var brightnessVolumeGesture = true
 
     var body: some View {
         Form {
@@ -2192,10 +2200,36 @@ struct PlaybackSettingsView: View {
                     Text("填充").tag(true)
                 }
                 Toggle("记忆播放进度", isOn: $rememberProgress)
-                Stepper("快进/快退 \(seekSeconds) 秒", value: $seekSeconds, in: 5...60, step: 5)
+            }
+            Section("手势") {
+                Picker("长按倍速", selection: $longPressRate) {
+                    ForEach([1.5, 2.0, 2.5, 3.0], id: \.self) { r in
+                        Text(String(format: "%g×", r)).tag(r)
+                    }
+                }
+                Picker("快进快退时长", selection: $seekSeconds) {
+                    ForEach([5, 10, 15, 30, 60], id: \.self) { s in
+                        Text("\(s) 秒").tag(s)
+                    }
+                }
+                Picker("双击", selection: $doubleTapAction) {
+                    Text("播放 / 暂停").tag("playPause")
+                    Text("快进快退").tag("seek")
+                    Text("全屏").tag("fullscreen")
+                    Text("关").tag("off")
+                }
+                Toggle("亮度和音量", isOn: $brightnessVolumeGesture)
+                Text("长按画面以所选倍速播放、松手恢复；双击设为「快进快退」时双击左侧快退、右侧快进，时长同上；左侧上下滑调亮度、右侧调音量。")
+                    .font(.caption2).foregroundStyle(.secondary)
             }
             Section("画面与控件") {
-                Toggle("全屏自动旋转方向", isOn: $autoRotate)
+                Picker("全屏方向", selection: $fullscreenDirection) {
+                    Text("自动").tag("auto")
+                    Text("横屏").tag("landscape")
+                    Text("竖屏").tag("portrait")
+                }
+                Text("视频全屏时的方向。「自动」让横向视频横屏、竖向视频（如短剧）保持竖屏；播放器的旋转按钮仍可旋转正在播放的视频。")
+                    .font(.caption2).foregroundStyle(.secondary)
                 Toggle("自动画中画", isOn: $autoPiP)
                 Toggle("显示快捷按钮", isOn: $showShortcuts)
                 Stepper("控件自动隐藏 \(controlHide) 秒", value: $controlHide, in: 2...15)
@@ -3554,6 +3588,12 @@ struct MerlinPlayerView: View {
     @State private var hideTask: Task<Void, Never>?
     @State private var panel: String?
     @State private var speedOpen = false
+    // 手势设置（播放设置「手势」区，四内核同键）
+    @AppStorage(SettingsKey.longPressRate) private var longPressRate = 2.0
+    @AppStorage(SettingsKey.doubleTapAction) private var doubleTapAction = "playPause"
+    @AppStorage(SettingsKey.brightnessVolumeGesture) private var brightnessVolumeGesture = true
+    @AppStorage("seekSeconds") private var seekSeconds = 15
+    @State private var rateBeforeLongPress: Float? = nil
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -3583,9 +3623,8 @@ struct MerlinPlayerView: View {
             // 手势只挂画面层（与 Aether 页同口径）：旧版挂整个 ZStack，
             // 双击/单击 exclusive 手势与控制层按钮抢点按，点了没反应。
             .contentShape(Rectangle())
-            .gesture(TapGesture(count: 2).onEnded {
-                if coordinator.isPaused { coordinator.play() } else { coordinator.pause() }
-                scheduleHide()
+            .gesture(SpatialTapGesture(count: 2).onEnded { value in
+                handleDoubleTap(x: value.location.x)
             }.exclusively(before: TapGesture().onEnded {
                 if panel != nil { closePanel(); return }
                 if showControls { speedOpen = false }
@@ -3608,6 +3647,8 @@ struct MerlinPlayerView: View {
                             let end = coordinator.seekableEnd
                             if end > 0 { target = min(target, max(0, Int(end) - 1)) }
                             seekHint = "\(delta >= 0 ? "+" : "")\(delta)s  \(fmt(target)) / \(coordinator.totalTime > 0 ? fmt(coordinator.totalTime) : "--:--")"
+                        } else if !brightnessVolumeGesture {
+                            return
                         } else if value.startLocation.x < UIScreen.main.bounds.width / 2 {
                             if dragStartTime == nil { dragStartBrightness = UIScreen.main.brightness; dragStartTime = -1 }
                             UIScreen.main.brightness = min(1, max(0, dragStartBrightness - dy / 300))
@@ -3630,6 +3671,18 @@ struct MerlinPlayerView: View {
                         dragStartTime = nil
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { seekHint = nil }
                     }
+            )
+            .simultaneousGesture(
+                LongPressGesture(minimumDuration: 0.45)
+                    .sequenced(before: DragGesture(minimumDistance: 0))
+                    .onChanged { state in
+                        if case .second(_, _) = state, rateBeforeLongPress == nil, !coordinator.isPaused {
+                            rateBeforeLongPress = coordinator.rate
+                            coordinator.rate = Float(longPressRate)
+                            seekHint = "\(String(format: "%g", longPressRate))× 快进中"
+                        }
+                    }
+                    .onEnded { _ in endLongPress() }
             )
             // 首帧前加载提示：knownDuration 使 totalTime 起播前就非 0，
             // 旧条件 totalTime==0 致提示消失、黑屏无反馈；改看首帧信号
@@ -3873,6 +3926,7 @@ struct MerlinPlayerView: View {
             }
         }
         .onDisappear {
+            endLongPress()
             skipTask?.cancel(); skipTask = nil
             hideTask?.cancel(); hideTask = nil
             if !isLive, !progressKey.isEmpty,
@@ -3887,6 +3941,33 @@ struct MerlinPlayerView: View {
             coordinator.teardown()
             // 方向退出由 playerOrientation 代次守卫统一处理：切集旧视图消失不误转竖屏。
         }
+    }
+
+    // 双击按设置分发：播放暂停 / 左右快退快进 / 全屏 / 关（关则什么都不做）
+    private func handleDoubleTap(x: CGFloat) {
+        switch doubleTapAction {
+        case "seek":
+            guard !isLive else { return }
+            let back = x < UIScreen.main.bounds.width / 2
+            let target = max(0, coordinator.currentTime + (back ? -seekSeconds : seekSeconds))
+            coordinator.seek(time: TimeInterval(target))
+            seekHint = "\(back ? "-" : "+")\(seekSeconds)s  \(fmt(target)) / \(coordinator.totalTime > 0 ? fmt(coordinator.totalTime) : "--:--")"
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { seekHint = nil }
+        case "fullscreen":
+            toggleOrientation()
+        case "off":
+            break
+        default:
+            if coordinator.isPaused { coordinator.play() } else { coordinator.pause() }
+            scheduleHide()
+        }
+    }
+
+    private func endLongPress() {
+        guard let prev = rateBeforeLongPress else { return }
+        rateBeforeLongPress = nil
+        coordinator.rate = prev
+        seekHint = nil
     }
 
     private func closePanel() {
@@ -4141,6 +4222,12 @@ enum OrientationResolver {
     private static var desiredLandscape: Bool? = nil
     // 用户手动切过方向后自动旋转不再覆盖（进新播放页重置）
     private(set) static var manualOverride = false
+    // 最近一次已知视频尺寸：全屏按钮/双击全屏在「自动」时按它判方向
+    private static var lastVideoSize: CGSize = .zero
+    // 设置「全屏方向」：auto 按视频横竖、landscape 恒横、portrait 恒竖
+    static var fullscreenDirection: String {
+        UserDefaults.standard.string(forKey: SettingsKey.fullscreenDirection) ?? "auto"
+    }
     private static var scene: UIWindowScene? {
         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
         return scenes.first { $0.activationState == .foregroundActive } ?? scenes.first
@@ -4169,17 +4256,34 @@ enum OrientationResolver {
     }
     static func toggleFullscreen() {
         manualOverride = true
-        apply(isLandscape ? .portrait : .landscape)
+        if isLandscape { apply(.portrait); return }
+        // 进全屏按设置方向：横屏恒横、竖屏恒竖、自动按视频横竖（未知尺寸默认横）
+        switch fullscreenDirection {
+        case "portrait": apply(.portrait)
+        case "landscape": apply(.landscape)
+        default:
+            let s = lastVideoSize
+            apply(s.width > 0 && s.width <= s.height ? .portrait : .landscape)
+        }
     }
     static func autoRotate(videoSize: CGSize) {
         guard !manualOverride, videoSize.width > 0, videoSize.height > 0 else { return }
-        apply(videoSize.width > videoSize.height ? .landscape : .portrait)
+        switch fullscreenDirection {
+        case "landscape": apply(.landscape)
+        case "portrait": apply(.portrait)
+        default: apply(videoSize.width > videoSize.height ? .landscape : .portrait)
+        }
     }
-    // 三路共用入口：直播不转、设置关不转、手动切过不覆盖
+    // 三路共用入口：直播不转、手动切过不覆盖；
+    // 「自动」仍受旧自动旋转开关门控（关过的不被新设置偷偷打开），
+    // 明确选横/竖是显式指令，不受旧开关影响。
     static func autoRotateIfEnabled(videoSize: CGSize, isLive: Bool) {
-        guard !isLive,
-              UserDefaults.standard.object(forKey: SettingsKey.autoRotate) as? Bool ?? true
-        else { return }
+        if videoSize.width > 0 { lastVideoSize = videoSize }
+        guard !isLive else { return }
+        if fullscreenDirection == "auto",
+           !(UserDefaults.standard.object(forKey: SettingsKey.autoRotate) as? Bool ?? true) {
+            return
+        }
         autoRotate(videoSize: videoSize)
     }
     private static func apply(_ mask: UIInterfaceOrientationMask, request: Bool = true) {

@@ -1,3 +1,5 @@
+import AVFoundation
+import MediaPlayer
 import SwiftUI
 import UIKit
 @_implementationOnly import FSPlayer
@@ -172,6 +174,14 @@ private struct FSPlayerTrialView: View {
     @State private var mountedExternal = false
     @AppStorage("showShortcuts") private var showShortcuts = false
     @AppStorage("seekSeconds") private var seekSeconds = 15
+    // 手势设置（播放设置「手势」区，四内核同键）
+    @AppStorage("settings.longPressRate") private var longPressRate = 2.0
+    @AppStorage("settings.doubleTapAction") private var doubleTapAction = "playPause"
+    @AppStorage("settings.brightnessVolumeGesture") private var brightnessVolumeGesture = true
+    @State private var rateBeforeLongPress: Float? = nil
+    @State private var dragStartBrightness: CGFloat = 0.5
+    @State private var dragStartVolume: Float = 0.5
+    @State private var verticalDragActive = false
 
     init(url: URL, headers: [String: String], title: String, isLive: Bool, startAt: Double,
          onClose: @escaping () -> Void, onKernel: @escaping (String) -> Void,
@@ -237,26 +247,63 @@ private struct FSPlayerTrialView: View {
             .id(reloadTick)
             .ignoresSafeArea()
             .contentShape(Rectangle())
-            .gesture(TapGesture(count: 2).onEnded { togglePlay() }
-                .exclusively(before: TapGesture().onEnded {
+            .gesture(SpatialTapGesture(count: 2).onEnded { value in
+                handleDoubleTap(x: value.location.x, width: width)
+            }.exclusively(before: TapGesture().onEnded {
                     if showControls { showSpeed = false }
                     withAnimation(FSTheme.Motion.base) { showControls.toggle() }
                     if showControls { scheduleHide() }
                 }))
             .simultaneousGesture(DragGesture(minimumDistance: 30)
                 .onChanged { v in
-                    guard v.startLocation.y <= height - 150, !isLive, dur > 0 else { return }
+                    guard v.startLocation.y <= height - 150 else { return }
+                    if abs(v.translation.height) > abs(v.translation.width) {
+                        // 竖滑：左亮度右音量（设置可关）
+                        guard brightnessVolumeGesture else { return }
+                        if !verticalDragActive {
+                            verticalDragActive = true
+                            dragStartBrightness = UIScreen.main.brightness
+                            dragStartVolume = AVAudioSession.sharedInstance().outputVolume
+                        }
+                        if v.startLocation.x < width / 2 {
+                            UIScreen.main.brightness = min(1, max(0, dragStartBrightness - v.translation.height / 300))
+                            seekHintText = "亮度 \(Int(UIScreen.main.brightness * 100))%"
+                        } else {
+                            let vol = min(1, max(0, dragStartVolume - Float(v.translation.height) / 300))
+                            FSSystemVolume.set(vol)
+                            seekHintText = "音量 \(Int(vol * 100))%"
+                        }
+                        return
+                    }
+                    guard !isLive, dur > 0 else { return }
                     let target = min(max(pos + v.translation.width / 5, 0), dur)
                     let delta = Int(target - pos)
                     seekHintText = "\(delta >= 0 ? "+" : "")\(delta)s  \(fmt(target)) / \(fmt(dur))"
                 }
                 .onEnded { v in
-                    guard v.startLocation.y <= height - 150, !isLive, dur > 0 else {
-                        seekHintText = nil; return
+                    defer { verticalDragActive = false }
+                    guard v.startLocation.y <= height - 150 else { seekHintText = nil; return }
+                    if abs(v.translation.height) > abs(v.translation.width) {
+                        Task { try? await Task.sleep(nanoseconds: 600_000_000); seekHintText = nil }
+                        return
                     }
+                    guard !isLive, dur > 0 else { seekHintText = nil; return }
                     seek(to: min(max(pos + v.translation.width / 5, 0), dur))
                     Task { try? await Task.sleep(nanoseconds: 600_000_000); seekHintText = nil }
                 })
+            .simultaneousGesture(
+                LongPressGesture(minimumDuration: 0.45)
+                    .sequenced(before: DragGesture(minimumDistance: 0))
+                    .onChanged { state in
+                        if case .second(_, _) = state, rateBeforeLongPress == nil, playing {
+                            rateBeforeLongPress = rate
+                            rate = Float(longPressRate)
+                            holder.player?.playbackRate = rate
+                            seekHintText = "\(String(format: "%g", longPressRate))× 快进中"
+                        }
+                    }
+                    .onEnded { _ in endLongPress() }
+            )
     }
 
     private var errorLayer: some View {
@@ -803,6 +850,33 @@ private struct FSPlayerTrialView: View {
 
     // MARK: - 播放控制/回退/轮询
 
+    // 双击按设置分发：播放暂停 / 左右快退快进 / 全屏 / 关
+    private func handleDoubleTap(x: CGFloat, width: CGFloat) {
+        switch doubleTapAction {
+        case "seek":
+            guard !isLive, dur > 0 else { return }
+            let back = x < width / 2
+            let target = min(max(pos + Double(back ? -seekSeconds : seekSeconds), 0), dur)
+            seek(to: target)
+            seekHintText = "\(back ? "-" : "+")\(seekSeconds)s  \(fmt(target)) / \(fmt(dur))"
+            Task { try? await Task.sleep(nanoseconds: 600_000_000); seekHintText = nil }
+        case "fullscreen":
+            onFullscreen()
+        case "off":
+            break
+        default:
+            togglePlay()
+        }
+    }
+
+    private func endLongPress() {
+        guard let prev = rateBeforeLongPress else { return }
+        rateBeforeLongPress = nil
+        rate = prev
+        holder.player?.playbackRate = prev
+        seekHintText = nil
+    }
+
     private func togglePlay() {
         guard let p = holder.player else { return }
         if p.isPlaying() {
@@ -1136,4 +1210,33 @@ private struct FSPlayerSurface: UIViewRepresentable {
 
     func updateUIView(_ uiView: UIView, context: Context) {}
     static func dismantleUIView(_ uiView: UIView, coordinator: ()) {}
+}
+
+
+// 系统音量（播放器无音量 API 暴露）：MPVolumeView 隐藏挂窗，滑杆设系统音量
+enum FSSystemVolume {
+    private static var volumeView: MPVolumeView?
+    static func set(_ value: Float) {
+        DispatchQueue.main.async {
+            if volumeView == nil {
+                let v = MPVolumeView(frame: CGRect(x: -200, y: -200, width: 120, height: 24))
+                v.alpha = 0.01
+                v.isUserInteractionEnabled = false
+                UIApplication.shared.connectedScenes
+                    .compactMap { $0 as? UIWindowScene }
+                    .first?.windows.first?.addSubview(v)
+                volumeView = v
+            }
+            volumeView?.layoutIfNeeded()
+            let apply = {
+                if let slider = volumeView?.subviews.compactMap({ $0 as? UISlider }).first {
+                    slider.value = value
+                    slider.sendActions(for: .valueChanged)
+                }
+            }
+            apply()
+            // 首挂时滑杆子视图可能未建，稍后补设一次
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { apply() }
+        }
+    }
 }

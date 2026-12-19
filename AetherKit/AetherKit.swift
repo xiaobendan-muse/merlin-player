@@ -1,6 +1,7 @@
 @_implementationOnly import AetherEngine
 import AVFoundation
 import AVKit
+import MediaPlayer
 import Network
 import SwiftUI
 import UIKit
@@ -194,6 +195,14 @@ struct AetherTrialView: View {
     @State private var scrubTime: Double? = nil
     @AppStorage("showShortcuts") private var showShortcuts = false
     @AppStorage("seekSeconds") private var seekSeconds = 15
+    // 手势设置（播放设置「手势」区，四内核同键）
+    @AppStorage("settings.longPressRate") private var longPressRate = 2.0
+    @AppStorage("settings.doubleTapAction") private var doubleTapAction = "playPause"
+    @AppStorage("settings.brightnessVolumeGesture") private var brightnessVolumeGesture = true
+    @State private var rateBeforeLongPress: Float? = nil
+    @State private var dragStartBrightness: CGFloat = 0.5
+    @State private var dragStartVolume: Float = 0.5
+    @State private var verticalDragActive = false
     @State private var seekHintText: String? = nil
     @State private var pos: Double = 0
     @State private var dur: Double = 0
@@ -257,8 +266,9 @@ struct AetherTrialView: View {
                     .contentShape(Rectangle())
                     // 手势只挂画面层：控制层按钮在上层拦截点按，不再误触发显隐；
                     // 双击优先于单击（exclusively），单击不再闪烁。
-                    .gesture(TapGesture(count: 2).onEnded { togglePlay() }
-                        .exclusively(before: TapGesture().onEnded {
+                    .gesture(SpatialTapGesture(count: 2).onEnded { value in
+                        handleDoubleTap(x: value.location.x, width: geo.size.width)
+                    }.exclusively(before: TapGesture().onEnded {
                             if showControls { showSpeed = false }
                             withAnimation(AetherTheme.Motion.base) { showControls.toggle() }
                             if showControls { scheduleHide() }
@@ -267,18 +277,54 @@ struct AetherTrialView: View {
                         .onChanged { v in
                             // 进度条/底栏区域让行：外层横滑不在底部 150pt 内抢 seek（双 seek/底栏误 seek）
                             guard v.startLocation.y <= geo.size.height - 150 else { return }
+                            if abs(v.translation.height) > abs(v.translation.width) {
+                                // 竖滑：左亮度右音量（设置可关）
+                                guard brightnessVolumeGesture else { return }
+                                if !verticalDragActive {
+                                    verticalDragActive = true
+                                    dragStartBrightness = UIScreen.main.brightness
+                                    dragStartVolume = AVAudioSession.sharedInstance().outputVolume
+                                }
+                                if v.startLocation.x < geo.size.width / 2 {
+                                    UIScreen.main.brightness = min(1, max(0, dragStartBrightness - v.translation.height / 300))
+                                    seekHintText = "亮度 \(Int(UIScreen.main.brightness * 100))%"
+                                } else {
+                                    let vol = min(1, max(0, dragStartVolume - Float(v.translation.height) / 300))
+                                    AetherSystemVolume.set(vol)
+                                    seekHintText = "音量 \(Int(vol * 100))%"
+                                }
+                                return
+                            }
                             guard !isLive, dur > 0 else { return }
                             let target = min(max(pos + v.translation.width / 5, 0), dur)
                             let delta = Int(target - pos)
                             seekHintText = "\(delta >= 0 ? "+" : "")\(delta)s  \(fmt(target)) / \(fmt(dur))"
                         }
                         .onEnded { v in
+                            defer { verticalDragActive = false }
                             guard v.startLocation.y <= geo.size.height - 150 else { seekHintText = nil; return }
+                            if abs(v.translation.height) > abs(v.translation.width) {
+                                Task { try? await Task.sleep(nanoseconds: 600_000_000); seekHintText = nil }
+                                return
+                            }
                             guard !isLive, dur > 0 else { seekHintText = nil; return }
                             let target = min(max(pos + v.translation.width / 5, 0), dur)
                             Task { await engine.seek(to: target) }
                             Task { try? await Task.sleep(nanoseconds: 600_000_000); seekHintText = nil }
                         })
+                    .simultaneousGesture(
+                        LongPressGesture(minimumDuration: 0.45)
+                            .sequenced(before: DragGesture(minimumDistance: 0))
+                            .onChanged { state in
+                                if case .second(_, _) = state, rateBeforeLongPress == nil, playing {
+                                    rateBeforeLongPress = rate
+                                    rate = Float(longPressRate)
+                                    engine.setRate(rate)
+                                    seekHintText = "\(String(format: "%g", longPressRate))× 快进中"
+                                }
+                            }
+                            .onEnded { _ in endLongPress() }
+                    )
             }
             subtitleOverlay(width: geo.size.width, height: geo.size.height)
             if failed {
@@ -1289,6 +1335,33 @@ struct AetherTrialView: View {
         engine?.stop()
         onClose()
     }
+    // 双击按设置分发：播放暂停 / 左右快退快进 / 全屏 / 关
+    private func handleDoubleTap(x: CGFloat, width: CGFloat) {
+        switch doubleTapAction {
+        case "seek":
+            guard !isLive, dur > 0, let engine else { return }
+            let back = x < width / 2
+            let target = min(max(pos + Double(back ? -seekSeconds : seekSeconds), 0), dur)
+            Task { await engine.seek(to: target) }
+            seekHintText = "\(back ? "-" : "+")\(seekSeconds)s  \(fmt(target)) / \(fmt(dur))"
+            Task { try? await Task.sleep(nanoseconds: 600_000_000); seekHintText = nil }
+        case "fullscreen":
+            onFullscreen()
+        case "off":
+            break
+        default:
+            togglePlay()
+        }
+    }
+
+    private func endLongPress() {
+        guard let prev = rateBeforeLongPress else { return }
+        rateBeforeLongPress = nil
+        rate = prev
+        engine?.setRate(prev)
+        seekHintText = nil
+    }
+
     @MainActor private func togglePlay() {
         if playing { wantsPlayback = false; resumeTask?.cancel(); engine?.pause(); playing = false }
         else { wantsPlayback = true; engine?.play(); playing = true; scheduleHide() }
@@ -1494,4 +1567,33 @@ public func stopAetherPiPSession() {
     v.skipOutro = skipOutro
     v.failedKernels = failedKernels
     return AnyView(v)
+}
+
+
+// 系统音量（引擎无音量 API）：MPVolumeView 隐藏挂窗，滑杆设系统音量
+enum AetherSystemVolume {
+    private static var volumeView: MPVolumeView?
+    static func set(_ value: Float) {
+        DispatchQueue.main.async {
+            if volumeView == nil {
+                let v = MPVolumeView(frame: CGRect(x: -200, y: -200, width: 120, height: 24))
+                v.alpha = 0.01
+                v.isUserInteractionEnabled = false
+                UIApplication.shared.connectedScenes
+                    .compactMap { $0 as? UIWindowScene }
+                    .first?.windows.first?.addSubview(v)
+                volumeView = v
+            }
+            volumeView?.layoutIfNeeded()
+            let apply = {
+                if let slider = volumeView?.subviews.compactMap({ $0 as? UISlider }).first {
+                    slider.value = value
+                    slider.sendActions(for: .valueChanged)
+                }
+            }
+            apply()
+            // 首挂时滑杆子视图可能未建，稍后补设一次
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { apply() }
+        }
+    }
 }
