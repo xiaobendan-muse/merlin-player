@@ -2085,9 +2085,26 @@ struct SearchScopeView: View {
                             .navigationBarTitleDisplayMode(.inline)
                         } label: {
                             HStack {
+                                // 订阅行整组勾选：全勾=勾、部分=横杠、未勾=空框；
+                                // 点勾整组勾/取消，点行其余处展开逐模块勾（照旧）
+                                let inc = group.modules.filter { MatchScope.includes(moduleId: $0.id) }.count
+                                Button {
+                                    let target = inc != group.modules.count
+                                    for m in group.modules {
+                                        MatchScope.setIncluded(moduleId: m.id, target)
+                                    }
+                                    refresh += 1
+                                } label: {
+                                    Image(systemName: inc == group.modules.count
+                                          ? "checkmark.circle.fill"
+                                          : (inc == 0 ? "circle" : "minus.circle.fill"))
+                                        .foregroundStyle(inc == 0 ? Color.secondary : Color.accentColor)
+                                        .font(.title3)
+                                }
+                                .buttonStyle(.borderless)
                                 Text(group.name).lineLimit(1)
                                 Spacer()
-                                Text("\(group.modules.filter { MatchScope.includes(moduleId: $0.id) }.count)/\(group.modules.count)")
+                                Text("\(inc)/\(group.modules.count)")
                                     .foregroundStyle(.secondary)
                             }
                         }
