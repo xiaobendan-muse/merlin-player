@@ -302,6 +302,8 @@ struct RexOverlay: View {
     }
     // 信息胶囊：分辨率档位 + 实时视频码率（拿不到就不显示，不编）
     private var infoText: String? {
+        guard UserDefaults.standard.object(forKey: "settings.showVideoInfo") as? Bool ?? true
+        else { return nil }
         let size = coordinator.naturalSize
         guard size.width > 0 else { return nil }
         var parts: [String] = []

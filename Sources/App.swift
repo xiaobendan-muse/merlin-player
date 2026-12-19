@@ -1620,6 +1620,9 @@ struct PlayerPage: View {
     var sourceItem: Item? = nil
     // 内嵌小窗模式（详情顶部自动播放）：不自动全屏，点全屏钮才全屏
     var inlineEmbedded = false
+    private var startFullscreenEnabled: Bool {
+        UserDefaults.standard.object(forKey: "settings.startFullscreen") as? Bool ?? true
+    }
     @State private var resolved: ResolveResult?
     @State private var error: String?
     @State private var loading = false
@@ -1721,7 +1724,7 @@ struct PlayerPage: View {
             VStack(spacing: 0) {
                 // 不再放内嵌播放器：旧版退出全屏落回内嵌自动出声。播放只在全屏层，
                 // 这里是选集页，点播放重新进全屏。
-                if inlineEmbedded && !showFullscreen {
+                if (inlineEmbedded || !startFullscreenEnabled) && !showFullscreen {
                     ZStack(alignment: .topTrailing) {
                         kernelPlayerContent
                             .aspectRatio(16 / 9, contentMode: .fit)
@@ -1850,7 +1853,7 @@ struct PlayerPage: View {
                 kernel = pref
                 kernelManuallySet = true
             }
-            if !inlineEmbedded && !didAutoFullscreen {
+            if !inlineEmbedded && startFullscreenEnabled && !didAutoFullscreen {
                 didAutoFullscreen = true
                 // 无动画呈现全屏，避免 push＋cover 两段过渡叠着
                 var t = Transaction(); t.disablesAnimations = true
@@ -2197,7 +2200,8 @@ struct PlayerPage: View {
     }
 
     private var nextEpisodeAction: (() -> Void)? {
-        guard let idx = source.episodes.firstIndex(where: { $0.id == episode.id }),
+        guard UserDefaults.standard.object(forKey: "settings.autoNextEpisode") as? Bool ?? true,
+              let idx = source.episodes.firstIndex(where: { $0.id == episode.id }),
               idx + 1 < source.episodes.count else { return nil }
         return {
             episode = source.episodes[idx + 1]

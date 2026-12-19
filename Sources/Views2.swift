@@ -2118,6 +2118,77 @@ struct SearchScopeView: View {
     }
 }
 
+// MARK: - 播放设置（借映匣分组形态，只放真能生效的项）
+// 不做假开关：画质增强/补帧/SDR转HDR/杜比FEL/翻译引擎/字幕样式/
+// 长按倍速/后台播放声音/仅WiFi缓存 底板无对应能力，未列。
+struct PlaybackSettingsView: View {
+    @AppStorage("settings.autoPlayOnDetail") private var autoPlayOnDetail = false
+    @AppStorage("settings.autoNextEpisode") private var autoNextEpisode = true
+    @AppStorage("settings.startFullscreen") private var startFullscreen = true
+    @AppStorage("settings.adSkip") private var adSkip = true
+    @AppStorage("danmakuOn") private var danmakuOn = true
+    @AppStorage("settings.showVideoInfo") private var showVideoInfo = true
+    @AppStorage(SettingsKey.defaultRate) private var defaultRate = 1.0
+    @AppStorage(SettingsKey.aspectFill) private var aspectFill = false
+    @AppStorage(SettingsKey.rememberProgress) private var rememberProgress = true
+    @AppStorage(SettingsKey.autoRotate) private var autoRotate = true
+    @AppStorage(SettingsKey.bufferSeconds) private var bufferSeconds = 60.0
+    @AppStorage(SettingsKey.autoPiP) private var autoPiP = true
+    @AppStorage("showShortcuts") private var showShortcuts = false
+    @AppStorage("seekSeconds") private var seekSeconds = 15
+    @AppStorage("controlHide") private var controlHide = 5
+
+    var body: some View {
+        Form {
+            Section("自动播放") {
+                Toggle("进入详情自动播放（顶部小窗）", isOn: $autoPlayOnDetail)
+                Toggle("剧集自动播放下一集", isOn: $autoNextEpisode)
+                Toggle("开始播放时全屏", isOn: $startFullscreen)
+                Text("自动播放只在详情顶部小窗播，点全屏钮才全屏；关掉「开始播放时全屏」后，手动点播也先在小窗播。")
+                    .font(.caption2).foregroundStyle(.secondary)
+            }
+            Section("广告与弹幕") {
+                Toggle("跳过广告片段（AdSkip）", isOn: $adSkip)
+                Toggle("显示弹幕", isOn: $danmakuOn)
+                Toggle("显示网速 / 视频信息", isOn: $showVideoInfo)
+            }
+            Section("倍速与进度") {
+                Picker("默认倍速", selection: $defaultRate) {
+                    ForEach([0.5, 0.75, 1.0, 1.25, 1.5, 2.0], id: \.self) { r in
+                        Text(r == 1.0 ? "1×" : String(format: "%g×", r)).tag(r)
+                    }
+                }
+                .onChange(of: defaultRate) { r in
+                    // Aether/FS 内核读 aether.rate，三处同步
+                    UserDefaults.standard.set(r, forKey: "aether.rate")
+                }
+                Picker("默认画面模式", selection: $aspectFill) {
+                    Text("适应").tag(false)
+                    Text("填充").tag(true)
+                }
+                Toggle("记忆播放进度", isOn: $rememberProgress)
+                Stepper("快进/快退 \(seekSeconds) 秒", value: $seekSeconds, in: 5...60, step: 5)
+            }
+            Section("画面与控件") {
+                Toggle("全屏自动旋转方向", isOn: $autoRotate)
+                Toggle("自动画中画", isOn: $autoPiP)
+                Toggle("显示快捷按钮", isOn: $showShortcuts)
+                Stepper("控件自动隐藏 \(controlHide) 秒", value: $controlHide, in: 2...15)
+                HStack {
+                    Text("播放缓冲")
+                    Spacer()
+                    Text("\(Int(bufferSeconds)) 秒").foregroundStyle(.secondary)
+                }
+                Slider(value: $bufferSeconds, in: 5...120, step: 5)
+            }
+        }
+        .scrollContentBackground(.hidden)
+        .background(Theme.bg.ignoresSafeArea())
+        .navigationTitle("播放")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
 struct SettingsView: View {
     @EnvironmentObject var store: ModuleStore
     private var matchModulesList: [JSModule] { store.modules }
@@ -2171,33 +2242,16 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("播放") {
-                    Picker("默认播放倍速", selection: $defaultRate) {
-                        ForEach([0.5, 0.75, 1.0, 1.25, 1.5, 2.0], id: \.self) { r in
-                            Text(r == 1.0 ? "1×" : String(format: "%g×", r)).tag(r)
+                Section {
+                    NavigationLink {
+                        PlaybackSettingsView()
+                    } label: {
+                        HStack {
+                            Label("播放", systemImage: "play.rectangle.fill")
+                            Spacer()
+                            Text("自动播放 / 倍速 / 弹幕").font(.footnote).foregroundStyle(.secondary)
                         }
                     }
-                    Picker("默认画面模式", selection: $aspectFill) {
-                        Text("适应").tag(false)
-                        Text("填充").tag(true)
-                    }
-                    Toggle("记忆播放进度", isOn: $rememberProgress)
-                    Toggle("AdSkip 去广告（清洗 HLS 广告段）", isOn: $adSkip)
-                    Toggle("进入详情自动播放", isOn: $autoPlayOnDetail)
-                    Toggle("播放时自动旋转屏幕", isOn: $autoRotate)
-                    HStack {
-                        Text("播放缓冲")
-                        Spacer()
-                        Text("\(Int(bufferSeconds)) 秒").foregroundStyle(.secondary)
-                    }
-                    Slider(value: $bufferSeconds, in: 5...120, step: 5)
-                }
-                Section("后台播放") {
-                    Toggle("弹幕", isOn: $danmakuOn)
-                    Toggle("显示快捷按钮", isOn: $showShortcuts)
-                    Stepper("快进/快退 \(seekSeconds) 秒", value: $seekSeconds, in: 5...60, step: 5)
-                    Stepper("控制栏自动隐藏 \(controlHide) 秒", value: $controlHide, in: 2...15)
-                    Toggle("自动画中画", isOn: $autoPiP)
                 }
                 Section("缓存") {
                     Button(role: .destructive) {
@@ -2854,6 +2908,9 @@ struct EmbyDetailView: View {
 
 // MARK: - 直连播放页（Emby 等）
 struct DirectPlayerPage: View {
+    private var autoNextEpisodeEnabled: Bool {
+        UserDefaults.standard.object(forKey: "settings.autoNextEpisode") as? Bool ?? true
+    }
     @Environment(\.dismiss) private var dismiss
     @State private var kernel: String? = nil
     let title: String
@@ -3009,7 +3066,7 @@ struct DirectPlayerPage: View {
                                         variantIndex = idx
                                         if activeVariantURLs.indices.contains(idx) { currentURL = activeVariantURLs[idx] }
                                     } : nil,
-                                    onNext: (curEp + 1 < episodeTitles.count) ? { selectEpisode(curEp + 1) } : nil)
+                                    onNext: (autoNextEpisodeEnabled && curEp + 1 < episodeTitles.count) ? { selectEpisode(curEp + 1) } : nil)
                         .id(activeURL + "|remux|\(curEp)")
                         .ignoresSafeArea()
                 } else if useFS {
@@ -3024,7 +3081,7 @@ struct DirectPlayerPage: View {
                             variantIndex = idx
                             if activeVariantURLs.indices.contains(idx) { currentURL = activeVariantURLs[idx] }
                         } : nil,
-                        onNext: (curEp + 1 < episodeTitles.count) ? { selectEpisode(curEp + 1) } : nil,
+                        onNext: (autoNextEpisodeEnabled && curEp + 1 < episodeTitles.count) ? { selectEpisode(curEp + 1) } : nil,
                         isLive: isLive, currentKernel: "fsplayer",
                         danmakuOn: danmaku.isOn, danmakuCount: danmaku.items.count,
                         onToggleDanmaku: { danmaku.isOn = $0 },
@@ -3087,7 +3144,7 @@ struct DirectPlayerPage: View {
                             variantIndex = idx
                             if activeVariantURLs.indices.contains(idx) { currentURL = activeVariantURLs[idx] }
                         } : nil,
-                        onNext: (curEp + 1 < episodeTitles.count) ? { selectEpisode(curEp + 1) } : nil,
+                        onNext: (autoNextEpisodeEnabled && curEp + 1 < episodeTitles.count) ? { selectEpisode(curEp + 1) } : nil,
                         isLive: isLive, currentKernel: kernel ?? effectiveStartKernel,
                         danmakuOn: danmaku.isOn, danmakuCount: danmaku.items.count,
                         onToggleDanmaku: { danmaku.isOn = $0 },
@@ -3159,7 +3216,7 @@ struct DirectPlayerPage: View {
                                      variantIndex = idx
                                      if activeVariantURLs.indices.contains(idx) { currentURL = activeVariantURLs[idx] }
                                  } : nil,
-                                 onNext: (curEp + 1 < episodeTitles.count) ? { selectEpisode(curEp + 1) } : nil,
+                                 onNext: (autoNextEpisodeEnabled && curEp + 1 < episodeTitles.count) ? { selectEpisode(curEp + 1) } : nil,
                                  isLive: isLive,
                                  // 直连页无分离音轨，AV 失败手动出口与自动降档同路：切 Aether
                                  fallbackLabel: "切 Aether 播放",
