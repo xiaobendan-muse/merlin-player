@@ -116,7 +116,9 @@ enum BackupService {
             try? Data(text.utf8).write(to: docsURL.appendingPathComponent(name),
                                        options: .atomic)
         }
-        for (key, base64) in backup.defaults {
+        for (key, base64) in backup.defaults
+        where defaultExact.contains(key)
+            || defaultPrefixes.contains(where: { key.hasPrefix($0) }) {
             guard let data = Data(base64Encoded: base64),
                   let value = try? PropertyListSerialization.propertyList(
                     from: data, options: [], format: nil) else { continue }

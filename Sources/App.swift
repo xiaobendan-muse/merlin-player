@@ -1628,8 +1628,7 @@ struct DetailView: View {
                 let keyword = item.title.components(separatedBy: " · ").first ?? item.title
                 let r: ListResult = try await host.call("search", params: ["keyword": keyword, "page": 1, "extra": [:]])
                 guard let hit = r.items.first(where: { $0.id == item.id })
-                        ?? r.items.first(where: { $0.title == keyword })
-                        ?? r.items.first else { throw error }
+                        ?? r.items.first(where: { $0.title == keyword }) else { throw error }
                 var p2: [String: Any] = ["itemId": hit.id, "extra": [:]]
                 p2["ref"] = hit.ref?.foundation ?? [:]
                 detail = try await host.call("detail", params: p2)

@@ -468,11 +468,12 @@ final class ModuleStore: ObservableObject {
         let subId = "yingxia." + (sourceURL.flatMap { URL(string: $0)?.host } ?? "local")
         let subName = "映匣订阅"
         var result = ModuleImportResult(title: subName, isSubscription: true)
-        let entries: [(key: String, name: String, api: String)] = sites.compactMap { site in
+        let entries: [(key: String, name: String, api: String, ext: String)] = sites.compactMap { site in
             guard let api = site["api"] as? String, !api.isEmpty else { return nil }
             let key = (site["key"] as? String) ?? (site["name"] as? String) ?? api
             let name = (site["name"] as? String) ?? key
-            return (key, name, api)
+            let ext = (site["ext"] as? String) ?? ""
+            return (key, name, api, ext)
         }
         guard !entries.isEmpty else {
             throw JSError.message("映匣订阅里没有可导入的站点（sites 缺 api）")
@@ -512,7 +513,7 @@ final class ModuleStore: ObservableObject {
                 }
                 if DrpyAdapter.isDrpy(code) {
                     code = DrpyAdapter.wrap(code: code, id: "drpy." + entry.key,
-                                            name: entry.name)
+                                            name: entry.name, ext: entry.ext)
                 }
                 let m = try await probeModule(
                     code: code, sourceURL: entry.api,

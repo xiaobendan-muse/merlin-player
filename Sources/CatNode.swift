@@ -296,7 +296,9 @@ final class CatNode: ObservableObject {
     private func startMsgServer() {
         guard listener == nil,
               let port = NWEndpoint.Port(rawValue: 9989) else { return }
-        let l = try? NWListener(using: .tcp, on: port)
+        let params = NWParameters.tcp
+        params.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: port)
+        let l = try? NWListener(using: params)
         listener = l
         l?.newConnectionHandler = { [weak self] conn in
             conn.start(queue: .global())

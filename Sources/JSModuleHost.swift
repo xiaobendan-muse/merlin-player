@@ -194,7 +194,22 @@ final class JSModuleHost {
                             custom[parts[1]] = (v?.isEmpty == false) ? v! : NSNull()
                         }
                     }
+                    if module.code.contains("Fengplayer drpy") {
+                        for (k, v) in UserDefaults.standard.dictionaryRepresentation()
+                        where k.hasPrefix("env.custom.") {
+                            custom[String(k.dropFirst("env.custom.".count))] = v
+                        }
+                        for (k, v) in panCookies where cookies[k] == nil { cookies[k] = v }
+                    }
                     envObj = ["cookies": cookies, "custom": custom]
+                } else if module.code.contains("Fengplayer drpy") {
+                    // drpy ENV.get 任意键：注入全部 env.custom.* + 网盘 Cookie
+                    var custom: [String: Any] = [:]
+                    for (k, v) in UserDefaults.standard.dictionaryRepresentation()
+                    where k.hasPrefix("env.custom.") {
+                        custom[String(k.dropFirst("env.custom.".count))] = v
+                    }
+                    envObj = ["cookies": panCookies, "custom": custom]
                 } else {
                     // 未声明 env 的模块不注入任何 Cookie（P0-1：旧版给全部八家）
                     envObj = ["cookies": [String: Any](), "custom": [String: Any]()]
@@ -651,7 +666,14 @@ final class JSModuleHost {
             }
             comps.queryItems = items
         }
-        guard let url = comps.url else { throw JSError.message("URL 无效") }
+        guard let url = comps.url, let host = url.host?.lowercased() else { throw JSError.message("URL 无效") }
+        // SSRF 堵：模块 $http 不许打回环/内网（含 9989 猫源服务）
+        let blocked = host == "localhost" || host.hasSuffix(".local")
+            || host.hasPrefix("127.") || host.hasPrefix("10.") || host.hasPrefix("192.168.")
+            || host == "::1" || host.hasPrefix("169.254.")
+            || (host.hasPrefix("172.") && (Int(host.split(separator: ".").dropFirst().first ?? "") ?? 0) >= 16
+                && (Int(host.split(separator: ".").dropFirst().first ?? "") ?? 0) <= 31)
+        if blocked { throw JSError.message("不许访问内网地址") }
         var req = URLRequest(url: url)
         req.httpMethod = (method ?? (o["method"] as? String ?? "GET")).uppercased()
         req.timeoutInterval = min(max(((o["timeout"] as? NSNumber)?.doubleValue ?? 30000) / 1000, 1), 60)
@@ -937,18 +959,23 @@ final class JSModuleHost {
         if (errOut) throw new Error(String(errOut));
         return out;
       }
+      if (typeof globalThis.getProxy !== 'function') {
+        globalThis.getProxy = function(){ return ''; };
+      }
       // 映匣 drpy prelude 兼容：同步 req / local / ENV（pdfa/pdfh 未实现明报错）
       if (typeof globalThis.req !== 'function') {
         globalThis.req = function(url, opts){
           opts = opts || {};
           var o = { url: String(url), method: opts.method || 'GET',
-                    headers: opts.headers || {}, responseType: 'text' };
+                    headers: opts.headers || {},
+                    responseType: (opts.buffer || opts.responseType === 'arraybuffer') ? 'base64' : 'text' };
           if (opts.body !== undefined) o.data = opts.body;
           if (opts.data !== undefined) o.data = opts.data;
           if (opts.timeout !== undefined) o.timeout = opts.timeout;
           try {
             var r = callSync('httpSync', o);
-            var content = (r && r.data !== undefined) ? r.data : '';
+            var content = (r && r.dataBase64 !== undefined) ? r.dataBase64
+                        : ((r && r.data !== undefined) ? r.data : '');
             return { code: (r && r.status) || 0, content: content,
                      headers: (r && r.headers) || {} };
           } catch (e) {

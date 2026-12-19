@@ -21,11 +21,12 @@ enum DrpyAdapter {
     }
 
     /// 把 drpy 代码包成 Hamo 模块代码。id/name 由订阅条目给。
-    static func wrap(code: String, id: String, name: String) -> String {
+    static func wrap(code: String, id: String, name: String, ext: String = "") -> String {
         let body = code.replacingOccurrences(
             of: "export default", with: "const __drpyExports =", options: [], range: nil)
         let idJSON = jsonString(id)
         let nameJSON = jsonString(name)
+        let extJSON = jsonString(ext)
         return """
         // Fengplayer drpy 适配层生成：原模块逻辑未改，只翻译入口与返回形态
         \(body)
@@ -36,7 +37,7 @@ enum DrpyAdapter {
             if (inited) return;
             inited = true;
             if (typeof D.init === 'function') {
-              try { await D.init({}); } catch (e) {}
+              try { await D.init({ext: \(extJSON)}); } catch (e) {}
             }
           }
           function parseRet(r){

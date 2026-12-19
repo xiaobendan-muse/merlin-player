@@ -140,6 +140,14 @@ enum AdSkip {
             }
         }
         guard !drop.isEmpty else { return nil }
+        // AES 隐式 IV 按 MEDIA-SEQUENCE+段序派生，删段会错位后续 IV 解不出：
+        // 任一保留段 KEY 无显式 IV 且其前有删段，整单放弃不清洗
+        var droppedBefore = false
+        for i in segs.indices {
+            if drop.contains(i) { droppedBefore = true; continue }
+            if droppedBefore, let k = segs[i].keyLine,
+               k.contains("METHOD=AES-128"), !k.contains("IV=") { return nil }
+        }
         // 样本闸门：候选块 ≤6、合计 ≤15% 总时长，超限整单放弃（宁漏删不误杀）
         var blockCount = 0
         var prevDropped = false
@@ -283,9 +291,9 @@ final class AdSkipProxy {
         targets[id] = (url, headers)
         // FIFO 淘汰最旧一半，绝不整表清空（长片分片>512 时清表会把当前
         // 清单/分片映射一起清掉，播放中途 404 断流）
-        if targets.count > 4096 {
-            let evict = Array(targetOrder.prefix(2048))
-            targetOrder.removeFirst(min(2048, targetOrder.count))
+        if targets.count > 65536 {
+            let evict = Array(targetOrder.prefix(8192))
+            targetOrder.removeFirst(min(8192, targetOrder.count))
             for old in evict where old != id { targets[old] = nil }
         }
         lock.unlock()
