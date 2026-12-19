@@ -1173,6 +1173,7 @@ struct DetailView: View {
                                                     doubanValue: detail.doubanRating)
                                     episodesSection(detail)
                                     castSection(detail)
+                                    genreSection(detail)
                                     stillsSection(detail)
                                 }
                                 .padding(.horizontal, 20)
@@ -1543,73 +1544,30 @@ struct DetailView: View {
                     withAnimation { proxy.scrollTo(newIndex, anchor: .center) }
                 }
                 }
-                HStack(spacing: 8) {
-                    Text("播放资源").font(.headline)
-                    ResourceStrategyBadge(label: "精选")
-                }
-                // 同壳不同策·模块精选：网盘大组→档位子组全量分组，每子组
-                // 默认精选最优 3（不跨组抢名额），查看全部展开该组全量
-                let driveGroups: [(major: String, subs: [(sub: String, entries: [(String, Int, DetailResult.Source, DetailResult.Episode)])])] = {
-                    var seen = Set<String>()
-                    var out: [(String, Int, DetailResult.Source, DetailResult.Episode)] = []
-                    for (idx, source) in d.sources.enumerated() {
-                        for ep in EpisodeMatcher.matchAll(source.episodes,
-                                                          number: selectedEpisodeNumber(d)) {
-                            let entryId = "\(idx)|\(source.id)|\(ep.id)|\(ep.name)"
-                            guard seen.insert(entryId).inserted else { continue }
-                            out.append((entryId, idx, source, ep))
-                        }
-                    }
-                    return DriveGroup.groupTwoLevel(out,
-                        line: { $0.2.name },
-                        bucket: { QualityBucket.bucket($0.2.name + " " + $0.3.name) },
-                        size: { QualityBucket.parseSize($0.3.name) },
-                        formatRank: { QualityBucket.formatRank($0.2.name + " " + $0.3.name) })
-                }()
-                // 资源横排卡片左右滑（Rex 形态），去分组标题；精选逻辑不变
-                let shownResourceEntries: [(String, Int, DetailResult.Source, DetailResult.Episode)] =
-                    driveGroups.flatMap { drive in
-                        drive.subs.flatMap { subGroup -> [(String, Int, DetailResult.Source, DetailResult.Episode)] in
-                            let groupKey = "\(drive.major)|\(subGroup.sub)"
-                            if expandedResourceGroups.contains(groupKey) {
-                                return subGroup.entries
-                            }
-                            return QualityBucket.pickTop3(subGroup.entries,
-                                  bucket: { QualityBucket.bucket($0.2.name + " " + $0.3.name) },
-                                  size: { QualityBucket.parseSize($0.3.name) },
-                                  formatRank: { QualityBucket.formatRank($0.2.name + " " + $0.3.name) })
-                        }
-                    }
-                let totalResourceEntries = driveGroups.reduce(0) {
-                    $0 + $1.subs.reduce(0) { $0 + $1.entries.count }
-                }
-                if !shownResourceEntries.isEmpty {
-                    // 源内线路分开显示，一条线路一张卡直接点播；合并只在搜索结果（自动匹配）那边
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(alignment: .top, spacing: 10) {
-                            ForEach(shownResourceEntries, id: \.0) { _, idx, source, ep in
-                                Button {
-                                    // 原详情窗播，不跳新页
-                                    sourceIndex = idx
-                                    if let ei = source.episodes.firstIndex(where: { $0.id == ep.id }) {
-                                        episodeIndex = ei
-                                    }
-                                    forceInlinePlay = true
-                                } label: {
-                                    HorizontalResourceCard(
-                                        bucket: QualityBucket.bucket(source.name + " " + ep.name),
-                                        title: source.name.isEmpty ? "线路\(idx + 1)" : source.name,
-                                        subtitle: ep.name)
-                                }
-                                .buttonStyle(PressableButtonStyle())
-                            }
-                        }
-                        .padding(.trailing, 4)
-                    }
-                }
             }
             if d.sources.isEmpty || epCount == 0 {
-                Text("无播放资源（站方未返回集数）").foregroundStyle(.secondary)
+                Text("无集数（站方未返回）").foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    // 类型（照映匣详情下半：选集→演员→类型）
+    private func genreSection(_ d: DetailResult) -> some View {
+        Group {
+            let genres = (d.genres?.isEmpty == false ? d.genres : item.genres) ?? []
+            if !genres.isEmpty {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("类型").font(.title3.bold())
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(genres, id: \.self) { g in
+                                Text(g).font(.subheadline)
+                                    .padding(.horizontal, 14).padding(.vertical, 8)
+                                    .background(Theme.card, in: Capsule())
+                            }
+                        }
+                    }
+                }
             }
         }
     }
