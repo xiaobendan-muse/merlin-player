@@ -1161,7 +1161,8 @@ struct DetailView: View {
                 }
                 .ignoresSafeArea(edges: .top)
                 .overlay(alignment: .topLeading) {
-                    // 返回悬浮在播放窗/背景图上，顶到状态栏下不占整条
+                    // 自动播放时播放器自带返回，不再叠一个；无播放窗时悬浮在背景图上
+                    if !isAutoPlay(detail) {
                     Button { dismissDetail() } label: {
                         Image(systemName: "chevron.left").font(.headline.bold())
                             .foregroundStyle(.white)
@@ -1171,6 +1172,7 @@ struct DetailView: View {
                     .padding(.leading, 12)
                     .padding(.top, 54)
                     .accessibilityLabel("返回")
+                    }
                 }
             } else if let error {
                 VStack(spacing: 12) {
@@ -1765,30 +1767,21 @@ struct PlayerPage: View {
 
     var body: some View { AnyView(playerPageContent) }
     private var playerPageContent: AnyView { AnyView(
+        GeometryReader { geo in
         ZStack {
             (isLandscape ? Color.black : Theme.bg).ignoresSafeArea()
             VStack(spacing: 0) {
+                // 播放窗顶到状态栏下：内部安全区不再撑一条白空，状态栏区黑底
+                if !inlineEmbedded && !showFullscreen && !isLandscape {
+                    Color.black.frame(height: min(geo.safeAreaInsets.top, 54))
+                }
                 // 小窗播放（映匣形态）：全屏只由全屏钮触发，退全屏回小窗
                 if !showFullscreen {
-                    ZStack(alignment: .topTrailing) {
-                        kernelPlayerContent(inline: true)
-                            .frame(maxWidth: .infinity, maxHeight: isLandscape ? .infinity : nil)
-                            .aspectRatio(isLandscape ? nil : 16 / 9, contentMode: .fit)
-                            .clipped()
-                        Button {
-                            var t = Transaction(); t.disablesAnimations = true
-                            withTransaction(t) { showFullscreen = true }
-                        } label: {
-                            Image(systemName: "arrow.up.left.and.arrow.down.right")
-                                .font(.subheadline.bold())
-                                .padding(10)
-                                .background(.ultraThinMaterial, in: Circle())
-                                .foregroundStyle(.white)
-                        }
-                        .buttonStyle(PressableButtonStyle())
-                        .padding(10)
-                        .accessibilityLabel("全屏播放")
-                    }
+                    // 全屏钮用播放器自带的，不再外层叠一个重复钮
+                    kernelPlayerContent(inline: true)
+                        .frame(maxWidth: .infinity, maxHeight: isLandscape ? .infinity : nil)
+                        .aspectRatio(isLandscape ? nil : 16 / 9, contentMode: .fit)
+                        .clipped()
                 } else {
                     ZStack {
                         Color.black
@@ -1871,7 +1864,7 @@ struct PlayerPage: View {
         .toolbar(.hidden, for: .navigationBar)
         .overlay(alignment: .topLeading) {
             // 返回悬浮，播放窗顶到状态栏下不占整条；内嵌时详情页已有返回
-            if !inlineEmbedded && !showFullscreen {
+            if !inlineEmbedded && !showFullscreen && currentURL == nil {
                 Button { dismissPage() } label: {
                     Image(systemName: "chevron.left").font(.headline.bold())
                         .foregroundStyle(.white)
@@ -1910,7 +1903,15 @@ struct PlayerPage: View {
         .fullScreenCover(isPresented: $showFullscreen) {
             kernelPlayerContent(inline: false)
         }
+        .ignoresSafeArea(edges: .top)
+        }
     ) }
+
+    // 内核返回钮：全屏层退回小窗，小窗退页面（详情内嵌则退详情），不叠外层返回钮
+    private func closePlayerPage() {
+        OrientationResolver.exitPlayer()
+        if showFullscreen { showFullscreen = false } else { dismissPage() }
+    }
 
     // 内核播放区：内嵌小窗与全屏共用一份，探测/弹幕都在区内，不黑屏全屏等
     // inline=true 详情小窗：全屏钮开全屏层不旋转；全屏层内全屏钮旋转方向
@@ -1921,7 +1922,7 @@ struct PlayerPage: View {
                     if probePending {
                         PlayerLoadingView(title: "\(detail.title) · \(episode.name)",
                                           stage: "探测流形态…", timeout: 8,
-                                          onCancel: { showFullscreen = false },
+                                          onCancel: { closePlayerPage() },
                                           extraActionLabel: "跳过探测直接播",
                                           onExtraAction: { probeDoneURL = url.absoluteString })
                     } else if useRemux {
@@ -1937,7 +1938,7 @@ struct PlayerPage: View {
                                         fallbackLabel: resolved?.audio != nil
                                             ? "无声播放（分离音轨未合流）" : "切 Aether 播放",
                                         failedKernels: failedKernelList,
-                                        onClose: { OrientationResolver.exitPlayer(); showFullscreen = false },
+                                        onClose: { closePlayerPage() },
                                         onKernelChange: { k in
                                             kernelManuallySet = true
                                             StallMemory.clear(line: stallLine, ifBadKernel: k)
@@ -1977,7 +1978,7 @@ struct PlayerPage: View {
                     } else if useFS {
                         makeFSPlayerTrialView(
                             url: url, headers: currentHeaders,
-                            onClose: { OrientationResolver.exitPlayer(); showFullscreen = false },
+                            onClose: { closePlayerPage() },
                             onFullscreen: { if inline { showFullscreen = true } else { OrientationResolver.toggleFullscreen() } },
                             title: "\(detail.title) · \(episode.name)",
                             episodeNames: source.episodes.map { $0.name },
@@ -2051,7 +2052,7 @@ struct PlayerPage: View {
                             .playerOrientation(isLive: isLiveStream)
                     } else if (kernel == "aether" || kernel == "auto") && resolved?.audio == nil {
                         makeAetherTrialView(url: url, headers: currentHeaders,
-                                            onClose: { OrientationResolver.exitPlayer(); showFullscreen = false },
+                                            onClose: { closePlayerPage() },
                                             onFullscreen: { if inline { showFullscreen = true } else { OrientationResolver.toggleFullscreen() } },
                                             title: "\(detail.title) · \(episode.name)",
                                             episodeNames: source.episodes.map { $0.name },
@@ -2201,7 +2202,7 @@ struct PlayerPage: View {
                                 .foregroundStyle(.white)
                                 .padding(.horizontal, 20).padding(.vertical, 10)
                                 .background(.ultraThinMaterial, in: Capsule())
-                            Button("取消") { showFullscreen = false }
+                            Button("取消") { closePlayerPage() }
                                 .foregroundStyle(.white)
                                 .padding(.horizontal, 20).padding(.vertical, 10)
                                 .background(.ultraThinMaterial, in: Capsule())
@@ -2211,7 +2212,7 @@ struct PlayerPage: View {
                     // 解析不等转场：进全屏立即显阶段，>10 秒出诊断+重试（BUG-22）
                     PlayerLoadingView(title: "\(detail.title) · \(episode.name)",
                                       stage: "解析地址…", timeout: 10,
-                                      onCancel: { showFullscreen = false },
+                                      onCancel: { closePlayerPage() },
                                       onRetry: { Task { await resolve() } })
                 }
                 // 弹幕宿主层：三内核共用一份渲染+面板，切内核不丢不重下
