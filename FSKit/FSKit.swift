@@ -497,8 +497,8 @@ private struct FSPlayerTrialView: View {
                     }
                 } label: {
                     Image(systemName: "gearshape").font(.headline.bold()).foregroundStyle(.white)
-                        .frame(width: 44, height: 44)
-                        .background(.ultraThinMaterial, in: Circle())
+                        .frame(width: 36, height: 36)
+                        .background(Color.black.opacity(0.18), in: Circle())
                         .overlay(Circle().stroke(.white.opacity(0.25), lineWidth: 0.5))
                         .contentShape(Rectangle())
                 }
@@ -522,8 +522,8 @@ private struct FSPlayerTrialView: View {
             Button { togglePlay(); pokeControls() } label: {
                 Image(systemName: playing ? "pause.fill" : "play.fill")
                     .font(.title2).foregroundStyle(.white)
-                    .frame(width: 46, height: 46)
-                    .background(.ultraThinMaterial, in: Circle())
+                    .frame(width: 40, height: 40)
+                    .background(Color.black.opacity(0.18), in: Circle())
                     .contentShape(Rectangle())
             }
             .accessibilityLabel(playing ? "暂停" : "播放")
@@ -857,9 +857,9 @@ private struct FSPlayerTrialView: View {
     private func glassButton(_ icon: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: icon).font(.subheadline).foregroundStyle(.white)
-                .frame(width: 38, height: 38)
-                .background(.ultraThinMaterial, in: Circle())
-                .overlay(Circle().stroke(.white.opacity(0.25), lineWidth: 0.5))
+                .frame(width: 32, height: 32)
+                .background(Color.black.opacity(0.18), in: Circle())
+                .overlay(Circle().stroke(.white.opacity(0.15), lineWidth: 0.5))
                 .contentShape(Rectangle())
         }
     }
