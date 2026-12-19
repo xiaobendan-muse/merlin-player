@@ -1227,7 +1227,7 @@ struct AetherTrialView: View {
         guard !isLive, engine.videoRoute == .remoteBypass,
               let item = engine.nativePlayerLayer?.player?.currentItem else { return }
         let bufSec = UserDefaults.standard.object(forKey: "settings.bufferSeconds") as? Double ?? 60
-        let target = max(0, min(bufSec, 120))
+        let target = max(0, min(bufSec, 15)) // 起播低缓冲，防等满设置秒数
         if item.preferredForwardBufferDuration != target {
             item.preferredForwardBufferDuration = target
             item.canUseNetworkResourcesForLiveStreamingWhilePaused = true

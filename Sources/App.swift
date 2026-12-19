@@ -1628,9 +1628,7 @@ struct PlayerPage: View {
     var sourceItem: Item? = nil
     // 内嵌小窗模式（详情顶部自动播放）：不自动全屏，点全屏钮才全屏
     var inlineEmbedded = false
-    private var startFullscreenEnabled: Bool {
-        UserDefaults.standard.object(forKey: "settings.startFullscreen") as? Bool ?? true
-    }
+    @AppStorage("settings.startFullscreen") private var startFullscreenEnabled = true
     @State private var resolved: ResolveResult?
     @State private var error: String?
     @State private var loading = false
@@ -1857,7 +1855,8 @@ struct PlayerPage: View {
         .navigationTitle(episode.name)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .tabBar)
-        .toolbarBackground(Theme.bg, for: .navigationBar)
+        .toolbarBackground(.hidden, for: .navigationBar)
+        .toolbarColorScheme(.dark, for: .navigationBar)
         .task {
             HistoryStore.shared.record(id: "\(module.id)|\(detail.id)",
                                        title: "\(detail.title) · \(episode.name)",

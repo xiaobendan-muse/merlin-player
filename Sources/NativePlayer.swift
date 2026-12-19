@@ -137,14 +137,16 @@ final class NativePlayerCoordinator: NSObject, ObservableObject, AVPictureInPict
             asset = AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": headers])
         }
         let item = AVPlayerItem(asset: asset)
-        item.preferredForwardBufferDuration = max(0, min(bufferSeconds, 120))
+        // 起播快（借映匣原理重写）：先低缓冲出首帧，ready 后再爬升到设置值；
+        // 旧版一上来等满 60 秒缓冲才播，起播慢。automaticallyWaits 关掉同理。
+        item.preferredForwardBufferDuration = max(0, min(bufferSeconds, 5))
         item.canUseNetworkResourcesForLiveStreamingWhilePaused = true
         // PiP/后台音频前提：playback 类别（Info.plist 已有 UIBackgroundModes audio）
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
         try? AVAudioSession.sharedInstance().setActive(true)
         player.replaceCurrentItem(with: item)
         player.volume = volume
-        player.automaticallyWaitsToMinimizeStalling = true
+        player.automaticallyWaitsToMinimizeStalling = false
 
         statusObservation?.invalidate()
         statusObservation = item.observe(\.status, options: [.initial, .new]) { [weak self] item, _ in
@@ -152,6 +154,7 @@ final class NativePlayerCoordinator: NSObject, ObservableObject, AVPictureInPict
                 guard let self, self.player.currentItem === item else { return }
                 switch item.status {
                 case .readyToPlay:
+                    item.preferredForwardBufferDuration = max(0, min(self.lastBufferSeconds, 120))
                     self.resumeAttempts = 0
                     self.pendingFailureDuringInterruption = false
                     self.updateTimes()
