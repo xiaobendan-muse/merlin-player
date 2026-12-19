@@ -1779,7 +1779,7 @@ struct PlayerPage: View {
         GeometryReader { geo in
         // 顶对齐：旧版 ZStack 默认居中，内嵌小窗被撑到屏幕中段、上下留白
         ZStack(alignment: .top) {
-            Color.black.ignoresSafeArea()
+            if inlineEmbedded { Color.black } else { Color.black.ignoresSafeArea() }
             VStack(spacing: 0) {
                 // 小窗播放（映匣形态）：全屏只由全屏钮触发，退全屏回小窗
                 if !showFullscreen {
@@ -1914,7 +1914,7 @@ struct PlayerPage: View {
     // inline=true 详情小窗：全屏钮开全屏层不旋转；全屏层内全屏钮旋转方向
     private func kernelPlayerContent(inline: Bool) -> some View {
             ZStack {
-                Color.black.ignoresSafeArea()
+                if inline { Color.black } else { Color.black.ignoresSafeArea() }
                 if let url = currentURL {
                     if probePending {
                         PlayerLoadingView(stage: "探测流形态…", timeout: 8,
