@@ -725,19 +725,35 @@ struct DanmakuOverlay: View {
     // 无封顶会按墙钟跑到目标点之后数秒、回调恢复再回跳（未来弹幕闪现+旧弹幕重现）；
     // 正常回调间隔约1秒，封顶不影响顺播。拖动 scrubbing 期宿主停发回调同理冻结在+1.6。
     @State private var anchorTime: Double = 0
+    // ResolvedText 缓存：每帧新建 Text+排版是卡顿大头，同一条只解析一次
+    private final class TextCache { var map: [String: GraphicsContext.ResolvedText] = [:] }
+    @State private var textCache = TextCache()
     @State private var anchorDate = Date()
     private func interpolatedTime(at date: Date) -> Double {
         anchorTime + min(max(date.timeIntervalSince(anchorDate), 0), 1.6)
     }
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !controller.isOn || !isPlaying)) { timeline in
+        TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: !controller.isOn || !isPlaying)) { timeline in
             GeometryReader { geo in
                 let t = isPlaying ? interpolatedTime(at: timeline.date) : anchorTime
                 let placed = layout(width: geo.size.width, height: geo.size.height, at: t)
                 Canvas { context, _ in
+                    if textCache.map.count > 400 { textCache.map.removeAll() }
                     for p in placed {
                         let font = controller.font(size: p.fontSize)
+                        func resolved(_ key: String, _ make: () -> Text) -> GraphicsContext.ResolvedText {
+                            if let hit = textCache.map[key] { return hit }
+                            let r = context.resolve(make())
+                            textCache.map[key] = r
+                            return r
+                        }
+                        let mainText = resolved("\(p.item.id)-\(p.fontSize)-\(controller.fontName)-\(controller.bold)-m") {
+                            Text(p.item.text).font(font).foregroundStyle(p.item.color)
+                        }
+                        let darkText = resolved("\(p.item.id)-\(p.fontSize)-\(controller.fontName)-\(controller.bold)-d") {
+                            Text(p.item.text).font(font).foregroundStyle(Color.black)
+                        }
                         var main = context
                         main.opacity = controller.opacity
                         if controller.preset == 1, controller.strokeSize > 0 {
@@ -748,7 +764,9 @@ struct DanmakuOverlay: View {
                             let r = controller.strokeSize
                             for (dx, dy) in [(-r, 0.0), (r, 0.0), (0.0, -r), (0.0, r),
                                              (-r, -r), (r, -r), (-r, r), (r, r)] {
-                                main.draw(Text(p.item.text).font(font).foregroundStyle(sc),
+                                main.draw(resolved("\(p.item.id)-\(p.fontSize)-\(controller.fontName)-\(controller.bold)-s\(controller.strokeColor)") {
+                                              Text(p.item.text).font(font).foregroundStyle(sc)
+                                          },
                                           at: CGPoint(x: p.x + dx, y: p.y + dy),
                                           anchor: .topLeading)
                             }
@@ -763,13 +781,11 @@ struct DanmakuOverlay: View {
                                                    y: controller.shadowOffset))
                         } else {
                             // 默认预设：单层偏移黑边，省离屏渲染
-                            main.draw(Text(p.item.text).font(font)
-                                      .foregroundStyle(Color.black),
+                            main.draw(darkText,
                                       at: CGPoint(x: p.x + 1, y: p.y + 1),
                                       anchor: .topLeading)
                         }
-                        main.draw(Text(p.item.text).font(font)
-                                  .foregroundStyle(p.item.color),
+                        main.draw(mainText,
                                   at: CGPoint(x: p.x, y: p.y), anchor: .topLeading)
                     }
                 }
@@ -777,8 +793,16 @@ struct DanmakuOverlay: View {
         }
         .allowsHitTesting(false)
         .onChange(of: currentTime) { _, newValue in
-            anchorTime = newValue
-            anchorDate = Date()
+            // 平滑校时：整秒回调与插值预测差<0.6s只吸收30%，不整段回跳（一顿一顿主因）；
+            // seek/切集大跳变才硬重置。anchorDate 不动，保持相位连续。
+            let predicted = interpolatedTime(at: Date())
+            let err = newValue - predicted
+            if abs(err) > 0.6 {
+                anchorTime = newValue
+                anchorDate = Date()
+            } else {
+                anchorTime += err * 0.3
+            }
         }
         .onChange(of: isPlaying) { _, playing in
             if playing {
@@ -806,10 +830,11 @@ struct DanmakuOverlay: View {
         let scrollDur = 8.0 / max(controller.speed, 0.1)
         let fixedDur = 4.0
         let areaH = height * controller.areaFraction
-        let laneH = max(controller.fontSize * 1.4, 18) + controller.laneSpacing
+        let effFs = min(max(25 * controller.fontSize / 25 * min(max(width / 430, 1), 1.6), 13), 34)
+        let laneH = max(effFs * 1.35, 18) + controller.laneSpacing
         let autoLanes = max(1, Int(areaH / laneH))
         let laneCount = controller.laneMode == 1
-            ? min(max(controller.laneCountManual, 1), 30) : autoLanes
+            ? min(max(controller.laneCountManual, 1), autoLanes) : autoLanes
         let words = controller.filter.split(separator: ",")
         .map { $0.trimmingCharacters(in:.whitespaces)}.filter {!$0.isEmpty}
 
@@ -833,12 +858,14 @@ struct DanmakuOverlay: View {
             i += 1
         }
 
+        // 只排最新 cap*4 条：全量排轨每帧重算卡顿；最新窗口保证新弹幕进屏、铺满区域
+        let work = visible // 全窗口排轨保轨道稳定，绘制只画 suffix(cap)
         var placed: [Placed] = []
+        // 每条以自身 id 哈希为起点环形找空轨：均匀铺满区域且窗口滑动时轨道不乱跳
         var laneFreeAt = [Double](repeating: -1, count: laneCount) // 滚动轨：尾部进屏时刻
         var topLaneFreeAt = [Double](repeating: -1, count: laneCount)
         var bottomLaneFreeAt = [Double](repeating: -1, count: laneCount)
-        for it in visible {
-            if placed.count >= controller.densityCap { break}
+        for it in work {
             let fs = min(max(it.size * controller.fontSize / 25 * min(max(width / 430, 1), 1.6), 13), 34)
             let textW = CGFloat(it.text.count) * CGFloat(fs) * 0.95 + 8
             if (it.mode == 5 || it.mode == 4) && !controller.fixedToScroll {
@@ -854,7 +881,14 @@ struct DanmakuOverlay: View {
                 placed.append(Placed(item: it, x: max((width - textW) / 2, 0), y: y, fontSize: fs))
             } else {
                 // 同轨后条等前条尾部进屏才进（防重叠/追尾），满轨丢弃不叠字
-                guard let lane = laneFreeAt.firstIndex(where: { $0 <= it.time}) else { continue}
+                // 从游标起环形找空轨，弹幕均匀铺满整个区域高度
+                var lane: Int? = nil
+                let startLane = abs(it.id.hashValue) % laneCount
+                for k in 0..<laneCount {
+                    let cand = (startLane + k) % laneCount
+                    if laneFreeAt[cand] <= it.time { lane = cand; break }
+                }
+                guard let lane else { continue }
                 let travel = Double(width + textW)
                 laneFreeAt[lane] = it.time + scrollDur * Double(textW) / travel + 0.3
                 let progress = (currentTime - it.time) / scrollDur
