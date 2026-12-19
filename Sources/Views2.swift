@@ -3584,8 +3584,11 @@ struct MerlinPlayerView: View {
                 // 压住错误页按钮，点了没反应像 UI 全死。控制层同时隐藏（见下）。
                 ZStack {
                     Color.black.opacity(0.55).ignoresSafeArea()
-                VStack(spacing: 10) {
-                    Image(systemName: "play.slash").font(.largeTitle).foregroundStyle(.orange)
+                // 紧凑排布：内嵌小窗只有 16:9 高，旧版内容超高被 clipped，
+                // 顶部「播放失败」顶到导航栏下被遮。缩小图标/间距/按钮内边距，
+                // 整体留出顶部安全边距，标题不再与导航栏重叠。
+                VStack(spacing: 6) {
+                    Image(systemName: "play.slash").font(.title3).foregroundStyle(.orange)
                     Text("播放失败").font(.headline).foregroundStyle(.white)
                     Text(err).font(.footnote).foregroundStyle(.white.opacity(0.85))
                         .multilineTextAlignment(.center).padding(.horizontal, 32)
@@ -3602,7 +3605,7 @@ struct MerlinPlayerView: View {
                     HStack(spacing: 14) {
                         Button("重试") { coordinator.retryPlayback() }
                             .foregroundStyle(.white)
-                            .padding(.horizontal, 20).padding(.vertical, 10)
+                            .padding(.horizontal, 16).padding(.vertical, 6)
                             .background(.ultraThinMaterial, in: Capsule())
                         if let fallbackLabel, fallbackLabel != "切 Aether 播放" {
                             Button(fallbackLabel) {
@@ -3610,7 +3613,7 @@ struct MerlinPlayerView: View {
                                 else { kernel = "aether" }
                             }
                                 .foregroundStyle(.white)
-                                .padding(.horizontal, 20).padding(.vertical, 10)
+                                .padding(.horizontal, 16).padding(.vertical, 6)
                                 .background(.ultraThinMaterial, in: Capsule())
                         }
                         Button("复制诊断") {
@@ -3618,14 +3621,15 @@ struct MerlinPlayerView: View {
                             UIPasteboard.general.string = text
                         }
                         .foregroundStyle(.white)
-                        .padding(.horizontal, 20).padding(.vertical, 10)
+                        .padding(.horizontal, 16).padding(.vertical, 6)
                         .background(.ultraThinMaterial, in: Capsule())
                         Button("关闭") { closePlayer() }
                             .foregroundStyle(.white)
-                            .padding(.horizontal, 20).padding(.vertical, 10)
+                            .padding(.horizontal, 16).padding(.vertical, 6)
                             .background(.ultraThinMaterial, in: Capsule())
                     }
                 }
+                .padding(.top, 12).padding(.bottom, 8)
                 }
                 .zIndex(2)
             }

@@ -1982,8 +1982,9 @@ struct RemuxPlayerView: View {
     }
 
     private func errorView(_ message: String) -> some View {
-        VStack(spacing: 16) {
-            Image(systemName: "play.slash").font(.largeTitle).foregroundStyle(.orange)
+        // 紧凑排布同 Views2 失败层：内嵌小窗不被导航栏遮
+        VStack(spacing: 8) {
+            Image(systemName: "play.slash").font(.title3).foregroundStyle(.orange)
             Text(message).font(.footnote).foregroundStyle(.white.opacity(0.85))
                 .multilineTextAlignment(.center).padding(.horizontal, 32)
             KernelSwitchRow(current: "remux", failedKernels: failedKernels) { value in
@@ -2017,7 +2018,7 @@ struct RemuxPlayerView: View {
     private func capsuleButton(_ label: String, action: @escaping () -> Void) -> some View {
         Button(label, action: action)
             .foregroundStyle(.white)
-            .padding(.horizontal, 20).padding(.vertical, 10)
+            .padding(.horizontal, 16).padding(.vertical, 6)
             .background(.ultraThinMaterial, in: Capsule())
     }
 
