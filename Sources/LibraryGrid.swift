@@ -558,6 +558,7 @@ struct LibraryView: View {
     @State private var pendingDeleteSubscription: SubscriptionRecord?
     @State private var updatingAll = false
     @State private var selectingSubs = false
+    @State private var showEnvVars = false
     @State private var selectedSubIds: Set<String> = []
     @State private var editing = false
     @State private var draggingToken: String?
@@ -638,11 +639,9 @@ struct LibraryView: View {
             .searchable(text: $searchText, prompt: "搜索模块、猫源、Emby")
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
-                    if !entries.isEmpty {
-                        Button { toggleEditing() } label: {
-                            Text(editing ? "完成" : "整理")
-                                .fontWeight(editing ? .bold : .regular)
-                        }
+                    // 左上改环境变量直达（大老板令）；整理桌面挪到订阅分区头「选择」菜单
+                    Button { showEnvVars = true } label: {
+                        Text("环境变量")
                     }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
@@ -672,6 +671,7 @@ struct LibraryView: View {
                 libraryEntryDestination(entry)
             }
             .sheet(isPresented: $showImport) { ImportView() }
+            .sheet(isPresented: $showEnvVars) { EnvVarsView() }
             .sheet(isPresented: $showAddEmby) { AddEmbyView() }
             .sheet(isPresented: $showAddCat) { AddCatView() }
             .sheet(isPresented: $showGlobalSearch) { GlobalSearchView() }
@@ -889,11 +889,29 @@ struct LibraryView: View {
                 Button { showImport = true } label: {
                     Label("添加", systemImage: "plus").font(.subheadline)
                 }
-                Button {
-                    selectingSubs.toggle()
-                    if !selectingSubs { selectedSubIds = [] }
-                } label: {
-                    Text(selectingSubs ? "完成" : "选择").font(.subheadline)
+                if selectingSubs || editing {
+                    Button {
+                        selectingSubs = false
+                        selectedSubIds = []
+                        if editing { toggleEditing() }
+                    } label: {
+                        Text("完成").font(.subheadline.bold())
+                    }
+                } else {
+                    Menu {
+                        Button {
+                            selectingSubs = true
+                        } label: {
+                            Label("选择订阅（批量启用/停用/删除）", systemImage: "checkmark.circle")
+                        }
+                        Button {
+                            toggleEditing()
+                        } label: {
+                            Label("整理桌面（拖动排序/建文件夹）", systemImage: "arrow.up.arrow.down")
+                        }
+                    } label: {
+                        Text("选择").font(.subheadline)
+                    }
                 }
             }
             if selectingSubs {

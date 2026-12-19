@@ -1708,6 +1708,52 @@ struct WatchlistView: View {
     }
 }
 
+// MARK: - 环境变量页（媒体库左上直达）
+struct EnvVarsView: View {
+    @EnvironmentObject var store: ModuleStore
+    @Environment(\.dismiss) var dismiss
+    private var envKeySources: [(key: String, sources: [String])] {
+        let netdisk: Set<String> = ["uc", "xunlei", "quark", "baidu", "aliyun", "ali",
+                                    "pan115", "pan123", "123", "tianyi", "189"]
+        var map: [String: [String]] = [:]
+        for m in store.modules {
+            for p in m.envPaths ?? [] {
+                let parts = p.split(separator: ".", maxSplits: 1).map(String.init)
+                guard parts.count == 2 else { continue }
+                if parts[0] == "cookies" && netdisk.contains(parts[1]) { continue }
+                if !(map[parts[1]] ?? []).contains(m.name) {
+                    map[parts[1], default: []].append(m.name)
+                }
+            }
+        }
+        return map.keys.sorted().map { ($0, map[$0] ?? []) }
+    }
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("环境变量") {
+                    ForEach(envKeySources, id: \.key) { item in
+                        EnvValueRow(envKey: item.key, sources: item.sources)
+                    }
+                    if envKeySources.isEmpty {
+                        Text("没有模块声明环境变量；导入声明了 env 的模块后这里会出现对应行")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                    Text("这里的行是导入模块声明聚合出来的，不是内置预置；值为空待填，填了只注入声明过的模块。八家网盘 Cookie 在设置 → 网盘页填。")
+                        .font(.caption2).foregroundStyle(.secondary)
+                }
+            }
+            .navigationTitle("环境变量")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { dismiss() }
+                }
+            }
+        }
+    }
+}
+
 // MARK: - 设置
 struct EnvValueRow: View {
     let envKey: String
