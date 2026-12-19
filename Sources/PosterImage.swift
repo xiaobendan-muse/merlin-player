@@ -1,0 +1,336 @@
+import SwiftUI
+import UIKit
+import ImageIO
+import AetherKit
+import FSKit
+import UniformTypeIdentifiers
+import WebKit
+
+// MARK: - 主题
+
+struct PosterImage: View {
+    static let lazyCache: NSCache<NSString, NSData> = {
+        let c = NSCache<NSString, NSData>()
+        c.totalCostLimit = 64 * 1024 * 1024
+        return c
+    }()
+    static let imageCache: NSCache<NSString, UIImage> = {
+        let c = NSCache<NSString, UIImage>()
+        c.totalCostLimit = 120 * 1024 * 1024
+        return c
+    }()
+    // 负缓存（失败 5 分钟内不重拉）+ in-flight 合并（同图多 cell 只拉一次）
+    private static let stateLock = NSLock()
+    private static var negativeCache: [String: Date] = [:]
+    private static var inflight: [String: Task<UIImage?, Never>] = [:]
+    static func clearCaches() {
+        lazyCache.removeAllObjects()
+        imageCache.removeAllObjects()
+        stateLock.lock()
+        negativeCache.removeAll()
+        stateLock.unlock()
+    }
+    /// 降采样解码：封面显示最大约 800px，原图几千像素整解码费内存
+    static func decodeDownsampled(_ data: Data, maxPixel: Int = 800) -> UIImage? {
+        let options: [CFString: Any] = [kCGImageSourceShouldCache: false]
+        guard let source = CGImageSourceCreateWithData(data as CFData, options as CFDictionary)
+        else { return UIImage(data: data) }
+        let thumbOptions: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixel,
+            kCGImageSourceShouldCacheImmediately: true,
+        ]
+        guard let cg = CGImageSourceCreateThumbnailAtIndex(
+            source, 0, thumbOptions as CFDictionary) else {
+            return UIImage(data: data)
+        }
+        return UIImage(cgImage: cg)
+    }
+    static func fetchImage(key: String, url: URL,
+                           headers: [String: String]) async -> UIImage? {
+        if let cached = imageCache.object(forKey: key as NSString) { return cached }
+        stateLock.lock()
+        if let failedAt = negativeCache[key],
+           Date().timeIntervalSince(failedAt) < 300 {
+            stateLock.unlock()
+            return nil
+        }
+        if let task = inflight[key] {
+            stateLock.unlock()
+            return await task.value
+        }
+        let task = Task<UIImage?, Never> {
+            var req = URLRequest(url: url)
+            req.timeoutInterval = 15
+            headers.forEach { req.setValue($0.value, forHTTPHeaderField: $0.key) }
+            if req.value(forHTTPHeaderField: "User-Agent") == nil {
+                req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15",
+                             forHTTPHeaderField: "User-Agent")
+            }
+            var image: UIImage?
+            if let (data, resp) = try? await URLSession.shared.data(for: req),
+               (resp as? HTTPURLResponse).map({ $0.statusCode < 400 }) ?? true {
+                image = decodeDownsampled(data)
+            }
+            stateLock.lock()
+            inflight[key] = nil
+            if let image {
+                let cost = Int(image.size.width * image.size.height * 4)
+                imageCache.setObject(image, forKey: key as NSString, cost: cost)
+                negativeCache[key] = nil
+            } else {
+                negativeCache[key] = Date()
+            }
+            stateLock.unlock()
+            return image
+        }
+        inflight[key] = task
+        stateLock.unlock()
+        return await task.value
+    }
+    let urlString: String?
+    var module: JSModule? = nil
+    // 猫源相对封面（/proxy?…、pic/…）的解析基准（猫源 base）；Hamo/TMDB 不传
+    var baseURL: String? = nil
+    // 兜底链（BUG-25）：主图为空/解析不出/加载失败时依次试 fallbackURLStrings，
+    // 全失败且给了 fallbackEpisode 时显集号占位，不留空白/破图
+    var fallbackURLStrings: [String] = []
+    var fallbackEpisode: Int? = nil
+    // 主图失败原因透传兜底链（BUG-25 诊断）：最终占位标明 still 空还是拉图失败
+    var primaryReason: String? = nil
+    private var currentReason: String {
+        if normalized == nil { return "无剧照地址" }
+        if failedURL == normalized { return "剧照加载失败" }
+        return "剧照地址无效"
+    }
+    private var normalized: String? {
+        let t = urlString?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return t.isEmpty ? nil : t
+    }
+    // 图与 URL 绑定存放：cell 复用换 URL 时旧图不串显（只靠 task 里清 nil 会先闪一帧旧图）
+    @State private var lazyData: (url: String, data: Data)?
+    @State private var decodedImage: (url: String, image: UIImage)?
+    @State private var failedURL: String?
+    private var unusable: Bool {
+        // 主图为空、或已实测加载失败（failedURL 与当前图绑定，换图不误触发）
+        normalized == nil || failedURL == normalized
+            || (normalized?.hasPrefix("image://") == true && module == nil)
+            || (normalized?.hasPrefix("fengproxy://") == true && module == nil)
+            || (normalized.map { !$0.hasPrefix("image://") && !$0.hasPrefix("data:image")
+                                  && !$0.hasPrefix("fengproxy://")
+                                  && Self.parse($0, baseURL: baseURL) == nil } ?? false)
+    }
+    var body: some View {
+        if unusable {
+            if let idx = fallbackURLStrings.firstIndex(where: {
+                let t = $0.trimmingCharacters(in: .whitespacesAndNewlines)
+                return !t.isEmpty && t != normalized
+            }) {
+                PosterImage(urlString: fallbackURLStrings[idx], module: module, baseURL: baseURL,
+                            fallbackURLStrings: Array(fallbackURLStrings.dropFirst(idx + 1)),
+                            fallbackEpisode: fallbackEpisode,
+                            primaryReason: primaryReason ?? currentReason)
+            } else if let fallbackEpisode {
+                EpisodeStillPlaceholder(episode: fallbackEpisode,
+                                        reason: primaryReason ?? currentReason)
+            } else {
+                placeholder
+            }
+        } else {
+            mainBody
+        }
+    }
+    private func loadProxyImage(s: String, module: JSModule) async {
+        if lazyData?.url != s { lazyData = nil }
+        let cacheKey = (module.id + "|" + s) as NSString
+        if let cached = Self.lazyCache.object(forKey: cacheKey) {
+            let data = cached as Data
+            if UIImage(data: data) != nil { lazyData = (s, data) }
+            else if !Task.isCancelled, normalized == s { failedURL = s }
+            return
+        }
+        var params: [String: Any] = [:]
+        if let comps = URLComponents(string: s) {
+            for item in comps.queryItems ?? [] {
+                params[item.name] = item.value ?? ""
+            }
+        }
+        let data = try? await JSModuleHost(module: module).proxyImage(params: params)
+        if let data, UIImage(data: data) != nil {
+            Self.lazyCache.setObject(data as NSData, forKey: cacheKey, cost: data.count)
+            if !Task.isCancelled, normalized == s {
+                withAnimation(Theme.Motion.fast) { lazyData = (s, data) }
+            }
+        } else if !Task.isCancelled, normalized == s {
+            failedURL = s
+        }
+    }
+    private func loadLazyImage(s: String, module: JSModule) async {
+        if lazyData?.url != s { lazyData = nil }
+        let cacheKey = (module.id + "|" + s) as NSString
+        if let cached = Self.lazyCache.object(forKey: cacheKey) {
+            let data = cached as Data
+            if UIImage(data: data) != nil { lazyData = (s, data) }
+            else if !Task.isCancelled, normalized == s { failedURL = s }
+            return
+        }
+        struct LazyResult: Codable { var mimeType: String?; var base64: String }
+        let lazyDeclared = module.capabilities.map { $0.contains("lazyImage") } ?? true
+        var data: Data? = nil
+        if lazyDeclared {
+            let r: LazyResult? = try? await JSModuleHost(module: module)
+                .call("lazyImage", params: ["address": s])
+            if let r { data = Data(base64Encoded: r.base64) }
+        }
+        if let data, UIImage(data: data) != nil {
+            Self.lazyCache.setObject(data as NSData, forKey: cacheKey, cost: data.count)
+            if !Task.isCancelled, normalized == s {
+                withAnimation(Theme.Motion.fast) { lazyData = (s, data) }
+            }
+        } else if !Task.isCancelled, normalized == s {
+            failedURL = s
+        }
+    }
+    private func loadHTTPImage(s: String, parsed: (url: URL, headers: [String: String])) async {
+        if decodedImage?.url != s { decodedImage = nil }
+        let cacheKey = (module?.id ?? "") + "|" + (baseURL ?? "") + "|" + s
+        let ui = await Self.fetchImage(key: cacheKey, url: parsed.url, headers: parsed.headers)
+        if let ui {
+            if !Task.isCancelled, normalized == s {
+                withAnimation(Theme.Motion.fast) { decodedImage = (s, ui) }
+            }
+        } else if !Task.isCancelled, normalized == s {
+            failedURL = s
+        }
+    }
+    @ViewBuilder private var mainBody: some View {
+        if let s = normalized, s.hasPrefix("fengproxy://"), let module {
+            proxyBody(s: s, module: module)
+        } else if let s = normalized, s.hasPrefix("image://"), let module {
+            lazyBody(s: s, module: module)
+        } else if let s = normalized, s.hasPrefix("data:image") {
+            dataBody(s: s)
+        } else if let s = normalized, let parsed = Self.parse(s, baseURL: baseURL) {
+            httpBody(s: s, parsed: parsed)
+        } else {
+            placeholder
+        }
+    }
+    @ViewBuilder private func lazyGroup(s: String) -> some View {
+        Group {
+            if let lazyData, lazyData.url == s, let ui = UIImage(data: lazyData.data) {
+                Image(uiImage: ui).resizable().scaledToFill()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity).clipped()
+                    .contentShape(Rectangle())
+                    .transition(.opacity)
+            } else { placeholder }
+        }
+    }
+    @ViewBuilder private func proxyBody(s: String, module: JSModule) -> some View {
+        lazyGroup(s: s)
+            .task(id: module.id + "|" + s) { await loadProxyImage(s: s, module: module) }
+    }
+    @ViewBuilder private func lazyBody(s: String, module: JSModule) -> some View {
+        lazyGroup(s: s)
+            .task(id: module.id + "|" + s) { await loadLazyImage(s: s, module: module) }
+    }
+    private static func decodeDataImage(_ s: String) -> UIImage? {
+        guard let comma = s.firstIndex(of: ",") else { return nil }
+        let b64 = String(s[s.index(after: comma)...])
+        guard let data = Data(base64Encoded: b64) else { return nil }
+        return UIImage(data: data)
+    }
+    private func dataBody(s: String) -> AnyView {
+        guard let ui = Self.decodeDataImage(s) else { return AnyView(placeholder) }
+        return AnyView(
+            Image(uiImage: ui).resizable().scaledToFill()
+                .frame(maxWidth: .infinity, maxHeight: .infinity).clipped()
+                .contentShape(Rectangle()))
+    }
+    @ViewBuilder private func httpBody(s: String, parsed: (url: URL, headers: [String: String])) -> some View {
+        Group {
+            if let decodedImage, decodedImage.url == s {
+                Image(uiImage: decodedImage.image).resizable().scaledToFill()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity).clipped()
+                    .contentShape(Rectangle())
+                    .transition(.opacity)
+            } else { placeholder }
+        }
+        .task(id: (module?.id ?? "") + "|" + (baseURL ?? "") + "|" + s) {
+            await loadHTTPImage(s: s, parsed: parsed)
+        }
+    }
+    private var placeholder: some View {
+        ZStack {
+            Theme.card
+            VStack(spacing: 4) {
+                Image(systemName: "photo").foregroundStyle(.secondary)
+                Text("暂无海报").font(.caption2).foregroundStyle(.secondary)
+            }
+        }
+    }
+    /// Hamo 防盗链后缀 <url>@Referer=..&User-Agent=..，解析出头带上请求
+    /// 封面地址归一化：协议相对 //cdn/… 补 https、相对路径按 baseURL 解析、
+    /// 含空格/中文时百分号编码。旧版 URL(string:) 直吃，相对地址请求必失败占位。
+    static func makeURL(_ raw: String, baseURL: String?) -> URL? {
+        var t = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if t.isEmpty { return nil }
+        if t.hasPrefix("//") { t = "https:" + t }
+        func acceptable(_ u: URL?) -> URL? {
+            guard let u, let scheme = u.scheme?.lowercased(),
+                  scheme == "http" || scheme == "https", u.host != nil else { return nil }
+            return u
+        }
+        if let u = acceptable(URL(string: t)) { return u }
+        if let baseURL, let base = URL(string: baseURL),
+           let u = acceptable(URL(string: t, relativeTo: base)?.absoluteURL) { return u }
+        if let enc = t.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
+           let u = acceptable(URL(string: enc)) { return u }
+        return nil
+    }
+    static func parse(_ s: String, baseURL: String? = nil) -> (url: URL, headers: [String: String])? {
+        if s.hasPrefix("image://") { return nil }
+        // 取最早出现的标记（UA 在 Referer 前也认）；只按已知键名切分，
+        // 头值里含 & 不被拆坏（& 后不是已知键名= 就归当前值）
+        let markers = ["@Referer=", "@User-Agent=", "@Cookie=", "@Origin="]
+        let found = markers.compactMap {
+            s.range(of: $0, options: .caseInsensitive)
+        }.min { $0.lowerBound < $1.lowerBound }
+        if let at = found {
+            let base = String(s[..<at.lowerBound])
+            guard let url = makeURL(base, baseURL: baseURL) else { return nil }
+            var headers: [String: String] = [:]
+            var rest = String(s[at.lowerBound...].dropFirst()) // Referer=..&User-Agent=..
+            while !rest.isEmpty {
+                guard let eq = rest.firstIndex(of: "=") else { break }
+                let key = String(rest[..<eq])
+                var value = String(rest[rest.index(after: eq)...])
+                var nextRest = ""
+                // 找下一个 &已知键= 的位置作为值边界
+                var searchFrom = value.startIndex
+                while let amp = value.range(of: "&", range: searchFrom..<value.endIndex) {
+                    let after = String(value[amp.upperBound...])
+                    if markers.contains(where: {
+                        after.lowercased().hasPrefix(String($0.dropFirst()).lowercased())
+                    }) {
+                        nextRest = after
+                        value = String(value[..<amp.lowerBound])
+                        break
+                    }
+                    searchFrom = amp.upperBound
+                }
+                headers[key] = value.removingPercentEncoding ?? value
+                rest = nextRest
+            }
+            return (url, headers)
+        }
+        if let url = makeURL(s, baseURL: baseURL) { return (url, [:]) }
+        return nil
+    }
+}
+
+// MARK: - 详情（Hamo 形态）
+/// 换源续播交接：详情页点换源时记下剧名/集号/进度秒数，用户在其他模块
+/// 打开同剧详情时消费一次（选同集、种子进度、自动开播）。10 分钟过期，
+/// 只认不同模块、标题归一后相等或互含，避免串到别的剧。
