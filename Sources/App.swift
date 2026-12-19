@@ -1154,19 +1154,13 @@ struct DetailView: View {
                                 header(detail)
                             }
                             VStack(alignment: .leading, spacing: 20) {
-                                if isAutoPlay(detail) {
-                                    VStack(alignment: .leading, spacing: 6) {
-                                        Text(detail.title).font(.title.bold()).lineLimit(2)
-                                        Text(metaLine(detail)).font(.subheadline).foregroundStyle(.secondary)
-                                    }
-                                }
-                                DetailRatingRow(primaryLabel: "站方评分",
-                                                primaryValue: detail.rating,
-                                                doubanValue: detail.doubanRating)
                                 actionRow(detail)
                                 if let summary = detail.summary, !summary.isEmpty {
                                     ExpandableText(text: summary)
                                 }
+                                DetailRatingRow(primaryLabel: "站方评分",
+                                                primaryValue: detail.rating,
+                                                doubanValue: detail.doubanRating)
                                 episodesSection(detail)
                                 castSection(detail)
                                 stillsSection(detail)
@@ -1259,6 +1253,7 @@ struct DetailView: View {
     // 缓存（离线下载）底板无播放链路，点了明说未做不假装
     private func actionRow(_ d: DetailResult) -> some View {
         HStack(spacing: 28) {
+            Spacer()
             circleAction(icon: "arrow.down.circle", title: "缓存") {
                 NotificationCenter.default.post(
                     name: Notification.Name("MerlinToast"),
