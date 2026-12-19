@@ -1256,10 +1256,14 @@ struct PosterImage: View {
         lazyGroup(s: s)
             .task(id: module.id + "|" + s) { await loadLazyImage(s: s, module: module) }
     }
+    private static func decodeDataImage(_ s: String) -> UIImage? {
+        guard let comma = s.firstIndex(of: ",") else { return nil }
+        let b64 = String(s[s.index(after: comma)...])
+        guard let data = Data(base64Encoded: b64) else { return nil }
+        return UIImage(data: data)
+    }
     @ViewBuilder private func dataBody(s: String) -> some View {
-        if let comma = s.firstIndex(of: ","),
-           let data = Data(base64Encoded: String(s[s.index(after: comma)...])),
-           let ui = UIImage(data: data) {
+        if let ui = Self.decodeDataImage(s) {
             Image(uiImage: ui).resizable().scaledToFill()
                 .frame(maxWidth: .infinity, maxHeight: .infinity).clipped()
                 .contentShape(Rectangle())
