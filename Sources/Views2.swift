@@ -48,10 +48,10 @@ struct RootView: View {
                 .tabItem { Label("首页", systemImage: "house.fill") }
             LibraryView()
                 .tabItem { Label("点播源", systemImage: "externaldrive.fill") }
-            WatchlistView()
-                .tabItem { Label("待看", systemImage: "bookmark.fill") }
-            SettingsView()
-                .tabItem { Label("设置", systemImage: "gearshape.fill") }
+            MediaLibraryView()
+                .tabItem { Label("媒体库", systemImage: "square.grid.2x2.fill") }
+            MoreView()
+                .tabItem { Label("更多", systemImage: "ellipsis.circle.fill") }
         }
         .tint(Theme.accent)
         .overlay(alignment: .top) {
