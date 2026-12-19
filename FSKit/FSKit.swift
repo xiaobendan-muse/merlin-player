@@ -272,6 +272,11 @@ private struct FSPlayerTrialView: View {
                 kernelSwitchRow(current: "fsplayer")
                 HStack(spacing: 14) {
                     Button("重试") { retry() }
+                    Button("复制诊断") {
+                            let u = url
+                            let text = "Fengplayer 播放诊断\n内核: FSPlayer\n错误: \(failMsg)\n地址: \(u.scheme ?? "")://\(u.host ?? "")\(u.path)\nAdSkip: \((UserDefaults.standard.object(forKey: "settings.adSkip") as? Bool ?? true) ? "开" : "关")\n时间: \(Date())"
+                            UIPasteboard.general.string = text
+                        }
                     Button("关闭") { close() }
                 }
                 .foregroundStyle(.white)

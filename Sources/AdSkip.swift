@@ -257,6 +257,7 @@ final class AdSkipProxy {
     private var port: UInt16 = 0
     private let lock = NSLock()
     private var targets: [String: (url: URL, headers: [String: String])] = [:]
+    private var targetOrder: [String] = []
     private var starting: Task<Bool, Never>?
 
     private func targetId(url: URL, headers: [String: String]) -> String {
@@ -268,8 +269,15 @@ final class AdSkipProxy {
     private func register(url: URL, headers: [String: String]) -> String {
         let id = targetId(url: url, headers: headers)
         lock.lock()
-        if targets.count > 512 { targets.removeAll() }
+        if targets[id] == nil { targetOrder.append(id) }
         targets[id] = (url, headers)
+        // FIFO 淘汰最旧一半，绝不整表清空（长片分片>512 时清表会把当前
+        // 清单/分片映射一起清掉，播放中途 404 断流）
+        if targets.count > 4096 {
+            let evict = Array(targetOrder.prefix(2048))
+            targetOrder.removeFirst(min(2048, targetOrder.count))
+            for old in evict where old != id { targets[old] = nil }
+        }
         lock.unlock()
         return id
     }
@@ -283,7 +291,30 @@ final class AdSkipProxy {
               text.contains("#EXTM3U") else { return nil }
         let id = register(url: url, headers: headers)
         let mode = clean ? "clean" : "raw"
-        return URL(string: "http://127.0.0.1:\(port)/pl/\(id).m3u8?mode=\(mode)")
+        let local = URL(string: "http://127.0.0.1:\(port)/pl/\(id).m3u8?mode=\(mode)")
+        // 回环自检：listener 可能已死（切网/后台回收）而 port 还是旧值，
+        // 内核连 127.0.0.1 会报 Could not connect。自检不过重启一次，
+        // 再不过回 nil 用原地址直连，不把死代理递给内核。
+        if let local, await Self.loopbackOK(local) { return local }
+        lock.lock(); listener?.cancel(); listener = nil; port = 0; lock.unlock()
+        guard await ensureStarted() else { return nil }
+        let retry = URL(string: "http://127.0.0.1:\(port)/pl/\(id).m3u8?mode=\(mode)")
+        if let retry, await Self.loopbackOK(retry) { return retry }
+        return nil
+    }
+
+    static func loopbackOK(_ url: URL) async -> Bool {
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 5
+        let config = URLSessionConfiguration.ephemeral
+        config.httpShouldSetCookies = false
+        let session = URLSession(configuration: config)
+        defer { session.finishTasksAndInvalidate() }
+        guard let (data, resp) = try? await session.data(for: req),
+              let http = resp as? HTTPURLResponse, http.statusCode == 200,
+              String(data: data, encoding: .utf8)?.contains("#EXTM3U") == true
+        else { return false }
+        return true
     }
 
     private func ensureStarted() async -> Bool {
@@ -305,6 +336,11 @@ final class AdSkipProxy {
         let params = NWParameters.tcp
         params.requiredLocalEndpoint = NWEndpoint.hostPort(host: "127.0.0.1", port: .any)
         guard let l = try? NWListener(using: params) else { return false }
+        l.stateUpdateHandler = { [weak self] state in
+            if case .failed = state {
+                self?.lock.lock(); self?.listener = nil; self?.port = 0; self?.lock.unlock()
+            }
+        }
         l.newConnectionHandler = { [weak self] conn in
             conn.start(queue: .global(qos: .userInitiated))
             self?.serve(conn, buffer: Data())
@@ -314,7 +350,9 @@ final class AdSkipProxy {
             l.stateUpdateHandler = { state in
                 switch state {
                 case .ready: once.resume(true)
-                case .failed, .cancelled: once.resume(false)
+                case .failed, .cancelled:
+                    self.lock.lock(); self.listener = nil; self.port = 0; self.lock.unlock()
+                    once.resume(false)
                 default: break
                 }
             }
@@ -370,7 +408,8 @@ final class AdSkipProxy {
             let segRewrite: (URL) -> String = { [weak self] u in
                 guard let self else { return u.absoluteString }
                 let sid = self.register(url: u, headers: target.headers)
-                return "http://127.0.0.1:\(self.port)/seg/\(sid)"
+                let ext = u.pathExtension.isEmpty ? "ts" : u.pathExtension
+                return "http://127.0.0.1:\(self.port)/seg/\(sid).\(ext)"
             }
             let plRewrite: (URL) -> String = { [weak self] u in
                 guard let self else { return u.absoluteString }
@@ -390,7 +429,8 @@ final class AdSkipProxy {
             return ("200 OK", "application/vnd.apple.mpegurl", Data(out.utf8), [:])
         }
         if cleanPath.hasPrefix("/seg/") {
-            lock.lock(); let target = targets[name]; lock.unlock()
+            let segId = (name as NSString).deletingPathExtension
+            lock.lock(); let target = targets[segId] ?? targets[name]; lock.unlock()
             guard let target else { return ("404 Not Found", "text/plain", Data(), [:]) }
             var req = URLRequest(url: target.url)
             req.timeoutInterval = 30
@@ -409,10 +449,35 @@ final class AdSkipProxy {
                 extra["Content-Range"] = cr
             }
             let type = http.value(forHTTPHeaderField: "Content-Type") ?? "video/mp2t"
+            // 上游忽略 Range 回 200 全量时按请求区间切片回 206，
+            // 否则 AVPlayer 拿全量对区间请求会直接判流坏
+            if let range, http.statusCode == 200,
+               let sliced = Self.slice(data, rangeHeader: range) {
+                extra["Content-Range"] = "bytes \(sliced.1)-\(sliced.2)/\(data.count)"
+                return ("206 Partial Content", type, sliced.0, extra)
+            }
             return ("\(http.statusCode) \(HTTPURLResponse.localizedString(forStatusCode: http.statusCode))",
                     type, data, extra)
         }
         return ("404 Not Found", "text/plain", Data(), [:])
+    }
+
+    static func slice(_ data: Data, rangeHeader: String) -> (Data, Int, Int)? {
+        // bytes=start-end / bytes=start- / bytes=-suffix
+        let spec = rangeHeader.replacingOccurrences(of: "bytes=", with: "")
+            .split(separator: ",").first.map(String.init) ?? ""
+        let parts = spec.split(separator: "-", omittingEmptySubsequences: false)
+        guard parts.count == 2 else { return nil }
+        let total = data.count
+        if parts[0].isEmpty, let suffix = Int(parts[1]), suffix > 0 {
+            let start = max(0, total - suffix)
+            return (data.subdata(in: start..<total), start, total - 1)
+        }
+        guard let start = Int(parts[0]), start >= 0, start < total else { return nil }
+        let end = parts[1].isEmpty ? total - 1
+            : min(Int(parts[1]) ?? total - 1, total - 1)
+        guard end >= start else { return nil }
+        return (data.subdata(in: start..<(end + 1)), start, end)
     }
 
     static func fetchText(url: URL, headers: [String: String]) async -> String? {
