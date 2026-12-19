@@ -1574,7 +1574,6 @@ public func stopAetherPiPSession() {
 @MainActor enum AetherSystemVolume {
     private static var volumeView: MPVolumeView?
     static func set(_ value: Float) {
-        DispatchQueue.main.async {
             if volumeView == nil {
                 let v = MPVolumeView(frame: CGRect(x: -200, y: -200, width: 120, height: 24))
                 v.alpha = 0.01
@@ -1593,7 +1592,9 @@ public func stopAetherPiPSession() {
             }
             apply()
             // 首挂时滑杆子视图可能未建，稍后补设一次
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { apply() }
-        }
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 80_000_000)
+                apply()
+            }
     }
 }
