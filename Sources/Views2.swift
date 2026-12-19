@@ -1928,6 +1928,9 @@ struct SettingsView: View {
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                 }
+                Section("备份") {
+                    NavigationLink("备份导出 / 导入 / 剪贴板导入") { BackupView() }
+                }
                 Section("网盘") {
                     NavigationLink("网盘账号（UC/迅雷/夸克/百度/阿里/115/123/天翼）") { NetdiskView() }
                 }

@@ -218,6 +218,10 @@ struct MoreView: View {
                              icon: "slider.horizontal.3", color: .teal) {
                         EnvVarsView()
                     }
+                    moreCard(title: "备份与导入", subtitle: "导出/恢复/剪贴板导入",
+                             icon: "arrow.up.arrow.down.circle.fill", color: .indigo) {
+                        BackupView()
+                    }
                 }
                 .padding(16)
                 NavigationLink {
