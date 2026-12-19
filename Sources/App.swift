@@ -1806,7 +1806,7 @@ struct PlayerPage: View {
                                     ForEach(Array(variants.enumerated()), id: \.offset) { idx, v in
                                         Button(v.label) {
                                             currentVariant = idx
-                                            currentHeaders = v.headers ?? [:]
+                                            currentHeaders = v.headers ?? resolved?.headers ?? [:]
                                             if let u = Self.playURL(v.url) {
                                                 let fmt = resolved?.format
                                                 let hdrs = currentHeaders

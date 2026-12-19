@@ -304,11 +304,20 @@ final class AdSkipProxy {
         // 回环自检：listener 可能已死（切网/后台回收）而 port 还是旧值，
         // 内核连 127.0.0.1 会报 Could not connect。自检不过重启一次，
         // 再不过回 nil 用原地址直连，不把死代理递给内核。
-        if let local, await Self.loopbackOK(local) { return local }
+        if let local, await Self.loopbackOK(local) {
+            // 分片预检：清单能拉不代表分片能拉（403 多在分片层，
+            // Referer/Cookie 校验）。预检首分片 401/403 就放弃代理，
+            // 回原地址让内核带 headers 直连重试，不把 403 递给内核。
+            if await Self.firstSegmentForbidden(local) { return nil }
+            return local
+        }
         lock.lock(); listener?.cancel(); listener = nil; port = 0; lock.unlock()
         guard await ensureStarted() else { return nil }
         let retry = URL(string: "http://127.0.0.1:\(port)/pl/\(id).m3u8?mode=\(mode)")
-        if let retry, await Self.loopbackOK(retry) { return retry }
+        if let retry, await Self.loopbackOK(retry) {
+            if await Self.firstSegmentForbidden(retry) { return nil }
+            return retry
+        }
         return nil
     }
 
@@ -320,6 +329,37 @@ final class AdSkipProxy {
               String(data: data, encoding: .utf8)?.contains("#EXTM3U") == true
         else { return false }
         return true
+    }
+
+    /// 拉本地清单找首个分片（master 先下钻一层子清单），Range 探 1KB。
+    /// 只认 401/403 为禁入；探不到/超时不拦（宁可让内核自己试）。
+    static func firstSegmentForbidden(_ playlist: URL) async -> Bool {
+        func fetch(_ url: URL, range: Bool) async -> (Int, Data)? {
+            var req = URLRequest(url: url)
+            req.timeoutInterval = 6
+            if range { req.setValue("bytes=0-1023", forHTTPHeaderField: "Range") }
+            guard let (data, resp) = try? await session.data(for: req),
+                  let http = resp as? HTTPURLResponse else { return nil }
+            return (http.statusCode, data)
+        }
+        guard let (_, data) = await fetch(playlist, range: false),
+              let text = String(data: data, encoding: .utf8) else { return false }
+        let lines = text.components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty && !$0.hasPrefix("#") }
+        guard let first = lines.first, let u = URL(string: first) else { return false }
+        if u.path.hasPrefix("/pl/") {
+            guard let (_, sub) = await fetch(u, range: false),
+                  let subText = String(data: sub, encoding: .utf8) else { return false }
+            let seg = subText.components(separatedBy: .newlines)
+                .map { $0.trimmingCharacters(in: .whitespaces) }
+                .first { !$0.isEmpty && !$0.hasPrefix("#") }
+            guard let seg, let su = URL(string: seg) else { return false }
+            let r = await fetch(su, range: true)
+            return r?.0 == 401 || r?.0 == 403
+        }
+        let r = await fetch(u, range: true)
+        return r?.0 == 401 || r?.0 == 403
     }
 
     private func ensureStarted() async -> Bool {
