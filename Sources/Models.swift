@@ -125,17 +125,31 @@ struct Category: Codable, Identifiable, Hashable {
     }
 }
 
+extension KeyedDecodingContainer {
+    // genres 兼容：数组 ["剧情"] / 字符串 "剧情,爱情" / type/category/genre 单字段
+    func flexGenres(_ keys: [Key]) -> [String]? {
+        for k in keys {
+            if let arr = try? decodeIfPresent([String].self, forKey: k), let arr, !arr.isEmpty { return arr }
+            if let str = flexString(k), !str.isEmpty {
+                let parts = str.split(whereSeparator: { ",，/、|".contains($0) }).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+                if !parts.isEmpty { return parts }
+            }
+        }
+        return nil
+    }
+}
+
 struct Item: Codable, Identifiable, Hashable {
     var id: String
     var title: String
-    enum CodingKeys: String, CodingKey { case id, title, poster, backdrop, summary, status, genres, ref, aspectRatio }
+    enum CodingKeys: String, CodingKey { case id, title, poster, backdrop, summary, status, genres, genre, type, category, ref, aspectRatio }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = c.flexString(.id) ?? UUID().uuidString
         title = c.flexString(.title) ?? ""
         poster = c.flexString(.poster); backdrop = c.flexString(.backdrop)
         summary = c.flexString(.summary); status = c.flexString(.status)
-        genres = try? c.decodeIfPresent([String].self, forKey: .genres) ?? nil
+        genres = c.flexGenres([.genres, .genre, .type, .category])
         ref = try? c.decodeIfPresent(JSONValue.self, forKey: .ref) ?? nil
         aspectRatio = try? c.decodeIfPresent(Double.self, forKey: .aspectRatio) ?? nil
     }
@@ -220,7 +234,7 @@ struct DetailResult: Codable {
     struct CastMember: Codable, Hashable { var id: String?; var name: String; var avatar: String?; var character: String?; var ref: JSONValue? }
     var sources: [Source]
     enum CodingKeys: String, CodingKey {
-        case id, title, poster, backdrop, previewPoster, summary, year, status, genres, actors, cast, sources
+        case id, title, poster, backdrop, previewPoster, summary, year, status, genres, genre, type, category, actors, cast, sources
         case rating, score, vote_average, doubanRating, douban_score
     }
     init(from decoder: Decoder) throws {
@@ -230,7 +244,7 @@ struct DetailResult: Codable {
         poster = c.flexString(.poster); backdrop = c.flexString(.backdrop)
         previewPoster = c.flexString(.previewPoster); summary = c.flexString(.summary)
         year = c.flexString(.year); status = c.flexString(.status)
-        genres = try? c.decodeIfPresent([String].self, forKey: .genres) ?? nil
+        genres = c.flexGenres([.genres, .genre, .type, .category])
         rating = [c.flexString(.rating), c.flexString(.score), c.flexString(.vote_average)]
             .compactMap { $0.flatMap(Double.init) }.first { $0 > 0 }
         doubanRating = [c.flexString(.doubanRating), c.flexString(.douban_score)]

@@ -1283,8 +1283,11 @@ struct DetailView: View {
     private func metaLine(_ d: DetailResult) -> String {
         var parts: [String] = []
         if let year = d.year, !year.isEmpty { parts.append(year) }
-        if let genres = d.genres, !genres.isEmpty { parts.append(genres.prefix(3).joined(separator: " / ")) }
+        let genres = (d.genres?.isEmpty == false ? d.genres : item.genres) ?? []
+        if !genres.isEmpty { parts.append(genres.prefix(3).joined(separator: " / ")) }
         if let status = d.status, !status.isEmpty { parts.append(status) }
+        // 来源：模块名（如 CN影院），标题下明示从哪个源来
+        if !module.name.isEmpty { parts.append(module.name) }
         return parts.joined(separator: " · ")
     }
 
