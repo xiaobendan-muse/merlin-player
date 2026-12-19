@@ -46,7 +46,8 @@ public struct FSExternalSubtitle {
     skipOutro: Double = 0,
     // 自动回退出口：宿主按 URL 防环后才传入；nil 时失败落错误页手动选，不静默换内核
     failedKernels: [String] = [],
-    onFailure: ((String) -> Void)? = nil
+    onFailure: ((String) -> Void)? = nil,
+    inline: Bool = false
 ) -> AnyView {
     var v = FSPlayerTrialView(url: url, headers: headers, title: title, isLive: isLive,
                               startAt: startAt, onClose: onClose, onKernel: onKernel, onTime: onTime,
@@ -62,7 +63,7 @@ public struct FSExternalSubtitle {
     v.externalSubtitles = externalSubtitles
     v.onVideoSize = onVideoSize
     v.onMarkIntro = onMarkIntro; v.onMarkOutro = onMarkOutro; v.onResetSkip = onResetSkip
-    v.skipOutro = skipOutro; v.onFailure = onFailure; v.failedKernels = failedKernels
+    v.skipOutro = skipOutro; v.onFailure = onFailure; v.failedKernels = failedKernels; v.inline = inline
     return AnyView(v)
 }
 
@@ -138,6 +139,8 @@ private struct FSPlayerTrialView: View {
     var onResetSkip: (() -> Void)? = nil
     var skipOutro: Double = 0
     var onFailure: ((String) -> Void)? = nil
+    // 内嵌小窗：不扩安全区，顶栏留在窗内
+    var inline = false
 
     @State private var holder = FSPlayerHolder()
     @State private var playing = true
@@ -212,7 +215,7 @@ private struct FSPlayerTrialView: View {
             .animation(FSTheme.Motion.base, value: showSpeed)
             .animation(FSTheme.Motion.drawer, value: panel)
             .animation(FSTheme.Motion.fast, value: seekHintText)
-            .ignoresSafeArea()
+            .ignoresSafeArea(edges: inline ? [] : .all)
         }
         .onAppear { scheduleHide() }
         .onDisappear {
@@ -245,7 +248,7 @@ private struct FSPlayerTrialView: View {
     private func surfaceLayer(width: CGFloat, height: CGFloat) -> some View {
         FSPlayerSurface(holder: holder, url: url, headers: headers, isLive: isLive)
             .id(reloadTick)
-            .ignoresSafeArea()
+            .ignoresSafeArea(edges: inline ? [] : .all)
             .contentShape(Rectangle())
             .gesture(SpatialTapGesture(count: 2).onEnded { value in
                 handleDoubleTap(x: value.location.x, width: width)
@@ -393,7 +396,7 @@ private struct FSPlayerTrialView: View {
                 Color.black.opacity(0.001)
                     .onTapGesture { setSpeed(false) }
             }
-            .ignoresSafeArea()
+            .ignoresSafeArea(edges: inline ? [] : .all)
             speedPopover
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
                 .padding(.trailing, 16)

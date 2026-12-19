@@ -16,6 +16,7 @@ struct RexOverlay: View {
     var onNext: (() -> Void)? = nil
     // isLive 单一口径：宿主判定传入，不再用 totalTime==0 自判（点播加载期也为 0 会误判直播）
     var isLive = false
+    var inline = false
     // 倍速浮层开合上报宿主：自动隐藏守卫纳入 showSpeed，浮层开时不关控制层
     var onSpeedChange: (Bool) -> Void = { _ in }
     @State private var showSpeed = false
@@ -47,7 +48,7 @@ struct RexOverlay: View {
                     Color.black.opacity(0.001)
                         .onTapGesture { setSpeed(false) }
                 }
-                .ignoresSafeArea()
+                .ignoresSafeArea(edges: inline ? [] : .all)
                 speedPopover
                     .padding(.trailing, 16)
                     .padding(.bottom, 96)
@@ -299,7 +300,7 @@ struct RexOverlay: View {
             .compactMap { $0 as? UIWindowScene }.first?.windows.first?.safeAreaInsets ?? .zero
     }
     // 内嵌竖屏小窗在状态栏下方，顶栏只需小边距；按全屏安全区加会把按钮顶出窗外被裁
-    private var topInset: CGFloat { windowSafeArea.top > 20 ? 8 : max(12, windowSafeArea.top + 4) }
+    private var topInset: CGFloat { inline ? 8 : max(12, windowSafeArea.top + 4) }
     private var clockText: String {
         let f = DateFormatter(); f.dateFormat = "HH:mm"
         return f.string(from: Date())

@@ -1855,6 +1855,7 @@ struct RemuxPlayerView: View {
     var onSelectVariant: ((Int) -> Void)? = nil
     var onNext: (() -> Void)? = nil
     var onFullscreenTap: (() -> Void)? = nil
+    var inline = false
 
     @State private var session: RemuxSession?
     @State private var localURL: URL?
@@ -1977,9 +1978,9 @@ struct RemuxPlayerView: View {
             currentKernelName: "remux",
             onErrorFallback: errorFallback,
             resumeAt: isLive ? 0 : lastPlayerTime,
-            onFullscreenTap: onFullscreenTap
+            onFullscreenTap: onFullscreenTap, inline: inline
         )
-        .ignoresSafeArea()
+        .ignoresSafeArea(edges: inline ? [] : .all)
         .id(localURL.absoluteString)
     }
 

@@ -1967,8 +1967,8 @@ struct PlayerPage: View {
                                             currentHeaders = v[idx].headers ?? resolved?.headers ?? [:]
                                         },
                                         onNext: nextEpisodeAction,
-                                        onFullscreenTap: inline ? { showFullscreen = true } : nil)
-                            .ignoresSafeArea()
+                                        onFullscreenTap: inline ? { showFullscreen = true } : nil, inline: inline)
+                            .ignoresSafeArea(edges: inline ? [] : .all)
                             .id("remux" + url.absoluteString + episode.id)
                     } else if useFS {
                         makeFSPlayerTrialView(
@@ -2040,8 +2040,8 @@ struct PlayerPage: View {
                                 StallMemory.record(line: stallLine, badKernel: "fsplayer")
                                 kernelManuallySet = true
                                 kernel = remuxFailedURL == url.absoluteString ? "aether" : "remux"
-                            })
-                            .ignoresSafeArea()
+                            }, inline: inline)
+                            .ignoresSafeArea(edges: inline ? [] : .all)
                             .id("fsplayer" + url.absoluteString + episode.id)
                             .onAppear { NativePiPSession.shared.takeover(except: nil) }
                             .playerOrientation(isLive: isLiveStream)
@@ -2120,8 +2120,8 @@ struct PlayerPage: View {
                                                 UserDefaults.standard.removeObject(forKey: "skipOutro." + show)
                                             },
                                             skipOutro: isLiveStream ? 0 : Double(UserDefaults.standard.integer(forKey: "skipOutro." + detail.title)),
-                                            failedKernels: failedKernelList)
-                            .ignoresSafeArea()
+                                            failedKernels: failedKernelList, inline: inline)
+                            .ignoresSafeArea(edges: inline ? [] : .all)
                             .id("aether" + url.absoluteString + kernel + episode.id)
                             // Aether 页接管：停旧 Native 小窗，防跨内核双播
                             .onAppear { NativePiPSession.shared.takeover(except: nil) }
@@ -2183,8 +2183,8 @@ struct PlayerPage: View {
                                               kernel = "aether"
                                           }
                                       },
-                                      onFullscreenTap: inline ? { showFullscreen = true } : nil)
-                        .ignoresSafeArea()
+                                      onFullscreenTap: inline ? { showFullscreen = true } : nil, inline: inline)
+                        .ignoresSafeArea(edges: inline ? [] : .all)
                         .id("fs" + url.absoluteString + kernel + episode.id)
                     }
                 } else if let error {
@@ -2212,7 +2212,7 @@ struct PlayerPage: View {
                 // 弹幕宿主层：三内核共用一份渲染+面板，切内核不丢不重下
                 if currentURL != nil {
                     DanmakuOverlay(controller: danmaku, currentTime: aetherTime, isPlaying: danmakuPlaying)
-                        .ignoresSafeArea()
+                        .ignoresSafeArea(edges: inline ? [] : .all)
                 }
                 if showDanmakuPanel {
                     DanmakuPanel(controller: danmaku) { showDanmakuPanel = false }

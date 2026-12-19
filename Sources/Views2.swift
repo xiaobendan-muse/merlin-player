@@ -3723,6 +3723,8 @@ struct MerlinPlayerView: View {
     var resumeAt: Double = 0
     // 内嵌小窗全屏钮：宿主接管开全屏层；nil 时默认旋转方向
     var onFullscreenTap: (() -> Void)? = nil
+    // 内嵌小窗标记：顶栏边距按窗内算，不扩安全区
+    var inline = false
     @Environment(\.scenePhase) private var scenePhase
     @State private var skippedIntro = false
     @State private var skippedOutro = false
@@ -3933,7 +3935,7 @@ struct MerlinPlayerView: View {
                            variantLabel: variantLabels.indices.contains(currentVariant)
                                ? variantLabels[currentVariant] : "清晰度",
                            onNext: onNext,
-                           isLive: isLive,
+                           isLive: isLive, inline: inline,
                            onSpeedChange: { speedOpen = $0; if !$0 { scheduleHide() } })
                     .buttonStyle(PressableButtonStyle())
             }

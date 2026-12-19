@@ -145,6 +145,8 @@ struct AetherTrialView: View {
     let headers: [String: String]
     var onClose: () -> Void = {}
     var onFullscreen: () -> Void = {}
+    // 内嵌小窗：不扩安全区，顶栏留在窗内（扩了会被 16:9 裁掉）
+    var inline = false
     var title: String = ""
     var episodeNames: [String] = []
     var currentEpisode: Int = 0
@@ -372,7 +374,7 @@ struct AetherTrialView: View {
                             Text("直播加载中").font(.footnote).foregroundStyle(.white.opacity(0.9))
                         }
                     }
-                    .ignoresSafeArea()
+                    .ignoresSafeArea(edges: inline ? [] : .all)
                     .allowsHitTesting(false)
                     .transition(.opacity)
                 } else {
@@ -434,7 +436,7 @@ struct AetherTrialView: View {
                     Color.black.opacity(0.001)
                         .onTapGesture { setSpeed(false) }
                 }
-                .ignoresSafeArea()
+                .ignoresSafeArea(edges: inline ? [] : .all)
                 speedPopover
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
                     .padding(.trailing, 16)
@@ -446,7 +448,7 @@ struct AetherTrialView: View {
         .animation(AetherTheme.Motion.base, value: showSpeed)
         .animation(AetherTheme.Motion.drawer, value: panel)
         .animation(AetherTheme.Motion.fast, value: seekHintText)
-        .ignoresSafeArea()
+        .ignoresSafeArea(edges: inline ? [] : .all)
         }
         .onAppear {
             networkMonitor.start()
@@ -1543,7 +1545,7 @@ public func stopAetherPiPSession() {
                                 onOpenDanmakuPanel: (() -> Void)? = nil,
                                 externalSubtitles: [AetherExternalSubtitle] = [],
                                 onKernel: ((String) -> Void)? = nil, onAutoFailure: (() -> Void)? = nil, onTime: ((Double) -> Void)? = nil, onPlayingChange: ((Bool) -> Void)? = nil, onVideoSize: ((CGSize) -> Void)? = nil, startAt: Double = 0,
-                                onMarkIntro: ((Double) -> Void)? = nil, onMarkOutro: ((Double) -> Void)? = nil, onResetSkip: (() -> Void)? = nil, skipOutro: Double = 0, failedKernels: [String] = []) -> AnyView {
+                                onMarkIntro: ((Double) -> Void)? = nil, onMarkOutro: ((Double) -> Void)? = nil, onResetSkip: (() -> Void)? = nil, skipOutro: Double = 0, failedKernels: [String] = [], inline: Bool = false) -> AnyView {
     var v = AetherTrialView(url: url, headers: headers)
     v.onClose = onClose
     v.onFullscreen = onFullscreen
@@ -1573,6 +1575,7 @@ public func stopAetherPiPSession() {
     v.onResetSkip = onResetSkip
     v.skipOutro = skipOutro
     v.failedKernels = failedKernels
+    v.inline = inline
     return AnyView(v)
 }
 
