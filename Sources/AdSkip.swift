@@ -253,6 +253,16 @@ enum AdSkip {
 /// id 是 URL+headers 的哈希，映射表进程内保存；直播清单每次请求现拉现洗。
 final class AdSkipProxy {
     static let shared = AdSkipProxy()
+    // 清单与分片共用同一会话：CDN 常在清单响应里下发 Cookie，
+    // 一次性 ephemeral 会话每请求新建会把 Cookie 丢掉，分片回源 403，
+    // 内核只报 resource unavailable。共用会话保留 Cookie 与连接复用。
+    static let session: URLSession = {
+        let config = URLSessionConfiguration.default
+        config.httpShouldSetCookies = true
+        config.httpCookieStorage = HTTPCookieStorage.shared
+        config.httpCookieAcceptPolicy = .always
+        return URLSession(configuration: config)
+    }()
     private var listener: NWListener?
     private var port: UInt16 = 0
     private let lock = NSLock()
@@ -286,9 +296,8 @@ final class AdSkipProxy {
     /// clean=false 时只重写不清洗（format:"hls" 无后缀时给播放器明确 .m3u8 形态）。
     func playlistURL(for url: URL, headers: [String: String], clean: Bool) async -> URL? {
         guard await ensureStarted() else { return nil }
-        // 先验清单可达且是 HLS，避免把死链包一层代理掩盖错误
-        guard let text = await Self.fetchText(url: url, headers: headers),
-              text.contains("#EXTM3U") else { return nil }
+        // 只靠回环自检验清单可达：自检本身经代理拉一次上游清单，
+        // 再预拉一遍等于播前连拉三次，签名清单易被限流/失效。
         let id = register(url: url, headers: headers)
         let mode = clean ? "clean" : "raw"
         let local = URL(string: "http://127.0.0.1:\(port)/pl/\(id).m3u8?mode=\(mode)")
@@ -306,10 +315,6 @@ final class AdSkipProxy {
     static func loopbackOK(_ url: URL) async -> Bool {
         var req = URLRequest(url: url)
         req.timeoutInterval = 5
-        let config = URLSessionConfiguration.ephemeral
-        config.httpShouldSetCookies = false
-        let session = URLSession(configuration: config)
-        defer { session.finishTasksAndInvalidate() }
         guard let (data, resp) = try? await session.data(for: req),
               let http = resp as? HTTPURLResponse, http.statusCode == 200,
               String(data: data, encoding: .utf8)?.contains("#EXTM3U") == true
@@ -387,7 +392,10 @@ final class AdSkipProxy {
                 for (k, v) in extra { head += "\(k): \(v)\r\n" }
                 head += "\r\n"
                 var payload = Data(head.utf8); payload.append(body)
-                conn.send(content: payload, completion: .contentProcessed { _ in conn.cancel() })
+                // isComplete=true 做正常半关闭：数据送完才 EOF。
+                // 原先 send 后立即 cancel，大分片会被 RST 截断，内核判流坏。
+                conn.send(content: payload, isComplete: true,
+                          completion: .contentProcessed { _ in conn.cancel() })
             }
         }
     }
@@ -436,11 +444,7 @@ final class AdSkipProxy {
             req.timeoutInterval = 30
             for (k, v) in target.headers { req.setValue(v, forHTTPHeaderField: k) }
             if let range { req.setValue(range, forHTTPHeaderField: "Range") }
-            let config = URLSessionConfiguration.ephemeral
-            config.httpShouldSetCookies = false
-            let session = URLSession(configuration: config)
-            defer { session.finishTasksAndInvalidate() }
-            guard let (data, resp) = try? await session.data(for: req),
+            guard let (data, resp) = try? await Self.session.data(for: req),
                   let http = resp as? HTTPURLResponse else {
                 return ("502 Bad Gateway", "text/plain", Data(), [:])
             }
@@ -484,10 +488,6 @@ final class AdSkipProxy {
         var req = URLRequest(url: url)
         req.timeoutInterval = 8
         for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) }
-        let config = URLSessionConfiguration.ephemeral
-        config.httpShouldSetCookies = false
-        let session = URLSession(configuration: config)
-        defer { session.finishTasksAndInvalidate() }
         guard let (data, resp) = try? await session.data(for: req),
               let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode),
               data.count <= 4 * 1024 * 1024 else { return nil }

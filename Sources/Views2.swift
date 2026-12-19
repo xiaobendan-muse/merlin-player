@@ -3614,7 +3614,7 @@ struct MerlinPlayerView: View {
                                 .background(.ultraThinMaterial, in: Capsule())
                         }
                         Button("复制诊断") {
-                            let text = "Fengplayer 播放诊断\n内核: \(currentKernelName)\n错误: \(err)\n地址: \(url.scheme ?? "")://\(url.host ?? "")\(url.path)\nAdSkip: \(AdSkip.enabled ? "开" : "关")\nheaders键: \(headers.keys.sorted().joined(separator: ","))\n时间: \(Date())"
+                            let text = "Fengplayer 播放诊断\n内核: \(currentKernelName)\n错误: \(err)\n地址: \(url.scheme ?? "")://\(url.host ?? "")\(url.port.map { ":\($0)" } ?? "")\(url.path)\nAdSkip: \(AdSkip.enabled ? "开" : "关")\nheaders键: \(headers.keys.sorted().joined(separator: ","))\n时间: \(Date())"
                             UIPasteboard.general.string = text
                         }
                         .foregroundStyle(.white)
