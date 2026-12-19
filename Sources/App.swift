@@ -1483,22 +1483,25 @@ struct DetailView: View {
                                             }
                                         }
                                     }
-                                    ScrollView(.horizontal, showsIndicators: false) {
-                                        HStack(spacing: 10) {
-                                            ForEach(shownEntries, id: \.0) { _, idx, source, ep in
-                                                NavigationLink {
-                                                    PlayerPage(module: module, detail: d, source: source,
-                                                               episode: ep, sourceItem: item)
-                                                        .onAppear { sourceIndex = idx }
-                                                } label: {
-                                                    DetailResourceCard(title: module.name,
-                                                                       subtitle: source.name,
-                                                                       detail: "\(QualityBucket.bucket(source.name + " " + ep.name)) · \(ep.name)")
-                                                }
-                                                .buttonStyle(PressableButtonStyle())
+                                    VStack(spacing: 8) {
+                                        ForEach(shownEntries, id: \.0) { _, idx, source, ep in
+                                            NavigationLink {
+                                                PlayerPage(module: module, detail: d, source: source,
+                                                           episode: ep, sourceItem: item)
+                                                    .onAppear { sourceIndex = idx }
+                                            } label: {
+                                                CompactResourceRow(
+                                                    title: [module.name, source.name,
+                                                            QualityBucket.bucket(source.name + " " + ep.name),
+                                                            ep.name]
+                                                        .filter { !$0.isEmpty }
+                                                        .reduce(into: [String]()) { acc, part in
+                                                            if !acc.contains(part) { acc.append(part) }
+                                                        }
+                                                        .joined(separator: " · "))
                                             }
+                                            .buttonStyle(PressableButtonStyle())
                                         }
-                                        .padding(.trailing, 4)
                                     }
                                 }
                             }

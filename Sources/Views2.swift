@@ -771,6 +771,30 @@ struct CastInitialAvatar: View {
     }
 }
 
+// 紧凑资源行：一条一行全宽（模块·线路·集 + 播放钮），替代半屏卡
+struct CompactResourceRow: View {
+    var icon: String = "play.circle.fill"
+    let title: String
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: icon).foregroundStyle(Theme.accent)
+            Text(title)
+                .font(.subheadline)
+                .lineLimit(1)
+                .truncationMode(.middle)
+            Spacer(minLength: 0)
+            Image(systemName: "play.fill")
+                .font(.caption.bold())
+                .foregroundStyle(.white)
+                .frame(width: 30, height: 30)
+                .background(Color.black, in: Circle())
+        }
+        .padding(.horizontal, 14).padding(.vertical, 10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Theme.card, in: RoundedRectangle(cornerRadius: Theme.Radius.m))
+    }
+}
+
 struct DetailResourceCard: View {
     var icon: String = "puzzlepiece.extension.fill"
     var title: String
@@ -1116,7 +1140,7 @@ struct TMDBDetailView: View {
                         Text("已搜 \(searchedModules)/\(store.modules.filter { MatchScope.includes(moduleId: $0.id) }.count) 个模块")
                             .font(.caption).foregroundStyle(.secondary)
                     }
-                    if !embyDiag.isEmpty {
+                    if !embyDiag.isEmpty && !embyMatches.isEmpty {
                         Text(embyDiag).font(.caption).foregroundStyle(.secondary)
                     }
                     if matching && matches.isEmpty && embyMatches.isEmpty && !episodesLoading {
@@ -1273,19 +1297,16 @@ struct TMDBDetailView: View {
             } else if !embyMatches.isEmpty {
                 VStack(alignment: .leading, spacing: 10) {
                     Text("Emby · \(embyMatches.count)").font(.headline)
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 10) {
-                            ForEach(embyMatches, id: \.1.Id) { em in
-                                NavigationLink {
-                                    EmbyDetailView(server: em.0, item: em.1, focusSeason: selectedSeason, focusEpisode: selectedEpisode?.episode_number)
-                                } label: {
-                                    DetailResourceCard(icon: "server.rack", title: em.0.name,
-                                                       subtitle: em.1.Name, detail: "")
-                                }
-                                .buttonStyle(PressableButtonStyle())
+                    VStack(spacing: 8) {
+                        ForEach(embyMatches, id: \.1.Id) { em in
+                            NavigationLink {
+                                EmbyDetailView(server: em.0, item: em.1, focusSeason: selectedSeason, focusEpisode: selectedEpisode?.episode_number)
+                            } label: {
+                                CompactResourceRow(icon: "server.rack",
+                                                   title: "\(em.0.name) · \(em.1.Name)")
                             }
+                            .buttonStyle(PressableButtonStyle())
                         }
-                        .padding(.trailing, 4)
                     }
                 }
             }
@@ -1325,7 +1346,7 @@ struct TMDBDetailView: View {
                                 : subGroup.entries
                             VStack(alignment: .leading, spacing: 8) {
                                 HStack(spacing: 8) {
-                                    if drive.major != "全部" {
+                                    if drive.major != "全部" && subGroup.sub != drive.major {
                                         ResourceGroupHeader(
                                             title: subGroup.sub,
                                             strategy: pickedStrategy ? "精选" : "全量",
@@ -1345,21 +1366,23 @@ struct TMDBDetailView: View {
                                         }
                                     }
                                 }
-                                ScrollView(.horizontal, showsIndicators: false) {
-                                    HStack(spacing: 10) {
-                                        ForEach(shownEntries) { entry in
-                                            NavigationLink {
-                                                PlayerPage(module: entry.module, detail: entry.detail,
-                                                           source: entry.source, episode: entry.episode, sourceItem: entry.item)
-                                            } label: {
-                                                DetailResourceCard(title: entry.module.name,
-                                                                   subtitle: entry.source.name,
-                                                                   detail: "\(entry.bucket) · \(entry.episode.name)")
-                                            }
-                                            .buttonStyle(PressableButtonStyle())
+                                VStack(spacing: 8) {
+                                    ForEach(shownEntries) { entry in
+                                        NavigationLink {
+                                            PlayerPage(module: entry.module, detail: entry.detail,
+                                                       source: entry.source, episode: entry.episode, sourceItem: entry.item)
+                                        } label: {
+                                            CompactResourceRow(
+                                                title: [entry.module.name, entry.source.name,
+                                                        entry.bucket, entry.episode.name]
+                                                    .filter { !$0.isEmpty }
+                                                    .reduce(into: [String]()) { acc, part in
+                                                        if !acc.contains(part) { acc.append(part) }
+                                                    }
+                                                    .joined(separator: " · "))
                                         }
+                                        .buttonStyle(PressableButtonStyle())
                                     }
-                                    .padding(.trailing, 4)
                                 }
                             }
                         }
