@@ -703,10 +703,10 @@ private struct FSPlayerTrialView: View {
             }
         case "kernel":
             ForEach([("auto", "自动"), ("aether", "Aether"), ("fsplayer", "FSPlayer"),
-                     ("remux", "重封装"), ("avplayer", "AVPlayer")], id: \.0) { value, label in
-                panelRow(label, selected: value == "fsplayer") {
+                     ("avplayer", "系统原生"), ("remux", "封装")], id: \.0) { value, label in
+                panelRow(label, selected: value == currentKernel) {
                     closePanel()
-                    if value != "fsplayer" { switchKernel(value) }
+                    if value != currentKernel { switchKernel(value) }
                 }
             }
         case "skip":
@@ -923,7 +923,7 @@ private struct FSPlayerTrialView: View {
             Text("切换内核").font(.caption).foregroundStyle(.white.opacity(0.7))
             HStack(spacing: 8) {
                 ForEach([("aether", "Aether"), ("fsplayer", "FSPlayer"),
-                         ("remux", "Remux"), ("avplayer", "系统原生")], id: \.0) { value, label in
+                         ("avplayer", "系统原生"), ("remux", "封装")], id: \.0) { value, label in
                     let isCurrent = value == current
                     let triedFailed = failedKernels.contains(value) || isCurrent
                     Button {

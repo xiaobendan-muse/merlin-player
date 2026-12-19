@@ -357,7 +357,7 @@ struct KernelSwitchRow: View {
             Text("切换内核").font(.caption).foregroundStyle(.white.opacity(0.7))
             HStack(spacing: 8) {
                 ForEach([("aether", "Aether"), ("fsplayer", "FSPlayer"),
-                         ("remux", "Remux"), ("avplayer", "系统原生")], id: \.0) { value, label in
+                         ("avplayer", "系统原生"), ("remux", "封装")], id: \.0) { value, label in
                     let isCurrent = value == current
                     let triedFailed = failedKernels.contains(value) || isCurrent
                     Button {

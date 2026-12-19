@@ -2215,7 +2215,6 @@ struct SearchScopeView: View {
 struct PlaybackSettingsView: View {
     @AppStorage("settings.autoPlayOnDetail") private var autoPlayOnDetail = false
     @AppStorage("settings.autoNextEpisode") private var autoNextEpisode = true
-    @AppStorage("settings.startFullscreen") private var startFullscreen = true
     @AppStorage("settings.adSkip") private var adSkip = true
     @AppStorage("danmakuOn") private var danmakuOn = true
     @AppStorage("settings.showVideoInfo") private var showVideoInfo = true
@@ -2246,17 +2245,16 @@ struct PlaybackSettingsView: View {
             Section("自动播放") {
                 Toggle("进入详情自动播放（顶部小窗）", isOn: $autoPlayOnDetail)
                 Toggle("剧集自动播放下一集", isOn: $autoNextEpisode)
-                Toggle("开始播放时全屏", isOn: $startFullscreen)
-                Text("自动播放只在详情顶部小窗播，点全屏钮才全屏；关掉「开始播放时全屏」后，手动点播也先在小窗播。")
+                Text("点播先在详情小窗播，点全屏钮才全屏，不自动跳全屏。")
                     .font(.caption2).foregroundStyle(.secondary)
             }
             Section("内核") {
                 Picker("默认内核", selection: $defaultKernel) {
-                    Text("自动推荐").tag("auto")
+                    Text("自动").tag("auto")
                     Text("Aether").tag("aether")
                     Text("FSPlayer").tag("fsplayer")
-                    Text("Remux").tag("remux")
                     Text("系统原生").tag("avplayer")
+                    Text("封装").tag("remux")
                 }
                 Text("作用于模块起始播放；模块自报内核、分离音轨与卡顿记忆仍可覆盖，播放失败自动降档不变。")
                     .font(.caption2).foregroundStyle(.secondary)
@@ -3214,6 +3212,17 @@ struct DirectPlayerPage: View {
         }
         return StallMemory.preferredKernel(line: stallLine) ?? startKernel
     }
+    // 显示用内核：设置选「自动」且没手动切/没卡顿记忆/非 Emby 直达 FS 时显示自动，
+    // 内部仍 Aether 起始+预探路由（真机：选自动却显 Aether）
+    private var displayKernel: String {
+        if let kernel { return kernel }
+        let userDefault = UserDefaults.standard.string(forKey: SettingsKey.defaultKernel) ?? "auto"
+        if userDefault == "auto", startKernel != "fsplayer",
+           StallMemory.preferredKernel(line: stallLine) == nil {
+            return "auto"
+        }
+        return effectiveStartKernel
+    }
     private var autoRouteEligible: Bool {
         kernel == "auto" || (kernel == nil && (effectiveStartKernel == "aether" || effectiveStartKernel == "auto"))
     }
@@ -3323,7 +3332,7 @@ struct DirectPlayerPage: View {
                             if activeVariantURLs.indices.contains(idx) { currentURL = activeVariantURLs[idx] }
                         } : nil,
                         onNext: (autoNextEpisodeEnabled && curEp + 1 < episodeTitles.count) ? { selectEpisode(curEp + 1) } : nil,
-                        isLive: isLive, currentKernel: "fsplayer",
+                        isLive: isLive, currentKernel: displayKernel == "auto" ? "auto" : "fsplayer",
                         danmakuOn: danmaku.isOn, danmakuCount: danmaku.items.count,
                         onToggleDanmaku: { danmaku.isOn = $0 },
                         onOpenDanmakuPanel: { showDanmakuPanel = true },
@@ -3387,7 +3396,7 @@ struct DirectPlayerPage: View {
                             if activeVariantURLs.indices.contains(idx) { currentURL = activeVariantURLs[idx] }
                         } : nil,
                         onNext: (autoNextEpisodeEnabled && curEp + 1 < episodeTitles.count) ? { selectEpisode(curEp + 1) } : nil,
-                        isLive: isLive, currentKernel: kernel ?? effectiveStartKernel,
+                        isLive: isLive, currentKernel: displayKernel,
                         danmakuOn: danmaku.isOn, danmakuCount: danmaku.items.count,
                         onToggleDanmaku: { danmaku.isOn = $0 },
                         onOpenDanmakuPanel: { showDanmakuPanel = true },
@@ -3438,7 +3447,7 @@ struct DirectPlayerPage: View {
                                  danmakuInfoText: danmakuInfoText,
                                  onOpenDanmakuPanel: { showDanmakuPanel = true },
                                  onTime: { aetherTime = $0 }, onPlayingChange: { danmakuPlaying = $0 },
-                                 kernel: Binding(get: { kernel ?? effectiveStartKernel }, set: { StallMemory.clear(line: stallLine, ifBadKernel: $0); kernel = $0 }),
+                                 kernel: Binding(get: { displayKernel }, set: { StallMemory.clear(line: stallLine, ifBadKernel: $0); kernel = $0 }),
                                  progressKey: (progressKey.isEmpty ? "direct|\(title)|\(urlString)" : progressKey) + "|\(curEp)",
                                  onPlaybackFailure: {
                                      // AV 直连失败自动降 Aether 一次，不只剩错误文字困死
@@ -4163,7 +4172,7 @@ struct MerlinPlayerView: View {
                                 }
                             }
                         case "kernel":
-                            ForEach([("auto", "自动"), ("aether", "Aether"), ("fsplayer", "FSPlayer"), ("remux", "重封装"), ("avplayer", "AVPlayer")], id: \.0) { value, label in
+                            ForEach([("auto", "自动"), ("aether", "Aether"), ("fsplayer", "FSPlayer"), ("avplayer", "系统原生"), ("remux", "封装")], id: \.0) { value, label in
                                 Button {
                                     closePanel()
                                     kernel = value
@@ -4221,7 +4230,7 @@ struct MerlinPlayerView: View {
     private var infoPanel: some View {
         VStack(alignment: .leading, spacing: 12) {
             infoRow("标题", title)
-            infoRow("内核", kernel == "auto" ? "自动" : kernel == "aether" ? "Aether" : kernel == "fsplayer" ? "FSPlayer" : kernel == "remux" ? "重封装" : kernel == "avplayer" ? "AVPlayer" : (kernel.isEmpty ? "内核" : kernel))
+            infoRow("内核", kernel == "auto" ? "自动" : kernel == "aether" ? "Aether" : kernel == "fsplayer" ? "FSPlayer" : kernel == "remux" ? "封装" : kernel == "avplayer" ? "系统原生" : (kernel.isEmpty ? "内核" : kernel))
             if variantLabels.count > 1 {
                 infoRow("清晰度", variantLabels.indices.contains(currentVariant) ? variantLabels[currentVariant] : "-")
             }

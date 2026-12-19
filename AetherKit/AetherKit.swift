@@ -874,8 +874,8 @@ struct AetherTrialView: View {
         case "auto": return "自动"
         case "aether": return "Aether"
         case "fsplayer": return "FSPlayer"
-        case "remux": return "重封装"
-        case "avplayer": return "AV"
+        case "remux": return "封装"
+        case "avplayer": return "系统原生"
         case "": return "内核"
         default: return currentKernel
         }
@@ -972,7 +972,7 @@ struct AetherTrialView: View {
                                 }
                             }
                         case "kernel":
-                            ForEach([("auto", "自动"), ("aether", "Aether"), ("fsplayer", "FSPlayer"), ("remux", "重封装"), ("avplayer", "AVPlayer")], id: \.0) { value, label in
+                            ForEach([("auto", "自动"), ("aether", "Aether"), ("fsplayer", "FSPlayer"), ("avplayer", "系统原生"), ("remux", "封装")], id: \.0) { value, label in
                                 panelRow(label, selected: currentKernel == value) {
                                     closePanel()
                                     // 同值不上报不 stop：宿主 kernel 不变视图不重建，停引擎画面死住；
@@ -999,7 +999,7 @@ struct AetherTrialView: View {
                                 .font(.caption).foregroundStyle(.white.opacity(0.6))
                         default: // info
                             infoRow("标题", title)
-                            infoRow("内核", kernelLabel == "AV" ? "AVPlayer" : kernelLabel)
+                            infoRow("内核", kernelLabel)
                             if variantLabels.count > 1 {
                                 infoRow("清晰度", variantLabels.indices.contains(currentVariant) ? variantLabels[currentVariant] : "-")
                             }
@@ -1439,7 +1439,7 @@ struct AetherTrialView: View {
             Text("切换内核").font(.caption).foregroundStyle(.white.opacity(0.7))
             HStack(spacing: 8) {
                 ForEach([("aether", "Aether"), ("fsplayer", "FSPlayer"),
-                         ("remux", "Remux"), ("avplayer", "系统原生")], id: \.0) { value, label in
+                         ("avplayer", "系统原生"), ("remux", "封装")], id: \.0) { value, label in
                     let isCurrent = value == current
                     let triedFailed = failedKernels.contains(value) || isCurrent
                     Button {

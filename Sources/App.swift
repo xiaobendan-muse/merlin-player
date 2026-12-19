@@ -1654,16 +1654,17 @@ struct PlayerPage: View {
     var sourceItem: Item? = nil
     // 内嵌小窗模式（详情顶部自动播放）：不自动全屏，点全屏钮才全屏
     var inlineEmbedded = false
-    @AppStorage("settings.startFullscreen") private var startFullscreenEnabled = true
     @State private var resolved: ResolveResult?
     @State private var error: String?
     @State private var loading = false
     @State private var currentURL: URL?
     @State private var currentHeaders: [String: String] = [:]
     // 自动切换：Aether 起始+预探怪流直达 FS，黑屏/失败自动切 FS
+    // 默认内核原样保留：选「自动」就显示自动（内部先 Aether、预探怪流切 FS），
+    // 不再映射成 aether 导致菜单勾 Aether（真机：设置选自动、播放里显 Aether）
     @State private var kernel: String = {
         let d = UserDefaults.standard.string(forKey: "settings.defaultKernel") ?? "auto"
-        return d == "auto" ? "aether" : d
+        return ["auto", "aether", "fsplayer", "avplayer", "remux"].contains(d) ? d : "auto"
     }()
     // 用户手动切过（含自动回退降档）后，resolve 的模块自报 kernel 不得再覆盖；
     @State private var kernelManuallySet = false
@@ -1687,7 +1688,6 @@ struct PlayerPage: View {
     @State private var remuxFailedURL: String? = nil
     @State private var resolveGen = 0
     @State private var showFullscreen = false
-    @State private var didAutoFullscreen = false
     @State private var currentVariant = 0
     @Environment(\.dismiss) private var dismissPage
     @Environment(\.verticalSizeClass) private var verticalSizeClass
@@ -1768,9 +1768,8 @@ struct PlayerPage: View {
         ZStack {
             (isLandscape ? Color.black : Theme.bg).ignoresSafeArea()
             VStack(spacing: 0) {
-                // 不再放内嵌播放器：旧版退出全屏落回内嵌自动出声。播放只在全屏层，
-                // 这里是选集页，点播放重新进全屏。
-                if (inlineEmbedded || !startFullscreenEnabled) && !showFullscreen {
+                // 小窗播放（映匣形态）：全屏只由全屏钮触发，退全屏回小窗
+                if !showFullscreen {
                     ZStack(alignment: .topTrailing) {
                         kernelPlayerContent(inline: true)
                             .frame(maxWidth: .infinity, maxHeight: isLandscape ? .infinity : nil)
@@ -1789,23 +1788,6 @@ struct PlayerPage: View {
                         .buttonStyle(PressableButtonStyle())
                         .padding(10)
                         .accessibilityLabel("全屏播放")
-                    }
-                } else if currentURL != nil && !showFullscreen {
-                    ZStack {
-                        Color.black.frame(maxWidth: .infinity, maxHeight: isLandscape ? .infinity : nil).aspectRatio(isLandscape ? nil : 16 / 9, contentMode: .fit)
-                            .overlay { PosterImage(urlString: detail.poster ?? sourceItem?.poster, module: module).opacity(0.55) }
-                            .clipped()
-                        Button {
-                            var t = Transaction(); t.disablesAnimations = true
-                            withTransaction(t) { showFullscreen = true }
-                        } label: {
-                            Label("继续播放", systemImage: "play.fill")
-                                .font(.headline)
-                                .padding(.horizontal, 28).padding(.vertical, 14)
-                                .background(.ultraThinMaterial, in: Capsule())
-                                .foregroundStyle(.white)
-                        }
-                        .buttonStyle(PressableButtonStyle())
                     }
                 } else {
                     ZStack {
@@ -1915,25 +1897,16 @@ struct PlayerPage: View {
                 kernel = pref
                 kernelManuallySet = true
             }
-            OrientationResolver.inlineMode = inlineEmbedded && !showFullscreen
-            if inlineEmbedded { OrientationResolver.exitPlayer() }
-            if !inlineEmbedded && startFullscreenEnabled && !didAutoFullscreen {
-                didAutoFullscreen = true
-                // 无动画呈现全屏，避免 push＋cover 两段过渡叠着
-                var t = Transaction(); t.disablesAnimations = true
-                withTransaction(t) { showFullscreen = true }
-            }
+            // 照映匣：详情/点播都先小窗竖屏播，点全屏钮才全屏，绝不自动跳全屏横屏。
+            // 非内嵌页同样算小窗（旧版只认 inlineEmbedded，手动点播页被自动旋转顶成横屏）
+            OrientationResolver.inlineMode = !showFullscreen
+            if !showFullscreen { OrientationResolver.exitPlayer() }
         }
         .onChange(of: showFullscreen) { shown in
-            OrientationResolver.inlineMode = inlineEmbedded && !shown
-            if inlineEmbedded && !shown { OrientationResolver.exitPlayer() }
-            // 退出全屏直接回详情，不落回海报选集页
-            if !shown && didAutoFullscreen && !inlineEmbedded { dismissPage() }
+            // 退全屏回小窗竖屏继续播（映匣形态），不退出页面
+            OrientationResolver.inlineMode = !shown
+            if !shown { OrientationResolver.exitPlayer() }
         }
-        .onDisappear {
-            if inlineEmbedded { OrientationResolver.inlineMode = false }
-        }
-        .opacity(didAutoFullscreen && !showFullscreen && !inlineEmbedded ? 0 : 1)
         .fullScreenCover(isPresented: $showFullscreen) {
             kernelPlayerContent(inline: false)
         }
@@ -2023,7 +1996,7 @@ struct PlayerPage: View {
                                 currentHeaders = v[idx].headers ?? resolved?.headers ?? [:]
                             },
                             onNext: nextEpisodeAction,
-                            isLive: isLiveStream, currentKernel: "fsplayer",
+                            isLive: isLiveStream, currentKernel: kernel == "auto" ? "auto" : "fsplayer",
                             danmakuOn: danmaku.isOn, danmakuCount: danmaku.items.count,
                             onToggleDanmaku: { danmaku.isOn = $0 },
                             onOpenDanmakuPanel: { showDanmakuPanel = true },
