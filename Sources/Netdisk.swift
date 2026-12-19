@@ -107,6 +107,9 @@ struct NetdiskView: View {
                     .navigationTitle("\(item.name)登录")
                     .navigationBarTitleDisplayMode(.inline)
                     .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button { loginTarget = nil } label: { Image(systemName: "chevron.left") }
+                        }
                         ToolbarItem(placement: .confirmationAction) {
                             Button("完成") {
                                 if item.verified { loginTarget = nil }

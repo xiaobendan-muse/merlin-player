@@ -1549,6 +1549,7 @@ struct TMDBDetailView: View {
                         .navigationTitle(filteredEntries.first { $0.module.id == picker.id }?.module.name ?? "选线路")
                         .navigationBarTitleDisplayMode(.inline)
                     }
+                    .fullScreenBack()
                     .presentationDetents([.medium, .large])
                 }
             }
@@ -4644,6 +4645,7 @@ struct AddCatView: View {
                             }
                         }
                 }
+                .fullScreenBack()
             }
         }
     }

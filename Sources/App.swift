@@ -1345,6 +1345,7 @@ struct DetailView: View {
                 .navigationTitle("换源")
                 .navigationBarTitleDisplayMode(.inline)
             }
+            .fullScreenBack()
             .presentationDetents([.medium, .large])
         }
     }

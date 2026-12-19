@@ -682,15 +682,15 @@ struct LibraryView: View {
             .fullScreenCover(isPresented: Binding(get: { openFolderId != nil },
                                          set: { if !$0 { openFolderId = nil } })) {
                 if let folderId = openFolderId {
-                    folderSheet(folderId: folderId)
+                    folderSheet(folderId: folderId).fullScreenBack()
                         .presentationDetents([.medium, .large])
                 }
             }
-            .fullScreenCover(isPresented: $showCreateFolder) { createFolderSheet }
+            .fullScreenCover(isPresented: $showCreateFolder) { createFolderSheet.fullScreenBack() }
             .fullScreenCover(isPresented: Binding(get: { openSubscriptionId != nil },
                                          set: { if !$0 { openSubscriptionId = nil } })) {
                 if let subId = openSubscriptionId {
-                    SubscriptionDetailView(recordId: subId)
+                    SubscriptionDetailView(recordId: subId).fullScreenBack()
                 }
             }
     ) }
