@@ -933,33 +933,19 @@ struct DetailRatingRow: View {
     var primarySuffix: String = ""
     var doubanValue: Double? = nil
     var body: some View {
-        // 无数据不占地方：有分才显卡，两张都空整行隐藏
+        // 评分压成一行小字，不占卡片地方；无数据整行隐藏
         if (primaryValue ?? 0) > 0 || (doubanValue ?? 0) > 0 {
-            HStack(spacing: 12) {
-                if (primaryValue ?? 0) > 0 {
-                    ratingCard(label: primaryLabel, value: primaryValue,
-                               suffix: primarySuffix, emptyText: "")
+            HStack(spacing: 16) {
+                if let v = primaryValue, v > 0 {
+                    Text("\(primaryLabel) ★ \(String(format: "%.1f", v))\(primarySuffix)")
                 }
-                if (doubanValue ?? 0) > 0 {
-                    ratingCard(label: "豆瓣", value: doubanValue,
-                               suffix: "", emptyText: "")
+                if let v = doubanValue, v > 0 {
+                    Text("豆瓣 ★ \(String(format: "%.1f", v))")
                 }
+                Spacer()
             }
+            .font(.subheadline).foregroundStyle(.secondary)
         }
-    }
-    private func ratingCard(label: String, value: Double?,
-                            suffix: String, emptyText: String) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(label).font(.caption.bold()).foregroundStyle(.secondary)
-            if let v = value, v > 0 {
-                Text(String(format: "★ %.1f", v) + suffix).font(.title3.bold())
-            } else {
-                Text(emptyText).font(.subheadline).foregroundStyle(.secondary)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(14)
-        .background(Theme.card, in: RoundedRectangle(cornerRadius: Theme.Radius.l))
     }
 }
 
@@ -1169,7 +1155,7 @@ struct TMDBDetailView: View {
                         Text("资源").font(.title3.bold())
                         if matching { ProgressView().controlSize(.small) }
                         Spacer()
-                        Text("已搜 \(searchedModules)/\(store.modules.filter { MatchScope.includes(moduleId: $0.id) }.count) 个模块")
+                        Text("已搜 \(min(searchedModules, scopedModuleCount))/\(scopedModuleCount) 个模块")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                     if !embyDiag.isEmpty && !embyMatches.isEmpty {
@@ -1326,24 +1312,6 @@ struct TMDBDetailView: View {
             if episodesLoading {
                 // 切季加载期只骨架：旧季资源不展开、全部集数不刷屏，集数到齐按选中集过滤
                 EpisodeGridSkeleton()
-            } else if !embyMatches.isEmpty {
-                VStack(alignment: .leading, spacing: 10) {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(alignment: .top, spacing: 10) {
-                            ForEach(embyMatches, id: \.1.Id) { em in
-                                NavigationLink {
-                                    EmbyDetailView(server: em.0, item: em.1, focusSeason: selectedSeason, focusEpisode: selectedEpisode?.episode_number)
-                                } label: {
-                                    HorizontalResourceCard(bucket: "Emby",
-                                                           title: em.0.name,
-                                                           subtitle: em.1.Name)
-                                }
-                                .buttonStyle(PressableButtonStyle())
-                            }
-                        }
-                        .padding(.trailing, 4)
-                    }
-                }
             }
             // 同壳不同策·模块精选：网盘大组→档位子组全量分组，每子组默认
             // 精选最优 3，查看全部展开该组全量；电视剧未选集为全量不截断
@@ -1394,9 +1362,22 @@ struct TMDBDetailView: View {
                     return subGroup.entries
                 }
             }
-            if !shownResourceEntries.isEmpty {
+            if !shownResourceEntries.isEmpty || !embyMatches.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(alignment: .top, spacing: 10) {
+                        // 资源统一一排：Emby 卡与模块卡同排，Emby 直接点播不进二级页
+                        ForEach(embyMatches, id: \.1.Id) { em in
+                            NavigationLink {
+                                EmbyDirectPlayView(server: em.0, item: em.1,
+                                                   focusSeason: selectedSeason,
+                                                   focusEpisode: selectedEpisode?.episode_number)
+                            } label: {
+                                HorizontalResourceCard(bucket: "Emby",
+                                                       title: em.0.name,
+                                                       subtitle: em.1.Name)
+                            }
+                            .buttonStyle(PressableButtonStyle())
+                        }
                         ForEach(shownResourceEntries) { entry in
                             NavigationLink {
                                 PlayerPage(module: entry.module, detail: entry.detail,
@@ -1572,7 +1553,11 @@ struct TMDBDetailView: View {
         return s.components(separatedBy: CharacterSet.alphanumerics.inverted).joined()
     }
 
+    private var scopedModuleCount: Int {
+        store.enabledModules.filter { MatchScope.includes(moduleId: $0.id) }.count
+    }
     private func matchModules() async {
+        searchedModules = 0
         let enabled = store.enabledModules.filter { MatchScope.includes(moduleId: $0.id) }
         guard !enabled.isEmpty else { matching = false; return }
         let gen = matchGen
@@ -2582,6 +2567,69 @@ struct EmbyGridView: View {
             if fresh.isEmpty { hasMore = false }
         } catch {
             // 失败保留 hasMore，页脚按钮可重试，不误判到底
+        }
+    }
+}
+
+// Emby 资源卡直接点播：电影直达播放器；剧集先定位季/集再直达，不进二级详情页
+struct EmbyDirectPlayView: View {
+    let server: EmbyServer
+    let item: EmbyItem
+    var focusSeason: Int? = nil
+    var focusEpisode: Int? = nil
+    @State private var episodes: [EmbyItem] = []
+    @State private var loaded = false
+    private var client: EmbyClient { EmbyClient(server: server) }
+    private var isSeries: Bool { item.type == "Series" || item.type == "Episode" }
+    private var target: EmbyItem? {
+        if !isSeries { return item }
+        if let focusEpisode {
+            if let ep = episodes.first(where: {
+                $0.IndexNumber == focusEpisode
+                    && (focusSeason == nil || $0.ParentIndexNumber == nil || $0.ParentIndexNumber == focusSeason)
+            }) { return ep }
+        }
+        return episodes.first
+    }
+    var body: some View {
+        Group {
+            if let ep = target {
+                DirectPlayerPage(title: isSeries ? "\(item.Name) · \(ep.Name)" : item.Name,
+                                 urlString: client.streamURL(itemId: ep.Id),
+                                 episodeTitles: isSeries ? episodes.map { "\(item.Name) · \($0.Name)" } : [],
+                                 episodeURLs: isSeries ? episodes.map { client.streamURL(itemId: $0.Id) } : [],
+                                 startEpisode: isSeries ? (episodes.firstIndex(of: ep) ?? 0) : 0,
+                                 headers: client.playbackHeaders, startKernel: "fsplayer",
+                                 progressKey: "emby|\(server.id)|\(item.SeriesId ?? item.Id)",
+                                 historyId: "emby|\(item.SeriesId ?? item.Id)",
+                                 historyTitle: item.SeriesName ?? item.Name,
+                                 historyPoster: client.imageURL(item: item),
+                                 historyModuleId: "emby|\(server.id)",
+                                 historyItemId: item.SeriesId ?? item.Id,
+                                 historyItemRef: .string(isSeries ? "Series" : (item.type ?? "Movie")),
+                                 resolveEpisodeURL: isSeries ? { idx in
+                                     guard episodes.indices.contains(idx) else { return nil }
+                                     return try? await client.playbackURL(itemId: episodes[idx].Id)
+                                 } : nil,
+                                 resolveInitialURL: { try await client.playbackURL(itemId: ep.Id) })
+            } else {
+                VStack(spacing: 12) {
+                    ProgressView()
+                    Text(loaded ? "暂无集数" : "定位集数中…").foregroundStyle(.secondary)
+                }
+            }
+        }
+        .task {
+            guard isSeries, episodes.isEmpty else { loaded = true; return }
+            let seriesId = item.type == "Episode" ? item.SeriesId : item.Id
+            if let seriesId, let seasons = try? await client.seasons(seriesId: seriesId) {
+                var all: [EmbyItem] = []
+                for season in seasons {
+                    all += (try? await client.episodes(seriesId: seriesId, seasonId: season.Id)) ?? []
+                }
+                episodes = all
+            }
+            loaded = true
         }
     }
 }
