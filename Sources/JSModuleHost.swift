@@ -122,7 +122,8 @@ final class JSModuleHost {
                     }
                     envObj = ["cookies": cookies, "custom": custom]
                 } else {
-                    envObj = ["cookies": panCookies]
+                    // 未声明 env 的模块不注入任何 Cookie（P0-1：旧版给全部八家）
+                    envObj = ["cookies": [String: Any](), "custom": [String: Any]()]
                 }
                 let envJSON = (try? JSONSerialization.data(withJSONObject: envObj)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
                 var cfgObj = UserDefaults.standard.dictionary(forKey: "moduleConfig.\(module.id)") ?? [:]

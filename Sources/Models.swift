@@ -8,7 +8,7 @@ struct FlexString: Codable, Hashable {
         let c = try decoder.singleValueContainer()
         if let s = try? c.decode(String.self) { value = s }
         else if let n = try? c.decode(Double.self) {
-            value = n == n.rounded() ? String(Int(n)) : String(n)
+            value = (n == n.rounded() && abs(n) < 9.0e15) ? String(Int64(n)) : String(n)
         } else if let b = try? c.decode(Bool.self) { value = String(b) }
         else { value = "" }
     }
@@ -42,6 +42,21 @@ struct JSModule: Codable, Identifiable, Hashable {
     var subscriptionId: String?
     var subscriptionName: String?
     var subscriptionURL: String?
+    // 模块级开关：旧数据无此字段，nil 视为启用（兼容解码）
+    var enabled: Bool?
+    var isEnabled: Bool { enabled ?? true }
+}
+
+// 订阅记录（映匣式一条订阅一张卡）：模块靠 subscriptionId 归属到这里，
+// 开关/更新时间/排序存记录上，不动导入管线。
+struct SubscriptionRecord: Codable, Identifiable, Hashable {
+    var id: String
+    var name: String
+    var url: String?
+    var enabled: Bool = true
+    var updatedAt: Date?
+    var lastError: String?
+    var sortOrder: Int = 0
 }
 
 struct Category: Codable, Identifiable, Hashable {
@@ -195,12 +210,16 @@ struct DetailResult: Codable {
     var year: String?
     var status: String?
     var genres: [String]?
+    // 站方评分（模块可选给）：rating/score/vote_average 任一，豆瓣分 doubanRating
+    var rating: Double?
+    var doubanRating: Double?
     var actors: [String]?
     var cast: [CastMember]?
     struct CastMember: Codable, Hashable { var id: String?; var name: String; var avatar: String?; var character: String?; var ref: JSONValue? }
     var sources: [Source]
     enum CodingKeys: String, CodingKey {
         case id, title, poster, backdrop, previewPoster, summary, year, status, genres, actors, cast, sources
+        case rating, score, vote_average, doubanRating, douban_score
     }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -210,6 +229,10 @@ struct DetailResult: Codable {
         previewPoster = c.flexString(.previewPoster); summary = c.flexString(.summary)
         year = c.flexString(.year); status = c.flexString(.status)
         genres = try? c.decodeIfPresent([String].self, forKey: .genres) ?? nil
+        rating = [c.flexString(.rating), c.flexString(.score), c.flexString(.vote_average)]
+            .compactMap { $0.flatMap(Double.init) }.first { $0 > 0 }
+        doubanRating = [c.flexString(.doubanRating), c.flexString(.douban_score)]
+            .compactMap { $0.flatMap(Double.init) }.first { $0 > 0 }
         actors = try? c.decodeIfPresent([String].self, forKey: .actors) ?? nil
         cast = try? c.decodeIfPresent([CastMember].self, forKey: .cast) ?? nil
         sources = (try? c.decodeIfPresent([Source].self, forKey: .sources)) ?? nil ?? []
@@ -224,6 +247,8 @@ struct DetailResult: Codable {
         try c.encodeIfPresent(year, forKey: .year)
         try c.encodeIfPresent(status, forKey: .status)
         try c.encodeIfPresent(genres, forKey: .genres)
+        try c.encodeIfPresent(rating, forKey: .rating)
+        try c.encodeIfPresent(doubanRating, forKey: .doubanRating)
         try c.encodeIfPresent(actors, forKey: .actors)
         try c.encodeIfPresent(cast, forKey: .cast)
         try c.encode(sources, forKey: .sources)

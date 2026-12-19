@@ -3,6 +3,7 @@ import SwiftUI
 
 struct PersonView: View {
     let name: String
+    var personId: Int? = nil
     @AppStorage(SettingsKey.tmdbKey) private var tmdbKey = ""
     @State private var person: TMDBPerson?
     @State private var credits: [TMDBItem] = []
@@ -69,11 +70,20 @@ struct PersonView: View {
     private func load() async {
         defer { loading = false }
         guard !tmdbKey.isEmpty else { return }
-        let q = name.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? name
-        guard let url = URL(string: "https://api.themoviedb.org/3/search/person?api_key=\(tmdbKey)&language=zh-CN&query=\(q)"),
-              let (data, _) = try? await URLSession.shared.data(from: url),
-              let search = try? JSONDecoder().decode(TMDBSearchPerson.self, from: data),
-              let first = search.results.first else { return }
+        // 详情页演员行带 TMDB person id 直达，不按名字搜（同名误配）；无 id 才走搜索
+        let first: TMDBPerson
+        if let personId {
+            first = TMDBPerson(id: personId, name: name, profile_path: nil,
+                               known_for_department: nil, birthday: nil,
+                               place_of_birth: nil, biography: nil)
+        } else {
+            let q = name.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? name
+            guard let url = URL(string: "https://api.themoviedb.org/3/search/person?api_key=\(tmdbKey)&language=zh-CN&query=\(q)"),
+                  let (data, _) = try? await URLSession.shared.data(from: url),
+                  let search = try? JSONDecoder().decode(TMDBSearchPerson.self, from: data),
+                  let hit = search.results.first else { return }
+            first = hit
+        }
         if let detailURL = URL(string: "https://api.themoviedb.org/3/person/\(first.id)?api_key=\(tmdbKey)&language=zh-CN"),
            let (d, _) = try? await URLSession.shared.data(from: detailURL) {
             person = try? JSONDecoder().decode(TMDBPerson.self, from: d)

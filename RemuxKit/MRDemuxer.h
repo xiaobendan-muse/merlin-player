@@ -29,8 +29,10 @@ MRSession *mr_open(void *opaque, MRReadFn read_fn, MRSeekFn seek_fn,
                    MRInfo *info_out, char *err, int err_size);
 // mr_open 阶段 session 未返回、不可取消，只靠 read_fn 分片超时；
 // seek_fn 的 whence 是 POSIX SEEK_SET/CUR/END
-// 开始重封装：阻塞泵包直到 EOF/取消；write_fn 收 fMP4
-int mr_pump(MRSession *s, void *write_opaque, MRWriteFn write_fn);
+// 开始重封装：阻塞泵包直到 EOF/取消；write_fn 收 fMP4。
+// 失败（rc<0）时 err 带泵包诊断：阶段/codec/失败包 pts/dts/已写包数/产出时长/rc+av_strerror，
+// Swift 拼进错误文案，真机截图一图定位（旧版只回 rc，泵包 -22 看不出卡在哪）。
+int mr_pump(MRSession *s, void *write_opaque, MRWriteFn write_fn, char *err, int err_size);
 void mr_cancel(MRSession *s);
 // 契约：mr_close 必须在 mr_pump 返回后调用；写失败靠 Swift 侧调 mr_cancel 停泵
 void mr_close(MRSession *s);

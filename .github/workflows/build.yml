@@ -49,6 +49,7 @@ jobs:
           ls "$APP/Frameworks" | grep Aether
           ls "$APP/Frameworks" | grep RemuxKit
           echo "APP=$APP"
+          chmod -R u+w "$APP"
           mkdir -p Payload
           cp -R "$APP" Payload/
           if find Payload -type f ! -perm -u+w | grep -q .; then echo "::error::IPA contains read-only files; signing tools cannot rewrite them"; find Payload -type f ! -perm -u+w; exit 1; fi
@@ -66,4 +67,4 @@ jobs:
           TAG="build-${{ github.run_number }}"
           gh release create "$TAG" XiaobendanPlayer.ipa \
             --title "小笨蛋播放器 $TAG" \
-            --notes "小笨蛋播放器 0.1.0，未签名 IPA，自签安装。基于朋友授权 fork 的 MerlinPlayer，含 Hamo JS 模块、猫源、Emby 与多播放内核；已修只读框架导致 LCSign 签名失败的问题。"
+            --notes "小笨蛋播放器 0.2.0，未签名 IPA，自签安装。基于朋友授权 fork 的 MerlinPlayer，含 Hamo JS 模块、猫源、Emby 与多播放内核；已修只读框架导致 LCSign 签名失败的问题。"

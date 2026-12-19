@@ -1,0 +1,1103 @@
+import SwiftUI
+import UIKit
+@_implementationOnly import FSPlayer
+
+// FSPlayer 隔离层（同 AetherKit 形态）：App 侧只见工厂函数，
+// FSPlayer 的 FFmpeg 与 Aether 改名库分 framework 共存。真机已验看剧AI海外线可播（2026-12-19）。
+// 控制层与 Aether 同规格：顶栏一行/中央56/底栏进度+pill固定顺序/五面板同 SidePanel/
+// 手势同阈值/自动隐藏同守卫。API 全部对照 FSPlayer 1.1.5 头文件
+// （FSMediaPlayback.h/FSPlayer.h/FSMonitor.h，IPA 内 Headers 实查）：
+// playbackRate/scalingMode/naturalSize/loadThenActiveSubtitle/loadSubtitlesOnly/
+// exchangeSelectedStream/closeCurrentStream/monitor.mediaMeta/PiP 五件套/通知。
+public struct FSExternalSubtitle {
+    public var url: URL
+    public var label: String?
+    public var headers: [String: String]?
+    public init(url: URL, label: String? = nil, headers: [String: String]? = nil) {
+        self.url = url; self.label = label; self.headers = headers
+    }
+}
+
+@MainActor public func makeFSPlayerTrialView(
+    url: URL, headers: [String: String],
+    onClose: @escaping () -> Void = {},
+    onFullscreen: @escaping () -> Void = {},
+    title: String = "",
+    episodeNames: [String] = [], currentEpisode: Int = 0,
+    onSelectEpisode: ((Int) -> Void)? = nil,
+    variantLabels: [String] = [], currentVariant: Int = 0,
+    onSelectVariant: ((Int) -> Void)? = nil,
+    onNext: (() -> Void)? = nil,
+    isLive: Bool = false, currentKernel: String = "fsplayer",
+    danmakuOn: Bool = true, danmakuCount: Int = 0,
+    onToggleDanmaku: ((Bool) -> Void)? = nil,
+    onOpenDanmakuPanel: (() -> Void)? = nil,
+    externalSubtitles: [FSExternalSubtitle] = [],
+    onKernel: @escaping (String) -> Void,
+    onTime: @escaping (Double) -> Void,
+    onPlayingChange: @escaping (Bool) -> Void = { _ in },
+    onVideoSize: ((CGSize) -> Void)? = nil,
+    startAt: Double = 0,
+    onMarkIntro: ((Double) -> Void)? = nil,
+    onMarkOutro: ((Double) -> Void)? = nil,
+    onResetSkip: (() -> Void)? = nil,
+    skipOutro: Double = 0,
+    // 自动回退出口：宿主按 URL 防环后才传入；nil 时失败落错误页手动选，不静默换内核
+    onFailure: ((String) -> Void)? = nil
+) -> AnyView {
+    var v = FSPlayerTrialView(url: url, headers: headers, title: title, isLive: isLive,
+                              startAt: startAt, onClose: onClose, onKernel: onKernel, onTime: onTime,
+                              onPlayingChange: onPlayingChange)
+    v.onFullscreen = onFullscreen
+    v.episodeNames = episodeNames; v.currentEpisode = currentEpisode
+    v.onSelectEpisode = onSelectEpisode
+    v.variantLabels = variantLabels; v.currentVariant = currentVariant
+    v.onSelectVariant = onSelectVariant
+    v.onNext = onNext; v.currentKernel = currentKernel
+    v.danmakuOn = danmakuOn; v.danmakuCount = danmakuCount
+    v.onToggleDanmaku = onToggleDanmaku; v.onOpenDanmakuPanel = onOpenDanmakuPanel
+    v.externalSubtitles = externalSubtitles
+    v.onVideoSize = onVideoSize
+    v.onMarkIntro = onMarkIntro; v.onMarkOutro = onMarkOutro; v.onResetSkip = onResetSkip
+    v.skipOutro = skipOutro; v.onFailure = onFailure
+    return AnyView(v)
+}
+
+private enum FSTheme {
+    static let accent = Color(red: 0.55, green: 0.36, blue: 0.96)
+    static let accentSoft = Color(red: 0.55, green: 0.36, blue: 0.96).opacity(0.25)
+    static let live = Color.red
+    enum Radius { static let m: CGFloat = 12; static let l: CGFloat = 16 }
+    enum Space { static let s: CGFloat = 8; static let m: CGFloat = 16 }
+    enum Motion {
+        static let base = Animation.easeInOut(duration: 0.25)
+        static let drawer = Animation.easeInOut(duration: 0.3)
+        static let fast = Animation.easeInOut(duration: 0.15)
+    }
+}
+
+private struct FSPressableButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.96 : 1)
+            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
+    }
+}
+
+private struct FSTrack: Identifiable {
+    var id: Int          // stream_idx，exchangeSelectedStream 入参
+    var type: String     // audio / timedtext / video
+    var label: String
+}
+
+private final class FSPlayerHolder {
+    var player: FSPlayer?
+    func shutdown() {
+        player?.stop()
+        player?.shutdown()
+        player = nil
+    }
+}
+
+// PiP 期间视图消失不杀播放器：静态持有，退出 PiP/关闭时释放
+private enum FSPiPSession {
+    static var holder: FSPlayerHolder?
+}
+
+private struct FSPlayerTrialView: View {
+    let url: URL
+    let headers: [String: String]
+    let title: String
+    let isLive: Bool
+    let startAt: Double
+    let onClose: () -> Void
+    let onKernel: (String) -> Void
+    let onTime: (Double) -> Void
+    let onPlayingChange: (Bool) -> Void
+    var onFullscreen: () -> Void = {}
+    var episodeNames: [String] = []
+    var currentEpisode: Int = 0
+    var onSelectEpisode: ((Int) -> Void)? = nil
+    var variantLabels: [String] = []
+    var currentVariant: Int = 0
+    var onSelectVariant: ((Int) -> Void)? = nil
+    var onNext: (() -> Void)? = nil
+    var currentKernel: String = "fsplayer"
+    var danmakuOn: Bool = true
+    var danmakuCount: Int = 0
+    var onToggleDanmaku: ((Bool) -> Void)? = nil
+    var onOpenDanmakuPanel: (() -> Void)? = nil
+    var externalSubtitles: [FSExternalSubtitle] = []
+    var onVideoSize: ((CGSize) -> Void)? = nil
+    var onMarkIntro: ((Double) -> Void)? = nil
+    var onMarkOutro: ((Double) -> Void)? = nil
+    var onResetSkip: (() -> Void)? = nil
+    var skipOutro: Double = 0
+    var onFailure: ((String) -> Void)? = nil
+
+    @State private var holder = FSPlayerHolder()
+    @State private var playing = true
+    @State private var wantsPlayback = true
+    @State private var pos: Double = 0
+    @State private var dur: Double = 0
+    @State private var showControls = true
+    @State private var showSpeed = false
+    @State private var panel: String? = nil
+    @State private var scrubTime: Double? = nil
+    @State private var scrubbing = false
+    @State private var seekHintText: String? = nil
+    @State private var rate: Float = 1
+    @State private var aspectFill = false
+    @State private var failed = false
+    @State private var failMsg = ""
+    @State private var sawPlaying = false
+    @State private var loadElapsed = 0
+    @State private var reloadTick = 0
+    @State private var didSeekStart = false
+    @State private var didSkipOutro = false
+    @State private var didEnd = false
+    @State private var fellBack = false
+    @State private var closedExplicitly = false
+    @State private var hideTask: Task<Void, Never>? = nil
+    @State private var lastPosAdvance = Date()
+    @State private var lastWatchPos: Double = 0
+    @State private var videoSize: CGSize = .zero
+    @State private var pipSupported = false
+    @State private var tracks: [FSTrack] = []
+    @State private var selectedAudio: Int? = nil
+    @State private var selectedSubtitle: Int? = nil
+    @State private var selectedExternal: Int? = nil
+    @State private var mountedExternal = false
+    @AppStorage("showShortcuts") private var showShortcuts = false
+    @AppStorage("seekSeconds") private var seekSeconds = 15
+
+    init(url: URL, headers: [String: String], title: String, isLive: Bool, startAt: Double,
+         onClose: @escaping () -> Void, onKernel: @escaping (String) -> Void,
+         onTime: @escaping (Double) -> Void, onPlayingChange: @escaping (Bool) -> Void) {
+        self.url = url; self.headers = headers; self.title = title
+        self.isLive = isLive; self.startAt = startAt
+        self.onClose = onClose; self.onKernel = onKernel
+        self.onTime = onTime; self.onPlayingChange = onPlayingChange
+        let saved = UserDefaults.standard.object(forKey: "settings.defaultRate") as? Double
+            ?? UserDefaults.standard.object(forKey: "aether.rate") as? Double ?? 1
+        _rate = State(initialValue: Float(saved))
+        _aspectFill = State(initialValue: UserDefaults.standard.bool(forKey: "settings.aspectFill"))
+    }
+
+    var body: some View {
+        GeometryReader { geo in
+            ZStack {
+                Color.black
+                surfaceLayer(width: geo.size.width, height: geo.size.height)
+                if failed { errorLayer }
+                else if !sawPlaying && pos == 0 { loadingLayer }
+                if let seekHintText { seekHintLayer(seekHintText) }
+                if showControls && !failed { controlsLayer(geo: geo) }
+                if let panel { panelView(panel, width: geo.size.width) }
+                if showSpeed && showControls { speedLayer(geo: geo) }
+            }
+            .animation(FSTheme.Motion.base, value: showControls)
+            .animation(FSTheme.Motion.base, value: showSpeed)
+            .animation(FSTheme.Motion.drawer, value: panel)
+            .animation(FSTheme.Motion.fast, value: seekHintText)
+            .ignoresSafeArea()
+        }
+        .onAppear { scheduleHide() }
+        .onDisappear {
+            hideTask?.cancel()
+            // PiP 活跃时保留播放器（静态持有），其余退出即停，防退页双播/后台出声
+            if holder.player?.isPictureInPictureActive == true && !closedExplicitly {
+                FSPiPSession.holder = holder
+            } else {
+                holder.shutdown()
+                if FSPiPSession.holder === holder { FSPiPSession.holder = nil }
+            }
+        }
+        .task { await pollLoop() }
+        .onReceive(NotificationCenter.default.publisher(
+            for: Notification.Name(rawValue: NSNotification.Name.FSPlayerDidFinish.rawValue))) { note in
+            handleFinish(note)
+        }
+        .onReceive(NotificationCenter.default.publisher(
+            for: Notification.Name(rawValue: NSNotification.Name.FSPlayerIsPreparedToPlay.rawValue))) { _ in
+            onPrepared()
+        }
+        .onReceive(NotificationCenter.default.publisher(
+            for: Notification.Name(rawValue: NSNotification.Name.FSPlayerFirstVideoFrameRendered.rawValue))) { _ in
+            sawPlaying = true
+            preparePiP()
+            refreshTracks()
+        }
+    }
+
+    private func surfaceLayer(width: CGFloat, height: CGFloat) -> some View {
+        FSPlayerSurface(holder: holder, url: url, headers: headers, isLive: isLive)
+            .id(reloadTick)
+            .ignoresSafeArea()
+            .contentShape(Rectangle())
+            .gesture(TapGesture(count: 2).onEnded { togglePlay() }
+                .exclusively(before: TapGesture().onEnded {
+                    if showControls { showSpeed = false }
+                    withAnimation(FSTheme.Motion.base) { showControls.toggle() }
+                    if showControls { scheduleHide() }
+                }))
+            .simultaneousGesture(DragGesture(minimumDistance: 30)
+                .onChanged { v in
+                    guard v.startLocation.y <= height - 150, !isLive, dur > 0 else { return }
+                    let target = min(max(pos + v.translation.width / 5, 0), dur)
+                    let delta = Int(target - pos)
+                    seekHintText = "\(delta >= 0 ? "+" : "")\(delta)s  \(fmt(target)) / \(fmt(dur))"
+                }
+                .onEnded { v in
+                    guard v.startLocation.y <= height - 150, !isLive, dur > 0 else {
+                        seekHintText = nil; return
+                    }
+                    seek(to: min(max(pos + v.translation.width / 5, 0), dur))
+                    Task { try? await Task.sleep(nanoseconds: 600_000_000); seekHintText = nil }
+                })
+    }
+
+    private var errorLayer: some View {
+        ZStack {
+            Color.black.opacity(0.55).ignoresSafeArea()
+            VStack(spacing: 14) {
+                Image(systemName: "play.slash").font(.largeTitle).foregroundStyle(.orange)
+                Text("播放失败").font(.headline).foregroundStyle(.white)
+                if !failMsg.isEmpty {
+                    Text(failMsg).font(.footnote).foregroundStyle(.white.opacity(0.85))
+                        .multilineTextAlignment(.center).padding(.horizontal, 32)
+                }
+                HStack(spacing: 14) {
+                    Button("重试") { retry() }
+                    Button("切 Aether") { switchKernel("aether") }
+                    Button("切重封装") { switchKernel("remux") }
+                    Button("关闭") { close() }
+                }
+                .foregroundStyle(.white)
+                .padding(.horizontal, 16).padding(.vertical, 10)
+                .background(.ultraThinMaterial, in: Capsule())
+            }
+        }
+        .zIndex(2)
+    }
+
+    private var loadingLayer: some View {
+        VStack(spacing: 10) {
+            ProgressView().tint(.white)
+            Text(isLive ? "直播加载中" : "连接源站 · 缓冲中…")
+                .font(.footnote).foregroundStyle(.white.opacity(0.9))
+            if loadElapsed > 15 {
+                Text("已等待 \(loadElapsed) 秒仍无首帧：源站慢或流形态异常，可切内核或关闭")
+                    .font(.footnote).foregroundStyle(.orange)
+                    .multilineTextAlignment(.center).padding(.horizontal, 32)
+            }
+        }
+        .allowsHitTesting(false)
+        .transition(.opacity)
+    }
+
+    private func seekHintLayer(_ text: String) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "forward.fill")
+            Text(text).font(.headline.monospacedDigit())
+        }
+        .padding(.horizontal, 18).padding(.vertical, 10)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: FSTheme.Radius.l))
+        .foregroundStyle(.white)
+        .offset(y: -110)
+        .allowsHitTesting(false)
+        .transition(.opacity)
+    }
+
+    private func controlsLayer(geo: GeometryProxy) -> some View {
+        VStack(spacing: 0) {
+            topBar
+            Spacer()
+            centerControls
+            Spacer()
+            if !isLive { progressBar }
+            bottomBar
+        }
+        .padding(.top, max(12, geo.safeAreaInsets.top + 4))
+        .padding(.bottom, max(12, geo.safeAreaInsets.bottom + 4))
+        .padding(.leading, max(12, geo.safeAreaInsets.leading + 4))
+        .padding(.trailing, max(12, geo.safeAreaInsets.trailing + 4))
+        .background(
+            LinearGradient(colors: [.black.opacity(0.45), .clear, .clear, .black.opacity(0.45)],
+                           startPoint: .top, endPoint: .bottom)
+                .allowsHitTesting(false)
+        )
+        .buttonStyle(FSPressableButtonStyle())
+        .simultaneousGesture(TapGesture().onEnded { pokeControls() })
+    }
+
+    private func speedLayer(geo: GeometryProxy) -> some View {
+        ZStack {
+            VStack(spacing: 0) {
+                Color.clear.frame(height: max(12, geo.safeAreaInsets.top + 4) + 64)
+                    .allowsHitTesting(false)
+                Color.black.opacity(0.001)
+                    .onTapGesture { setSpeed(false) }
+            }
+            .ignoresSafeArea()
+            speedPopover
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                .padding(.trailing, 16)
+                .padding(.bottom, 96)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+        }
+    }
+
+    // MARK: - 顶栏/中央/进度/底栏（与 Aether 同位同序）
+
+    private var topBar: some View {
+        GeometryReader { geo in
+            HStack(spacing: 10) {
+                glassButton("xmark") { close() }
+                    .accessibilityLabel("关闭")
+                Text(title).font(.headline).foregroundStyle(.white)
+                    .lineLimit(1).truncationMode(.tail)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .layoutPriority(-1)
+                if isLive {
+                    Text("LIVE").font(.caption.bold()).foregroundStyle(.white).lineLimit(1).fixedSize()
+                        .padding(.horizontal, 8).padding(.vertical, 3)
+                        .background(FSTheme.live, in: Capsule())
+                }
+                if geo.size.width >= 700 {
+                    if let info = infoText {
+                        Text(info).font(.caption2.monospacedDigit()).lineLimit(1).fixedSize()
+                            .padding(.horizontal, 10).padding(.vertical, 5)
+                            .background(.ultraThinMaterial, in: Capsule())
+                            .foregroundStyle(.white)
+                    }
+                    Text(clockText).font(.subheadline.monospacedDigit())
+                        .foregroundStyle(.white).lineLimit(1).fixedSize()
+                }
+                if onOpenDanmakuPanel != nil || onToggleDanmaku != nil {
+                    Button {
+                        pokeControls()
+                        if let onOpenDanmakuPanel { onOpenDanmakuPanel() } else { openPanel("danmaku") }
+                    } label: {
+                        Text("弹").font(.headline.bold()).foregroundStyle(.white)
+                            .frame(width: 44, height: 44)
+                            .background(.ultraThinMaterial, in: Circle())
+                            .overlay(Circle().stroke(.white.opacity(0.25), lineWidth: 0.5))
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("弹幕")
+                }
+                Menu {
+                    Button { pokeControls(); refreshTracks(); openPanel("tracks") } label: {
+                        Label("字幕 / 音轨", systemImage: "captions.bubble")
+                    }
+                    Button { pokeControls(); openPanel("info") } label: {
+                        Label("播放信息", systemImage: "info.circle")
+                    }
+                    if pipSupported {
+                        Button { pokeControls(); startPiP() } label: {
+                            Label("画中画", systemImage: "pip.enter")
+                        }
+                    }
+                } label: {
+                    Image(systemName: "ellipsis").font(.headline.bold()).foregroundStyle(.white)
+                        .frame(width: 44, height: 44)
+                        .background(.ultraThinMaterial, in: Circle())
+                        .overlay(Circle().stroke(.white.opacity(0.25), lineWidth: 0.5))
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel("更多")
+            }
+            .frame(width: geo.size.width, height: 44)
+        }
+        .frame(height: 44)
+        .transition(.asymmetric(insertion: .move(edge: .top).combined(with: .opacity),
+                                removal: .move(edge: .top).combined(with: .opacity)))
+    }
+
+    private var centerControls: some View {
+        HStack(spacing: 36) {
+            if showShortcuts && !isLive {
+                glassButton("gobackward") {
+                    pokeControls()
+                    seek(to: max(pos - Double(seekSeconds), 0))
+                }
+            }
+            Button { togglePlay(); pokeControls() } label: {
+                Image(systemName: playing ? "pause.fill" : "play.fill")
+                    .font(.title).foregroundStyle(.white)
+                    .frame(width: 56, height: 56)
+                    .background(.ultraThinMaterial, in: Circle())
+                    .contentShape(Rectangle())
+            }
+            .accessibilityLabel(playing ? "暂停" : "播放")
+            if showShortcuts && !isLive {
+                glassButton("goforward") {
+                    pokeControls()
+                    seek(to: dur > 0 ? min(pos + Double(seekSeconds), dur) : pos + Double(seekSeconds))
+                }
+            }
+        }
+        .transition(.opacity)
+    }
+
+    private var progressBar: some View {
+        HStack(spacing: 10) {
+            Text(fmt(scrubTime ?? pos)).font(.caption.monospacedDigit()).foregroundStyle(.white)
+            GeometryReader { geo in
+                let total = max(1, dur)
+                let frac = min(1, max(0, (scrubTime ?? pos) / total))
+                let knobX = min(max(geo.size.width * frac, 6), max(6, geo.size.width - 6))
+                ZStack(alignment: .leading) {
+                    Capsule().fill(.white.opacity(0.35)).frame(height: 3)
+                    Capsule().fill(.white).frame(width: geo.size.width * frac, height: 3)
+                    Circle().fill(.white).frame(width: 12, height: 12)
+                        .offset(x: knobX - 6)
+                }
+                .frame(height: 44)
+                .contentShape(Rectangle())
+                .gesture(DragGesture(minimumDistance: 0)
+                    .onChanged { v in
+                        scrubbing = true
+                        hideTask?.cancel()
+                        scrubTime = min(total, max(0, Double(v.location.x / max(geo.size.width, 1)) * total))
+                    }
+                    .onEnded { _ in
+                        if let target = scrubTime { seek(to: target) }
+                        scrubTime = nil
+                        scrubbing = false
+                        scheduleHide()
+                    })
+                .overlay(alignment: .topLeading) {
+                    if let s = scrubTime {
+                        Text("\(fmt(s)) / \(fmt(dur))")
+                            .font(.caption.bold().monospacedDigit())
+                            .foregroundStyle(.white).lineLimit(1).minimumScaleFactor(0.8)
+                            .padding(.horizontal, 10).padding(.vertical, 6)
+                            .frame(width: 140)
+                            .background(.regularMaterial, in: Capsule())
+                            .offset(x: min(max(knobX - 70, 0), max(0, geo.size.width - 140)), y: -30)
+                    }
+                }
+            }
+            .frame(height: 44)
+            Text(fmt(dur)).font(.caption.monospacedDigit()).foregroundStyle(.white)
+        }
+        .padding(.horizontal, 16)
+        .transition(.asymmetric(insertion: .move(edge: .bottom).combined(with: .opacity),
+                                removal: .move(edge: .bottom).combined(with: .opacity)))
+    }
+
+    // 底栏 pill 固定顺序：内核/倍速/填充/清晰度/选集/下一集/跳过/全屏（无数据项不占位）
+    private var bottomBar: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 10) {
+                Button { pokeControls(); openPanel("kernel") } label: { pill("FSPlayer") }
+                if !isLive {
+                    Button { pokeControls(); setSpeed(!showSpeed) } label: {
+                        pill(rate == 1 ? "倍速" : String(format: "%.2gx", rate))
+                    }
+                }
+                Button {
+                    aspectFill.toggle()
+                    UserDefaults.standard.set(aspectFill, forKey: "settings.aspectFill")
+                    applyScaling(); pokeControls()
+                } label: { pill(aspectFill ? "填充" : "适应") }
+                if variantLabels.count > 1 {
+                    Button { pokeControls(); openPanel("variants") } label: {
+                        pill(variantLabels.indices.contains(currentVariant) ? variantLabels[currentVariant] : "清晰度")
+                    }
+                }
+                if !episodeNames.isEmpty && !isLive {
+                    Button { pokeControls(); openPanel("episodes") } label: { pill("选集") }
+                }
+                if let onNext, !isLive {
+                    Button { pokeControls(); onNext() } label: { pill("下一集") }
+                }
+                if !isLive && onMarkIntro != nil {
+                    Button { pokeControls(); openPanel("skip") } label: { pill("跳过") }
+                }
+                glassButton("arrow.up.left.and.arrow.down.right") { pokeControls(); onFullscreen() }
+                    .accessibilityLabel("全屏")
+            }
+            .padding(.horizontal, 16)
+        }
+        .padding(.bottom, 14)
+        .transition(.asymmetric(insertion: .move(edge: .bottom).combined(with: .opacity),
+                                removal: .move(edge: .bottom).combined(with: .opacity)))
+    }
+
+    private var clockText: String {
+        let f = DateFormatter(); f.dateFormat = "HH:mm"
+        return f.string(from: Date())
+    }
+
+    private var infoText: String? {
+        guard videoSize.width > 0 else { return nil }
+        if videoSize.width >= 3500 || videoSize.height >= 2000 { return "4K" }
+        if videoSize.width >= 1900 || videoSize.height >= 1000 { return "1080P" }
+        if videoSize.width >= 1200 || videoSize.height >= 700 { return "720P" }
+        return "\(Int(videoSize.width))×\(Int(videoSize.height))"
+    }
+
+    private var speedPopover: some View {
+        VStack(alignment: .leading, spacing: FSTheme.Space.s) {
+            Text("倍速").font(.footnote.bold()).foregroundStyle(.secondary)
+            LazyVGrid(columns: [GridItem(.fixed(72)), GridItem(.fixed(72)), GridItem(.fixed(72))], spacing: 8) {
+                ForEach([Float(0.5), 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3], id: \.self) { r in
+                    Button {
+                        rate = r
+                        UserDefaults.standard.set(Double(r), forKey: "aether.rate")
+                        holder.player?.playbackRate = r
+                        setSpeed(false)
+                        pokeControls()
+                    } label: {
+                        HStack(spacing: 2) {
+                            Text(String(format: "%.2gx", r)).monospacedDigit()
+                            if rate == r {
+                                Image(systemName: "checkmark").font(.caption.bold())
+                            }
+                        }
+                        .font(.subheadline)
+                        .foregroundStyle(rate == r ? .white : .primary)
+                        .frame(width: 72, height: 40)
+                        .background(rate == r ? FSTheme.accent : FSTheme.accentSoft,
+                                    in: RoundedRectangle(cornerRadius: FSTheme.Radius.m))
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(FSPressableButtonStyle())
+                }
+            }
+        }
+        .padding(FSTheme.Space.m)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: FSTheme.Radius.l))
+        .shadow(color: .black.opacity(0.25), radius: 16, y: 6)
+    }
+
+    // MARK: - 面板（SidePanel 同规格）
+
+    private func panelTitle(_ kind: String) -> String {
+        switch kind {
+        case "episodes": return "选集"
+        case "variants": return "清晰度"
+        case "kernel": return "内核"
+        case "skip": return "跳过片头 / 片尾"
+        case "tracks": return "字幕 / 音轨"
+        case "danmaku": return "弹幕"
+        default: return "播放信息"
+        }
+    }
+
+    @ViewBuilder
+    private func panelView(_ kind: String, width: CGFloat) -> some View {
+        ZStack(alignment: .trailing) {
+            Color.black.opacity(0.35).ignoresSafeArea()
+                .onTapGesture { closePanel() }
+            VStack(alignment: .leading, spacing: 14) {
+                HStack {
+                    Text(panelTitle(kind)).font(.headline).foregroundStyle(.white)
+                    Spacer()
+                    Button { closePanel() } label: {
+                        Image(systemName: "xmark.circle.fill").foregroundStyle(.white.opacity(0.8))
+                    }
+                }
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 10) {
+                        panelContent(kind)
+                    }
+                }
+            }
+            .padding(18)
+            .frame(width: min(320, width - 48))
+            .frame(maxHeight: .infinity)
+            .background(.ultraThinMaterial)
+        }
+        .transition(.move(edge: .trailing).combined(with: .opacity))
+    }
+
+    @ViewBuilder
+    private func panelContent(_ kind: String) -> some View {
+        switch kind {
+        case "episodes":
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 84), spacing: 10)], spacing: 10) {
+                ForEach(Array(episodeNames.enumerated()), id: \.offset) { idx, name in
+                    Button(name) {
+                        closePanel()
+                        onSelectEpisode?(idx)
+                    }
+                    .font(.subheadline).lineLimit(1)
+                    .frame(maxWidth: .infinity).padding(.vertical, 10)
+                    .background(idx == currentEpisode
+                                ? AnyShapeStyle(FSTheme.accent)
+                                : AnyShapeStyle(Color.white.opacity(0.15)),
+                                in: RoundedRectangle(cornerRadius: FSTheme.Radius.m))
+                    .foregroundStyle(.white)
+                }
+            }
+        case "variants":
+            ForEach(Array(variantLabels.enumerated()), id: \.offset) { idx, label in
+                panelRow(label, selected: idx == currentVariant) {
+                    closePanel()
+                    onSelectVariant?(idx)
+                }
+            }
+        case "kernel":
+            ForEach([("auto", "自动"), ("aether", "Aether"), ("fsplayer", "FSPlayer"),
+                     ("remux", "重封装"), ("avplayer", "AVPlayer")], id: \.0) { value, label in
+                panelRow(label, selected: value == "fsplayer") {
+                    closePanel()
+                    if value != "fsplayer" { switchKernel(value) }
+                }
+            }
+        case "skip":
+            Button("片头（记当前帧）") { onMarkIntro?(pos); closePanel() }
+                .foregroundStyle(.white)
+            Button("片尾（记当前帧）") { onMarkOutro?(max(dur - pos, 0)); closePanel() }
+                .foregroundStyle(.white)
+            Button("重置") { onResetSkip?(); closePanel() }
+                .foregroundStyle(.white)
+        case "tracks":
+            tracksPanel
+        case "danmaku":
+            Toggle("弹幕开关", isOn: Binding(get: { danmakuOn },
+                                            set: { onToggleDanmaku?($0) }))
+                .foregroundStyle(.white)
+            Text("当前弹幕 \(danmakuCount) 条").font(.caption)
+                .foregroundStyle(.white.opacity(0.7))
+            Text("字号/搜索/导入在宿主弹幕面板；本页开关与宿主同状态。")
+                .font(.caption).foregroundStyle(.white.opacity(0.6))
+        default:
+            infoPanel
+        }
+    }
+
+    @ViewBuilder
+    private var tracksPanel: some View {
+        let subs = tracks.filter { $0.type == "timedtext" }
+        let audios = tracks.filter { $0.type == "audio" }
+        Text("字幕").font(.subheadline.bold()).foregroundStyle(.white)
+        if subs.isEmpty && externalSubtitles.isEmpty {
+            Text("源文件无内嵌字幕轨，模块也未提供外挂字幕")
+                .font(.caption).foregroundStyle(.white.opacity(0.6))
+        }
+        panelRow("关闭字幕", selected: selectedSubtitle == nil && selectedExternal == nil) {
+            selectedSubtitle = nil
+            selectedExternal = nil
+            holder.player?.closeCurrentStream("timedtext")
+        }
+        ForEach(subs) { track in
+            panelRow(track.label, selected: selectedSubtitle == track.id) {
+                selectedSubtitle = track.id
+                selectedExternal = nil
+                holder.player?.exchangeSelectedStream(Int32(track.id))
+            }
+        }
+        ForEach(Array(externalSubtitles.enumerated()), id: \.offset) { idx, sub in
+            panelRow((sub.label ?? "外挂字幕") + " · 外挂", selected: selectedExternal == idx) {
+                if holder.player?.loadThenActiveSubtitle(sub.url) == true {
+                    selectedExternal = idx
+                    selectedSubtitle = nil
+                }
+            }
+        }
+        if externalSubtitles.contains(where: { !($0.headers ?? [:]).isEmpty }) {
+            Text("外挂字幕带请求头时 FSPlayer 无法透传，地址需可直达。")
+                .font(.caption).foregroundStyle(.white.opacity(0.6))
+        }
+        Text("音轨").font(.subheadline.bold()).foregroundStyle(.white)
+            .padding(.top, 8)
+        if audios.isEmpty {
+            Text(tracks.isEmpty ? "轨信息加载中…" : "无可选音轨")
+                .font(.caption).foregroundStyle(.white.opacity(0.6))
+        }
+        ForEach(audios) { track in
+            panelRow(track.label, selected: selectedAudio == track.id) {
+                selectedAudio = track.id
+                holder.player?.exchangeSelectedStream(Int32(track.id))
+            }
+        }
+    }
+
+    private var infoPanel: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            infoRow("标题", title)
+            infoRow("内核", "FSPlayer")
+            if variantLabels.count > 1 {
+                infoRow("清晰度", variantLabels.indices.contains(currentVariant) ? variantLabels[currentVariant] : "-")
+            }
+            if !episodeNames.isEmpty {
+                infoRow("选集", "\(currentEpisode + 1) / \(episodeNames.count)")
+            }
+            if videoSize.width > 0 {
+                infoRow("分辨率", "\(Int(videoSize.width))×\(Int(videoSize.height))")
+            }
+            if let m = holder.player?.monitor {
+                if let v = m.vcodec, !v.isEmpty { infoRow("视频编码", v) }
+                if let a = m.acodec, !a.isEmpty { infoRow("音频编码", a) }
+                if m.bitrate > 0 { infoRow("码率", String(format: "%.1f Mbps", Double(m.bitrate) / 1_000_000)) }
+            }
+            if let p = holder.player, p.currentDownloadSpeed() > 0 {
+                infoRow("下载速度", String(format: "%.1f MB/s", Double(p.currentDownloadSpeed()) / 1_048_576))
+            }
+            infoRow("弹幕", danmakuOn ? "开（\(danmakuCount) 条）" : "关")
+            infoRow("形态", isLive ? "直播" : "点播")
+        }
+    }
+
+    private func panelRow(_ label: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack {
+                Text(label).foregroundStyle(.white).lineLimit(2)
+                Spacer()
+                if selected {
+                    Image(systemName: "checkmark").foregroundStyle(.white)
+                }
+            }
+            .padding(12)
+            .background(selected ? FSTheme.accent : Color.white.opacity(0.12),
+                        in: RoundedRectangle(cornerRadius: FSTheme.Radius.m))
+            .contentShape(Rectangle())
+        }
+    }
+
+    private func infoRow(_ label: String, _ value: String) -> some View {
+        HStack(alignment: .top) {
+            Text(label).foregroundStyle(.white.opacity(0.6))
+            Spacer()
+            Text(value).foregroundStyle(.white).multilineTextAlignment(.trailing)
+        }
+        .font(.subheadline)
+    }
+
+    private func pill(_ text: String) -> some View {
+        Text(text).font(.subheadline.bold()).foregroundStyle(.white).lineLimit(1).fixedSize()
+            .padding(.horizontal, 13).padding(.vertical, 7)
+            .frame(minHeight: 44)
+            .background(.ultraThinMaterial, in: Capsule())
+            .overlay(Capsule().stroke(.white.opacity(0.25), lineWidth: 0.5))
+            .contentShape(Rectangle())
+    }
+
+    private func glassButton(_ icon: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon).font(.headline).foregroundStyle(.white)
+                .frame(width: 44, height: 44)
+                .background(.ultraThinMaterial, in: Circle())
+                .overlay(Circle().stroke(.white.opacity(0.25), lineWidth: 0.5))
+                .contentShape(Rectangle())
+        }
+    }
+
+    private func fmt(_ t: Double) -> String {
+        guard t.isFinite, t > 0 else { return "0:00" }
+        let s = Int(t)
+        if s >= 3600 { return String(format: "%d:%02d:%02d", s / 3600, (s % 3600) / 60, s % 60) }
+        return String(format: "%d:%02d", s / 60, s % 60)
+    }
+
+    // MARK: - 播放控制/回退/轮询
+
+    private func togglePlay() {
+        guard let p = holder.player else { return }
+        if p.isPlaying() {
+            wantsPlayback = false
+            p.pause()
+            playing = false
+        } else {
+            wantsPlayback = true
+            p.play()
+            playing = true
+        }
+        onPlayingChange(playing)
+    }
+
+    private func seek(to target: Double) {
+        guard !isLive else { return }
+        holder.player?.currentPlaybackTime = max(0, target)
+        pos = max(0, target)
+        lastWatchPos = pos
+        lastPosAdvance = Date()
+    }
+
+    private func close() {
+        closedExplicitly = true
+        if holder.player?.isPictureInPictureActive == true {
+            holder.player?.stopPictureInPicture()
+        }
+        holder.shutdown()
+        if FSPiPSession.holder === holder { FSPiPSession.holder = nil }
+        onClose()
+    }
+
+    private func switchKernel(_ k: String) {
+        closedExplicitly = true
+        if holder.player?.isPictureInPictureActive == true {
+            holder.player?.stopPictureInPicture()
+        }
+        holder.shutdown()
+        if FSPiPSession.holder === holder { FSPiPSession.holder = nil }
+        onKernel(k)
+    }
+
+    private func retry() {
+        holder.shutdown()
+        failed = false
+        failMsg = ""
+        sawPlaying = false
+        loadElapsed = 0
+        didSeekStart = false
+        didEnd = false
+        didSkipOutro = false
+        mountedExternal = false
+        tracks = []
+        wantsPlayback = true
+        reloadTick += 1
+    }
+
+    // 自动回退只走一次：宿主传 onFailure 才自动换，防 Aether↔FS 互踢成环
+    private func autoFail(_ reason: String) {
+        guard !fellBack, !closedExplicitly else { return }
+        if let onFailure {
+            fellBack = true
+            closedExplicitly = true
+            holder.shutdown()
+            onFailure(reason)
+        } else {
+            failed = true
+            failMsg = reason
+            playing = false
+            onPlayingChange(false)
+        }
+    }
+
+    private func handleFinish(_ note: Notification) {
+        // 只认本播放器的通知，旧实例退场通知不误伤新页
+        guard let obj = note.object as? FSPlayer, obj === holder.player else { return }
+        let reason = (note.userInfo?[FSPlayerDidFinishReasonUserInfoKey] as? NSNumber)?.intValue ?? 0
+        if reason == 1 {   // FSFinishReasonPlaybackError
+            autoFail("FSPlayer 播放出错，可重试或切内核")
+        } else if reason == 0 && !isLive {   // 播完
+            if let onNext, !didEnd {
+                didEnd = true
+                onNext()
+            } else {
+                playing = false
+                wantsPlayback = false
+                onPlayingChange(false)
+                withAnimation(FSTheme.Motion.base) { showControls = true }
+            }
+        }
+    }
+
+    private func onPrepared() {
+        guard let p = holder.player else { return }
+        p.playbackRate = rate
+        applyScaling()
+        pipSupported = p.isPictureInPictureSupported()
+        mountExternalSubtitles()
+        refreshTracks()
+        seekStartIfNeeded()
+    }
+
+    private func seekStartIfNeeded() {
+        guard !didSeekStart, !isLive, startAt > 5, let p = holder.player else { return }
+        // 时长未知时先等轮询拿到 dur 再 seek，避免 seek 到未就绪被吞
+        if dur > 0 || p.isPreparedToPlay {
+            didSeekStart = true
+            p.currentPlaybackTime = startAt
+            pos = startAt
+        }
+    }
+
+    private func mountExternalSubtitles() {
+        guard !mountedExternal, !externalSubtitles.isEmpty, let p = holder.player else { return }
+        mountedExternal = true
+        _ = p.loadSubtitlesOnly(externalSubtitles.map { $0.url })
+    }
+
+    private func applyScaling() {
+        holder.player?.scalingMode = aspectFill ? .aspectFill : .aspectFit
+    }
+
+    private func preparePiP() {
+        guard let p = holder.player else { return }
+        pipSupported = p.isPictureInPictureSupported()
+        if pipSupported { _ = p.preparePictureInPictureController() }
+    }
+
+    private func startPiP() {
+        guard let p = holder.player else { return }
+        if !p.startPictureInPicture() {
+            failMsg = "画中画启动失败"
+        }
+    }
+
+    // 轨列表：monitor.mediaMeta["streams"]（FS_KEY_STREAMS），字段 type/stream_idx/
+    // codec_name/title/language/describe；选中态读 audioMeta/subtitleMeta 的 stream_idx，
+    // 读不到时音频默认首轨、字幕默认未选（面板点选后本地镜像为准）
+    private func refreshTracks() {
+        guard let m = holder.player?.monitor,
+              let streams = m.mediaMeta?["streams"] as? [[String: Any]], !streams.isEmpty else { return }
+        var parsed: [FSTrack] = []
+        for s in streams {
+            guard let type = s["type"] as? String, type == "audio" || type == "timedtext" else { continue }
+            let idx = (s["stream_idx"] as? NSNumber)?.intValue ?? parsed.count
+            let title = (s["title"] as? String) ?? ""
+            let lang = (s["language"] as? String) ?? ""
+            let codec = (s["codec_name"] as? String) ?? ""
+            let desc = (s["describe"] as? String) ?? ""
+            let parts = [title, lang, desc, codec].filter { !$0.isEmpty }
+            let fallback = type == "audio" ? "音轨 \(idx)" : "字幕 \(idx)"
+            parsed.append(FSTrack(id: idx, type: type,
+                                  label: parts.isEmpty ? fallback : parts.joined(separator: " · ")))
+        }
+        guard !parsed.isEmpty else { return }
+        tracks = parsed
+        if selectedAudio == nil {
+            selectedAudio = (m.audioMeta?["stream_idx"] as? NSNumber)?.intValue
+                ?? parsed.first { $0.type == "audio" }?.id
+        }
+        if selectedSubtitle == nil && selectedExternal == nil {
+            selectedSubtitle = (m.subtitleMeta?["stream_idx"] as? NSNumber)?.intValue
+        }
+    }
+
+    private func setSpeed(_ open: Bool) {
+        withAnimation(FSTheme.Motion.base) { showSpeed = open }
+        if !open { scheduleHide() }
+    }
+
+    private func openPanel(_ kind: String) {
+        hideTask?.cancel()
+        withAnimation(FSTheme.Motion.drawer) { panel = kind }
+    }
+
+    private func closePanel() {
+        withAnimation(FSTheme.Motion.drawer) { panel = nil }
+        scheduleHide()
+    }
+
+    private func pokeControls() {
+        if showControls { scheduleHide() }
+    }
+
+    private func scheduleHide() {
+        hideTask?.cancel()
+        let seconds = UserDefaults.standard.object(forKey: "controlHide") as? Int ?? 5
+        hideTask = Task {
+            try? await Task.sleep(nanoseconds: UInt64(max(2, seconds)) * 1_000_000_000)
+            if !Task.isCancelled && playing && !scrubbing && panel == nil && !showSpeed {
+                withAnimation(FSTheme.Motion.base) { showControls = false }
+            }
+        }
+    }
+
+    @MainActor private func pollLoop() async {
+        var tick = 0
+        while !Task.isCancelled {
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            if Task.isCancelled { return }
+            tick += 1
+            guard let p = holder.player, !failed, !closedExplicitly else { continue }
+            if !sawPlaying { loadElapsed = tick / 2 }
+            // duration 头文件注释单位 ms、playableDuration 为 s；真机形态未定版，
+            // 超 10 小时秒数按 ms 归一，正常片长两种口径都落对
+            var d = p.duration
+            if d > 36_000 { d /= 1000 }
+            if d > 0 { dur = d }
+            if !scrubbing { pos = p.currentPlaybackTime }
+            let nowPlaying = p.isPlaying()
+            if nowPlaying != playing {
+                playing = nowPlaying
+                onPlayingChange(nowPlaying)
+            }
+            if nowPlaying && pos > 0 { sawPlaying = true }
+            onTime(pos)
+            let size = p.naturalSize
+            if size.width > 0 && size != videoSize {
+                videoSize = size
+                onVideoSize?(size)
+            }
+            if tick % 4 == 0 && tracks.isEmpty { refreshTracks() }
+            seekStartIfNeeded()
+            // 片尾自动下一集（与 Aether 同口径）
+            if !isLive, skipOutro > 0, dur > 0, pos >= dur - skipOutro, !didSkipOutro {
+                didSkipOutro = true
+                if let onNext { onNext() } else { seek(to: dur) }
+            }
+            // 看门狗：首帧 30 秒零进展 / 起播后进度冻结（点播 15 秒、直播 8 秒）自动回退
+            if wantsPlayback && !scrubbing {
+                if !sawPlaying && loadElapsed > 30 {
+                    autoFail("FSPlayer 30 秒无首帧，可重试或切内核")
+                    return
+                }
+                if sawPlaying {
+                    if abs(pos - lastWatchPos) > 0.5 {
+                        lastWatchPos = pos
+                        lastPosAdvance = Date()
+                    } else if Date().timeIntervalSince(lastPosAdvance) > (isLive ? 8 : 15) {
+                        autoFail(isLive ? "FSPlayer 直播冻结，可重试或切内核"
+                                        : "FSPlayer 进度冻结，可重试或切内核")
+                        return
+                    }
+                }
+            } else {
+                lastWatchPos = pos
+                lastPosAdvance = Date()
+            }
+        }
+    }
+}
+
+private struct FSPlayerSurface: UIViewRepresentable {
+    let holder: FSPlayerHolder
+    let url: URL
+    let headers: [String: String]
+    let isLive: Bool
+
+    func makeUIView(context: Context) -> UIView {
+        let container = UIView()
+        container.backgroundColor = .black
+        let options = FSOptions.byDefault()
+        // 伪装分片（.png 等）放行：研究实锤默认不支持，必须三项全开
+        options.setFormatOptionValue("ALL", forKey: "allowed_extensions")
+        options.setFormatOptionValue("ALL", forKey: "allowed_segment_extensions")
+        options.setFormatOptionIntValue(0, forKey: "extension_picky")
+        options.setPlayerOptionIntValue(1, forKey: "videotoolbox_hwaccel")
+        options.setPlayerOptionIntValue(1, forKey: "enable-accurate-seek")
+        if isLive {
+            options.setPlayerOptionIntValue(1, forKey: "infbuf")
+        }
+        // PiP 接口开关须创建播放器前设置（FSOptions.h 明示，默认 NO 时 prepare/start 均 NO）
+        options.pictureInPictureEnabled = true
+        if !headers.isEmpty {
+            let joined = headers.map { "\($0.key): \($0.value)" }.joined(separator: "\r\n") + "\r\n"
+            options.setFormatOptionValue(joined, forKey: "headers")
+            if let ua = headers.first(where: { $0.key.lowercased() == "user-agent" })?.value {
+                options.setFormatOptionValue(ua, forKey: "user_agent")
+            }
+            if let cookie = headers.first(where: { $0.key.lowercased() == "cookie" })?.value {
+                options.setFormatOptionValue(cookie, forKey: "cookies")
+            }
+        }
+        let player = FSPlayer(content: url.absoluteString, options: options)
+        holder.player = player
+        if let videoView = player.view {
+            videoView.translatesAutoresizingMaskIntoConstraints = false
+            container.addSubview(videoView)
+            NSLayoutConstraint.activate([
+                videoView.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+                videoView.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+                videoView.topAnchor.constraint(equalTo: container.topAnchor),
+                videoView.bottomAnchor.constraint(equalTo: container.bottomAnchor)
+            ])
+        }
+        player.shouldAutoplay = true
+        // autoResumeOnForeground 头文件协议有声明但 Swift 导入不存在（CI 实锤），删之；回前台续播走宿主中断恢复链
+        player.prepareToPlay()
+        return container
+    }
+
+    func updateUIView(_ uiView: UIView, context: Context) {}
+    static func dismantleUIView(_ uiView: UIView, coordinator: ()) {}
+}

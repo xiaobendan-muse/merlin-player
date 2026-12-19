@@ -28,32 +28,204 @@ struct ModuleImportResult {
 @MainActor
 final class ModuleStore: ObservableObject {
     @Published var modules: [JSModule] = []
+    @Published var subscriptions: [SubscriptionRecord] = []
     @Published var importProgress: String?
+    /// 数据文件损坏且备份也救不回时置位，界面提示用户（不静默当空覆盖，P0-6）
+    @Published var dataWarning: String?
     private var importing = false
     private let key = "modules.v1"
-    private var fileURL: URL {
+    private var docsURL: URL {
         FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("modules.json")
     }
+    private var fileURL: URL { docsURL.appendingPathComponent("modules.json") }
+    private var subscriptionsURL: URL { docsURL.appendingPathComponent("subscriptions.json") }
 
     init() { load() }
 
-    func load() {
-        if let data = try? Data(contentsOf: fileURL),
-           let list = try? JSONDecoder().decode([JSModule].self, from: data) {
-            modules = list; return
+    // MARK: 安全落盘（双槽备份 + 损坏保留原文件，P0-6）
+
+    private func loadJSON<T: Decodable>(_ type: T.Type, from url: URL) -> T? {
+        let fm = FileManager.default
+        let bak = url.appendingPathExtension("bak")
+        if let data = try? Data(contentsOf: url),
+           let value = try? JSONDecoder().decode(type, from: data) {
+            return value
         }
-        // 旧版 UserDefaults 迁移
-        if let data = UserDefaults.standard.data(forKey: key),
-           let list = try? JSONDecoder().decode([JSModule].self, from: data) {
+        // 主文件坏/缺：试备份槽，救回后回写主文件
+        if let data = try? Data(contentsOf: bak),
+           let value = try? JSONDecoder().decode(type, from: data) {
+            try? data.write(to: url, options: .atomic)
+            return value
+        }
+        // 两槽都救不回且文件存在：把坏文件改名保留，绝不静默覆盖
+        if fm.fileExists(atPath: url.path) {
+            let stamp = Int(Date().timeIntervalSince1970)
+            let kept = url.appendingPathExtension("corrupt-\(stamp)")
+            try? fm.moveItem(at: url, to: kept)
+            dataWarning = "数据文件 \(url.lastPathComponent) 损坏，已保留为 \(kept.lastPathComponent)，本次以空数据启动。可从备份恢复。"
+        }
+        return nil
+    }
+
+    private func saveJSON<T: Encodable>(_ value: T, to url: URL) {
+        guard let data = try? JSONEncoder().encode(value) else { return }
+        let fm = FileManager.default
+        let bak = url.appendingPathExtension("bak")
+        // 先把现行主文件复制到备份槽，再原子替换主文件
+        if fm.fileExists(atPath: url.path) {
+            try? fm.removeItem(at: bak)
+            try? fm.copyItem(at: url, to: bak)
+        }
+        do {
+            try data.write(to: url, options: .atomic)
+        } catch {
+            dataWarning = "保存 \(url.lastPathComponent) 失败：\(error.localizedDescription)"
+        }
+    }
+
+    func load() {
+        if let list = loadJSON([JSModule].self, from: fileURL) {
+            modules = list
+        } else if let data = UserDefaults.standard.data(forKey: key),
+                  let list = try? JSONDecoder().decode([JSModule].self, from: data) {
+            // 旧版 UserDefaults 迁移
             modules = list; save()
         }
+        subscriptions = loadJSON([SubscriptionRecord].self, from: subscriptionsURL) ?? []
+        migrateSubscriptions()
     }
-    private func save() {
-        if let data = try? JSONEncoder().encode(modules) {
-            try? data.write(to: fileURL, options: .atomic)
+    private func save() { saveJSON(modules, to: fileURL) }
+    private func saveSubscriptions() { saveJSON(subscriptions, to: subscriptionsURL) }
+
+    // MARK: 订阅记录
+
+    /// 存量迁移：按模块现成的 subscriptionId 分组补订阅记录，不用重导。
+    private func migrateSubscriptions() {
+        var changed = false
+        var nextOrder = (subscriptions.map { $0.sortOrder }.max() ?? -1) + 1
+        for m in modules {
+            guard let subId = m.subscriptionId, !subId.isEmpty,
+                  !subscriptions.contains(where: { $0.id == subId }) else { continue }
+            subscriptions.append(SubscriptionRecord(
+                id: subId,
+                name: m.subscriptionName ?? "订阅",
+                url: m.subscriptionURL,
+                enabled: true, updatedAt: nil, lastError: nil, sortOrder: nextOrder))
+            nextOrder += 1
+            changed = true
+        }
+        // 补齐已有记录缺失的 url
+        for i in subscriptions.indices where subscriptions[i].url == nil {
+            if let url = modules.first(where: { $0.subscriptionId == subscriptions[i].id })?.subscriptionURL {
+                subscriptions[i].url = url
+                changed = true
+            }
+        }
+        subscriptions.sort { $0.sortOrder < $1.sortOrder }
+        if changed { saveSubscriptions() }
+    }
+
+    func modules(in sub: SubscriptionRecord) -> [JSModule] {
+        modules.filter { $0.subscriptionId == sub.id }
+    }
+    /// 不属于任何订阅的散装模块
+    var looseModules: [JSModule] {
+        modules.filter { m in
+            guard let subId = m.subscriptionId, !subId.isEmpty else { return true }
+            return !subscriptions.contains { $0.id == subId }
         }
     }
+    func subscription(for module: JSModule) -> SubscriptionRecord? {
+        guard let subId = module.subscriptionId else { return nil }
+        return subscriptions.first { $0.id == subId }
+    }
+    func isModuleEnabled(_ m: JSModule) -> Bool {
+        guard m.isEnabled else { return false }
+        if let sub = subscription(for: m), !sub.enabled { return false }
+        return true
+    }
+    /// 参与搜索/展示的模块（订阅关或模块关都不进）
+    var enabledModules: [JSModule] { modules.filter { isModuleEnabled($0) } }
+
+    func setSubscriptionEnabled(_ id: String, _ on: Bool) {
+        guard let i = subscriptions.firstIndex(where: { $0.id == id }) else { return }
+        subscriptions[i].enabled = on
+        saveSubscriptions()
+    }
+    func setModuleEnabled(_ id: String, _ on: Bool) {
+        guard let i = modules.firstIndex(where: { $0.id == id }) else { return }
+        modules[i].enabled = on
+        save()
+    }
+    func deleteSubscription(_ id: String) {
+        modules.removeAll { $0.subscriptionId == id }
+        subscriptions.removeAll { $0.id == id }
+        save(); saveSubscriptions()
+    }
+    func moveSubscription(from source: IndexSet, to destination: Int) {
+        let moving = source.sorted().map { subscriptions[$0] }
+        for i in source.sorted(by: >) { subscriptions.remove(at: i) }
+        let insertAt = min(destination - source.filter { $0 < destination }.count, subscriptions.count)
+        subscriptions.insert(contentsOf: moving, at: max(0, insertAt))
+        for i in subscriptions.indices { subscriptions[i].sortOrder = i }
+        saveSubscriptions()
+    }
+
+    private func upsertSubscriptionRecord(id: String, name: String, url: String?,
+                                          error: String?) {
+        if let i = subscriptions.firstIndex(where: { $0.id == id }) {
+            subscriptions[i].name = name
+            if let url { subscriptions[i].url = url }
+            subscriptions[i].updatedAt = Date()
+            subscriptions[i].lastError = error
+        } else {
+            let order = (subscriptions.map { $0.sortOrder }.max() ?? -1) + 1
+            subscriptions.append(SubscriptionRecord(
+                id: id, name: name, url: url, enabled: true,
+                updatedAt: Date(), lastError: error, sortOrder: order))
+        }
+        subscriptions.sort { $0.sortOrder < $1.sortOrder }
+        saveSubscriptions()
+    }
+
+    func updateSubscription(_ sub: SubscriptionRecord) async throws -> String {
+        guard let url = sub.url, !url.isEmpty else {
+            throw JSError.message("这条订阅没有直链，无法更新（当初是文件/粘贴导入）")
+        }
+        do {
+            return try await importURL(url).summary
+        } catch {
+            if let i = subscriptions.firstIndex(where: { $0.id == sub.id }) {
+                subscriptions[i].lastError = error.localizedDescription
+                saveSubscriptions()
+            }
+            throw error
+        }
+    }
+
+    /// 全部更新：只更新已启用且有直链的订阅，逐条汇总成败。
+    func updateAllSubscriptions() async -> String {
+        let targets = subscriptions.filter { $0.enabled && !($0.url ?? "").isEmpty }
+        guard !targets.isEmpty else { return "没有可更新的订阅（已启用且有直链的为 0 条）" }
+        var ok = 0
+        var failed: [String] = []
+        for (index, sub) in targets.enumerated() {
+            importProgress = "全部更新 \(index + 1)/\(targets.count)：\(sub.name)"
+            do {
+                _ = try await updateSubscription(sub)
+                ok += 1
+            } catch {
+                failed.append("\(sub.name)：\(error.localizedDescription)")
+            }
+        }
+        importProgress = nil
+        var text = "全部更新完成：成功 \(ok)/\(targets.count) 条"
+        if !failed.isEmpty {
+            text += "\n失败 \(failed.count) 条（旧版保留）：\n" + failed.joined(separator: "\n")
+        }
+        return text
+    }
+
     enum UpsertOutcome {
         case installed
         case updated
@@ -349,6 +521,9 @@ final class ModuleStore: ObservableObject {
         modules.removeAll { $0.subscriptionId == subId && !manifestIds.contains($0.id) }
         result.removed = before - modules.count
         save()
+        upsertSubscriptionRecord(id: subId, name: subName, url: sourceURL,
+                                 error: result.failures.isEmpty ? nil
+                                     : "失败 \(result.failures.count) 个（旧版保留）")
         return result
     }
 }

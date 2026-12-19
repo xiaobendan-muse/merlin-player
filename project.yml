@@ -7,6 +7,9 @@ packages:
   AetherEngine:
     url: https://github.com/superuser404notfound/AetherEngine
     exactVersion: 7.83.1
+  FSPlayer:
+    url: https://github.com/debugly/fsplayer-spm
+    exactVersion: 1.1.5
 targets:
   AetherKit:
     type: framework
@@ -20,6 +23,21 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.xiaobendan.aetherkit
         SWIFT_VERSION: "6.0"
+        CODE_SIGNING_ALLOWED: NO
+        CODE_SIGNING_REQUIRED: NO
+        GENERATE_INFOPLIST_FILE: YES
+  FSKit:
+    type: framework
+    platform: iOS
+    sources:
+      - FSKit
+    dependencies:
+      - package: FSPlayer
+        product: FSPlayer
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.xiaobendan.fskit
+        SWIFT_VERSION: "5.0"
         CODE_SIGNING_ALLOWED: NO
         CODE_SIGNING_REQUIRED: NO
         GENERATE_INFOPLIST_FILE: YES
@@ -69,6 +87,26 @@ targets:
           mkdir -p "$DIR"
           base64 -D -i "$SRCROOT/Sources/icon-1024.png.b64" -o "$DIR/icon-1024.png"
           for sz in 40 58 60 80 87 120 180; do sips -z $sz $sz "$DIR/icon-1024.png" --out "$DIR/icon-$sz.png" >/dev/null; done
+    postBuildScripts:
+      - name: Embed FSPlayer framework
+        script: |
+          set -e
+          DEST="$TARGET_BUILD_DIR/$FRAMEWORKS_FOLDER_PATH"
+          mkdir -p "$DEST"
+          SRC=""
+          for root in "$BUILD_DIR/../.." "$SRCROOT"; do
+            [ -d "$root" ] || continue
+            SRC=$(find "$root" -maxdepth 8 -path "*FSPlayer.xcframework/ios-arm64/FSPlayer.framework" -type d -print -quit 2>/dev/null || true)
+            [ -n "$SRC" ] && break
+          done
+          if [ -z "$SRC" ]; then
+            echo "error: FSPlayer.framework ios-arm64 slice not found under DerivedData/SourcePackages" >&2
+            exit 1
+          fi
+          rm -rf "$DEST/FSPlayer.framework"
+          cp -R "$SRC" "$DEST/FSPlayer.framework"
+          test -f "$DEST/FSPlayer.framework/FSPlayer"
+          echo "Embedded FSPlayer.framework from $SRC"
     dependencies:
       - target: AetherKit
         embed: true
@@ -76,6 +114,14 @@ targets:
       - target: RemuxKit
         embed: true
         codeSign: true
+      - target: FSKit
+        embed: true
+        codeSign: true
+      # FSPlayer 是 SPM binaryTarget 动态 xcframework：XcodeGen 对 package
+      # product 写 embed:true 会生成坏拷贝引用（lstat FSPlayer 失败），
+      # App 只 link product，framework slice 由上方 postBuildScript 拷入。
+      - package: FSPlayer
+        product: FSPlayer
       - framework: Vendor/NodeMobile.xcframework
         embed: true
         codeSign: true
@@ -83,8 +129,8 @@ targets:
       path: Sources/Info.plist
       properties:
         CFBundleDisplayName: 小笨蛋播放器
-        CFBundleShortVersionString: "0.1.0"
-        CFBundleVersion: "1"
+        CFBundleShortVersionString: "0.2.0"
+        CFBundleVersion: "2"
         UILaunchStoryboardName: ""
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
@@ -97,8 +143,8 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.xiaobendan.player
-        MARKETING_VERSION: "0.1.0"
-        CURRENT_PROJECT_VERSION: "1"
+        MARKETING_VERSION: "0.2.0"
+        CURRENT_PROJECT_VERSION: "2"
         SWIFT_VERSION: "5.0"
         SWIFT_OBJC_BRIDGING_HEADER: Sources/BridgingHeader.h
         ENABLE_BITCODE: NO

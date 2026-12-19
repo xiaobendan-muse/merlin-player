@@ -25,6 +25,16 @@ struct MRSession {
     int64_t last_dts[16];      // 每输出流上次写出的 dts（输出 time_base），NOPTS=未写
     int64_t last_dur[16];      // 每输出流上次包时长，单调 bump 步长
     int64_t ts_shift[16];      // 每输出流累计平移：负 dts/时间戳重置拼接时整体后移
+    // 泵包诊断（1.1.19）：首个失败的阶段/codec/包时间戳 + 累计产出，
+    // mr_pump 失败时格式化进 err，Swift 拼错误文案截图定位
+    const char *video_codec, *audio_codec;
+    const char *cur_stage;     // 当前泵包阶段，write/filter 失败时取
+    const char *fail_stage;
+    int fail_rc;
+    const char *fail_stream;   // "video"/"audio"/""
+    double fail_pts, fail_dts; // 秒，NOPTS 时 -1
+    int64_t packets_written;
+    double out_seconds;        // 已写包的最大 pts（秒）
 };
 
 // pair 打包 [read_fn, opaque, seek_fn, &cancelled]
@@ -34,6 +44,9 @@ static int read_cb(void *opaque, uint8_t *buf, int size) {
     MRReadFn fn = (MRReadFn)pair[0];
     int n = fn(pair[1], buf, size);
     if (atomic_load((atomic_int *)pair[3])) return AVERROR_EXIT;
+    // 防御：供字节侧回 -1 会被 FFmpeg 读成 AVERROR(EPERM) 盖住真因
+    // （1.1.18 Emby 真机 open_input rc=-1 实锤），统一翻译成 EIO。
+    if (n == -1) return AVERROR(EIO);
     return n == 0 ? AVERROR_EOF : n;
 }
 static int64_t seek_cb(void *opaque, int64_t offset, int whence) {
@@ -43,7 +56,8 @@ static int64_t seek_cb(void *opaque, int64_t offset, int whence) {
     if (!fn) return AVERROR(ENOSYS);
     // AVSEEK_SIZE 也透传：Swift 侧有 Content-Length 总长可回，
     // MKV/MP4 demuxer 靠它定位尾部 cues/moov
-    return fn(pair[1], offset, whence & ~AVSEEK_FORCE);
+    int64_t r = fn(pair[1], offset, whence & ~AVSEEK_FORCE);
+    return r == -1 ? AVERROR(ENOSYS) : r;   // 同 read：-1 不许冒充 EPERM
 }
 static int interrupt_cb(void *opaque) {
     return atomic_load((atomic_int *)opaque) != 0;
@@ -97,6 +111,49 @@ static void set_err(char *err, int err_size, const char *msg) {
     if (err && err_size > 0) snprintf(err, err_size, "%s", msg);
 }
 
+// 记录首个泵包失败（先到者赢，后续连锁错误不覆盖根因）。
+// pkt 可为 NULL；pts/dts 按输入流 time_base 换算成秒带出。
+static void record_fail(MRSession *s, const char *stage, int rc,
+                        int k, int i, const AVPacket *pkt) {
+    if (s->fail_stage || rc >= 0) return;
+    s->fail_stage = stage ? stage : (s->cur_stage ? s->cur_stage : "pump");
+    s->fail_rc = rc;
+    s->fail_stream = "";
+    s->fail_pts = s->fail_dts = -1;
+    if (k >= 0 && k < 2 && s->in[k] && i >= 0 && i < (int)s->in[k]->nb_streams) {
+        AVStream *is = s->in[k]->streams[i];
+        enum AVMediaType type = is->codecpar->codec_type;
+        s->fail_stream = type == AVMEDIA_TYPE_VIDEO ? "video"
+                       : type == AVMEDIA_TYPE_AUDIO ? "audio" : "other";
+        if (pkt) {
+            if (pkt->pts != AV_NOPTS_VALUE)
+                s->fail_pts = pkt->pts * av_q2d(is->time_base);
+            if (pkt->dts != AV_NOPTS_VALUE)
+                s->fail_dts = pkt->dts * av_q2d(is->time_base);
+        }
+    }
+}
+
+// mr_pump 返回前把诊断格式化进 err（成功/用户取消也带产出量，中途中断可定位）
+static void format_pump_diag(MRSession *s, int rc, char *err, int err_size) {
+    if (!err || err_size <= 0) return;
+    // 首个失败的 fail_rc 优先：收尾合成 rc（-2 取消/-3 写读失败兜底）
+    // 与 fail_stage 错配会误导定位，阶段与 rc 必须同源
+    int diag_rc = s->fail_rc != 0 ? s->fail_rc : rc;
+    char ebuf[96];
+    av_strerror(diag_rc, ebuf, sizeof(ebuf));
+    const char *stage = s->fail_stage ? s->fail_stage
+                      : (diag_rc == -2 ? "cancelled" : (s->cur_stage ? s->cur_stage : "pump"));
+    snprintf(err, err_size,
+             "阶段=%s rc=%d (%s) codec=%s/%s 流=%s pts=%.3f dts=%.3f 已写包=%lld 产出=%.1fs",
+             stage, diag_rc, ebuf,
+             s->video_codec ? s->video_codec : "none",
+             s->audio_codec ? s->audio_codec : "none",
+             s->fail_stream && s->fail_stream[0] ? s->fail_stream : "-",
+             s->fail_pts, s->fail_dts,
+             (long long)s->packets_written, s->out_seconds);
+}
+
 // codec 白名单门（片A P0）：fMP4+AVPlayer 只认 H.264/HEVC 视频与
 // AAC/AC3/EAC3/MP3/ALAC 音频。mr_open 选流时过门，不过门明确失败回退，
 // 不映射进 pump 泵到 muxer -22 才死；多音轨只选第一条过门的。
@@ -115,6 +172,7 @@ MRSession *mr_open(void *opaque, MRReadFn rf, MRSeekFn sf,
     MRSession *s = calloc(1, sizeof(*s));
     if (!s) { set_err(err, err_size, "oom"); return NULL; }
     atomic_init(&s->cancelled, 0);
+    s->fail_pts = s->fail_dts = -1;
     for (int k = 0; k < 2; k++)
         for (int i = 0; i < 8; i++) s->stream_map[k][i] = -1;
     for (int i = 0; i < 16; i++) s->last_dts[i] = AV_NOPTS_VALUE;
@@ -122,7 +180,7 @@ MRSession *mr_open(void *opaque, MRReadFn rf, MRSeekFn sf,
     if (!s->in[0]) {
         char msg[160], ebuf[96];
         av_strerror(s->open_ret, ebuf, sizeof(ebuf));
-        snprintf(msg, sizeof(msg), "%s rc=%d (%s)",
+        snprintf(msg, sizeof(msg), "阶段=open/%s rc=%d (%s)",
                  s->open_stage ? s->open_stage : "open_input", s->open_ret, ebuf);
         set_err(err, err_size, msg); free(s); return NULL;
     }
@@ -131,7 +189,7 @@ MRSession *mr_open(void *opaque, MRReadFn rf, MRSeekFn sf,
         if (!s->in[1]) {
             char msg[160], ebuf[96];
             av_strerror(s->open_ret, ebuf, sizeof(ebuf));
-            snprintf(msg, sizeof(msg), "audio %s rc=%d (%s)",
+            snprintf(msg, sizeof(msg), "阶段=open/audio-%s rc=%d (%s)",
                      s->open_stage ? s->open_stage : "open_input", s->open_ret, ebuf);
             set_err(err, err_size, msg); mr_close(s); return NULL;
         }
@@ -139,8 +197,8 @@ MRSession *mr_open(void *opaque, MRReadFn rf, MRSeekFn sf,
     memset(info, 0, sizeof(*info));
     // 选流过门：第一路选第一条过门视频；音频取分离路（有则）否则第一路，
     // 选第一条过门音频。有视频/音频流却无一过门 -> 明确报不支持的 codec。
+    int n_in = s->in[1] ? 2 : 1;
     {
-        int n_in = s->in[1] ? 2 : 1;
         int audio_k = n_in == 2 ? 1 : 0;
         const char *bad_video = NULL, *bad_audio = NULL;
         int have_video = 0, have_audio = 0;
@@ -152,6 +210,7 @@ MRSession *mr_open(void *opaque, MRReadFn rf, MRSeekFn sf,
             if (!info->video_codec && video_codec_allowed(p->codec_id)) {
                 s->selected[0][i] = 1;
                 info->video_codec = avcodec_get_name(p->codec_id);
+                s->video_codec = info->video_codec;
                 info->width = p->width; info->height = p->height;
             }
         }
@@ -163,12 +222,13 @@ MRSession *mr_open(void *opaque, MRReadFn rf, MRSeekFn sf,
             if (!info->audio_codec && audio_codec_allowed(p->codec_id)) {
                 s->selected[audio_k][i] = 1;
                 info->audio_codec = avcodec_get_name(p->codec_id);
+                s->audio_codec = info->audio_codec;
             }
         }
         if (!info->video_codec || (have_audio && !info->audio_codec)
             || (n_in == 2 && !have_audio)) {
             char msg[160];
-            snprintf(msg, sizeof(msg), "unsupported codec video=%s audio=%s",
+            snprintf(msg, sizeof(msg), "阶段=open/codec unsupported codec video=%s audio=%s",
                      info->video_codec ? info->video_codec : (bad_video ? bad_video : "none"),
                      info->audio_codec ? info->audio_codec : (bad_audio ? bad_audio : "none"));
             (void)have_video;
@@ -178,7 +238,23 @@ MRSession *mr_open(void *opaque, MRReadFn rf, MRSeekFn sf,
         }
     }
     if (s->in[0]->duration > 0) info->duration = s->in[0]->duration / (double)AV_TIME_BASE;
-    else info->is_live = 1;
+    else {
+        // HLS/TS 输入 format duration 常为 AV_NOPTS，但流级 duration 可能有
+        // （清单分片时长求和/TS 时间戳推算）；逐流取最大兜底，
+        // 否则宿主总时长恒 0、进度条拉满（真机云初令 0:13/0:00 实锤）
+        double best = 0;
+        for (int k = 0; k < n_in; k++) {
+            for (int i = 0; i < (int)s->in[k]->nb_streams; i++) {
+                AVStream *st = s->in[k]->streams[i];
+                if (st->duration > 0) {
+                    double d = st->duration * av_q2d(st->time_base);
+                    if (d > best) best = d;
+                }
+            }
+        }
+        info->duration = best;
+        if (best <= 0) info->is_live = 1;
+    }
     return s;
 }
 
@@ -296,7 +372,24 @@ static int write_packet(MRSession *s, AVFormatContext *out, int k, int i, AVPack
     s->last_dts[oi] = pkt->dts;
     if (pkt->duration > 0) s->last_dur[oi] = pkt->duration;
     pkt->pos = -1;
-    return av_interleaved_write_frame(out, pkt);
+    // mux 消费 pkt 前先记诊断量：失败包 pts/dts（输出 time_base 秒）+ 产出进度
+    double pts_sec = pkt->pts * av_q2d(os->time_base);
+    double dts_sec = pkt->dts * av_q2d(os->time_base);
+    int ret = av_interleaved_write_frame(out, pkt);
+    if (ret < 0) {
+        if (!s->fail_stage) {
+            s->fail_stage = (s->cur_stage && !strcmp(s->cur_stage, "pump")) ? "pump-write"
+                          : (s->cur_stage ? s->cur_stage : "pump-write");
+            s->fail_rc = ret;
+            s->fail_stream = is->codecpar->codec_type == AVMEDIA_TYPE_VIDEO ? "video" : "audio";
+            s->fail_pts = pts_sec;
+            s->fail_dts = dts_sec;
+        }
+        return ret;
+    }
+    s->packets_written++;
+    if (pts_sec > s->out_seconds) s->out_seconds = pts_sec;
+    return ret;
 }
 
 // 状态只允许 0->1（取消）或 0->2（写/读失败），先到者赢
@@ -353,21 +446,24 @@ static int filter_packet(MRSession *s, AVFormatContext *out, int k, int i,
     AVBSFContext *bsf = s->bsf[k][i];
     if (!bsf) {
         int ret = q ? queue_push(q, k, i, pkt) : write_packet(s, out, k, i, pkt);
+        if (ret < 0) record_fail(s, NULL, ret, k, i, pkt);
         av_packet_unref(pkt);
         return ret;
     }
     int ret = av_bsf_send_packet(bsf, pkt);   // 成功则 pkt 已被 bsf 消费
-    if (ret < 0) { av_packet_unref(pkt); return ret; }
+    if (ret < 0) { record_fail(s, NULL, ret, k, i, pkt); av_packet_unref(pkt); return ret; }
     while ((ret = av_bsf_receive_packet(bsf, outpkt)) == 0) {
         AVStream *os = out->streams[s->stream_map[k][i]];
         if (os->codecpar->extradata_size == 0) {
             int c = capture_extradata(os, outpkt);
-            if (c < 0) { av_packet_unref(outpkt); return c; }
+            if (c < 0) { record_fail(s, NULL, c, k, i, outpkt); av_packet_unref(outpkt); return c; }
         }
         ret = q ? queue_push(q, k, i, outpkt) : write_packet(s, out, k, i, outpkt);
+        if (ret < 0) record_fail(s, NULL, ret, k, i, outpkt);
         av_packet_unref(outpkt);
         if (ret < 0) return ret;
     }
+    if (ret != AVERROR(EAGAIN) && ret != AVERROR_EOF) record_fail(s, NULL, ret, k, i, NULL);
     return ret == AVERROR(EAGAIN) || ret == AVERROR_EOF ? 0 : ret;
 }
 
@@ -376,28 +472,38 @@ static int flush_bsfs(MRSession *s, AVFormatContext *out, int k, AVPacket *outpk
     for (int i = 0; i < 8; i++) {
         if (!s->bsf[k][i] || s->stream_map[k][i] < 0) continue;
         int ret = av_bsf_send_packet(s->bsf[k][i], NULL);
-        if (ret < 0 && ret != AVERROR_EOF) return ret;
+        if (ret < 0 && ret != AVERROR_EOF) { record_fail(s, NULL, ret, k, i, NULL); return ret; }
         while ((ret = av_bsf_receive_packet(s->bsf[k][i], outpkt)) == 0) {
             AVStream *os = out->streams[s->stream_map[k][i]];
             if (os->codecpar->extradata_size == 0) capture_extradata(os, outpkt);
             ret = q ? queue_push(q, k, i, outpkt) : write_packet(s, out, k, i, outpkt);
+            if (ret < 0) record_fail(s, NULL, ret, k, i, outpkt);
             av_packet_unref(outpkt);
             if (ret < 0) return ret;
         }
-        if (ret != AVERROR_EOF && ret != AVERROR(EAGAIN)) return ret;
+        if (ret != AVERROR_EOF && ret != AVERROR(EAGAIN)) {
+            record_fail(s, NULL, ret, k, i, NULL);
+            return ret;
+        }
     }
     return 0;
 }
 
-int mr_pump(MRSession *s, void *write_opaque, MRWriteFn write_fn) {
-    if (!s || !write_fn) return -1;
+int mr_pump(MRSession *s, void *write_opaque, MRWriteFn write_fn, char *err, int err_size) {
+    if (!s || !write_fn) { set_err(err, err_size, "阶段=pump rc=-1 (bad args)"); return -1; }
+    s->cur_stage = "pump-setup";
     AVFormatContext *out = NULL;
     AVPacket *pkt = NULL, *outpkt = NULL;
     Queue q = {0};
     AVPacket *held[2] = { NULL, NULL };  // 分离输入时间戳调度各持一包
     int have_held[2] = { 0, 0 };
     int ret = avformat_alloc_output_context2(&out, NULL, "mp4", NULL);
-    if (ret < 0 || !out) return ret < 0 ? ret : -1;
+    if (ret < 0 || !out) {
+        int rc = ret < 0 ? ret : AVERROR(EINVAL);
+        record_fail(s, "pump-setup", rc, -1, -1, NULL);
+        format_pump_diag(s, rc, err, err_size);
+        return rc;
+    }
     WriteCtx w = { write_opaque, write_fn, 1 };
     uint8_t *buf = av_malloc(65536);
     out->pb = buf ? avio_alloc_context(buf, 65536, 1, &w, NULL, write_cb, NULL) : NULL;
@@ -412,7 +518,7 @@ int mr_pump(MRSession *s, void *write_opaque, MRWriteFn write_fn) {
             if (!os) { ret = AVERROR(ENOMEM); goto done; }
             s->stream_map[k][i] = os->index;
             ret = setup_stream(s, k, i, s->in[k]->streams[i], os);
-            if (ret < 0) goto done;
+            if (ret < 0) { record_fail(s, "pump-setup", ret, k, i, NULL); goto done; }
         }
     }
     // 公共基准：各映射流 start_time 的最小值（统一到 AV_TIME_BASE 比较），
@@ -440,6 +546,7 @@ int mr_pump(MRSession *s, void *write_opaque, MRWriteFn write_fn) {
     // priming：挂了 bsf 且 extradata 仍空的流，先预读到捕获参数集/ASC 再写 header；
     // 预读包入队不丢。捕获不到（EOF/超上限）就 fail-fast，不发坏 init
     ret = 0;
+    s->cur_stage = "priming";
     int priming_reads = 0;
     while (!atomic_load(&s->cancelled) && (active[0] || active[1]) &&
            q.n < 512 && priming_reads < 4096) {
@@ -458,16 +565,18 @@ int mr_pump(MRSession *s, void *write_opaque, MRWriteFn write_fn) {
                 active[k] = 0;
                 if (r == AVERROR_EOF) {
                     r = flush_bsfs(s, out, k, outpkt, &q);
-                    if (r < 0) { set_state(s, 2); ret = r; }
+                    if (r < 0) { record_fail(s, "priming-flush", r, k, -1, NULL); set_state(s, 2); ret = r; }
                 } else if (!atomic_load(&s->cancelled)) {
+                    record_fail(s, "priming-read", r, k, -1, NULL);
                     set_state(s, 2); ret = r;
                 }
                 continue;
             }
             int i = pkt->stream_index;
             if (i < 8 && s->stream_map[k][i] >= 0) {
+                s->cur_stage = "priming-filter";
                 r = filter_packet(s, out, k, i, pkt, outpkt, &q);
-                if (r < 0) { set_state(s, 2); ret = r; }
+                if (r < 0) { record_fail(s, "priming-filter", r, k, i, NULL); set_state(s, 2); ret = r; }
             } else {
                 av_packet_unref(pkt);
             }
@@ -478,6 +587,7 @@ int mr_pump(MRSession *s, void *write_opaque, MRWriteFn write_fn) {
             for (int i = 0; i < 8; i++)
                 if (s->bsf[k][i] && s->stream_map[k][i] >= 0 &&
                     out->streams[s->stream_map[k][i]]->codecpar->extradata_size == 0) {
+                    record_fail(s, "priming-extradata", AVERROR_INVALIDDATA, k, i, NULL);
                     set_state(s, 2);
                     ret = AVERROR_INVALIDDATA;
                 }
@@ -498,14 +608,16 @@ int mr_pump(MRSession *s, void *write_opaque, MRWriteFn write_fn) {
                 ? "frag_keyframe+empty_moov+default_base_moof+delay_moov"
                 : "frag_keyframe+empty_moov+default_base_moof", 0);
     av_dict_set(&opts, "frag_duration", "2000000", 0);
+    s->cur_stage = "write_header";
     ret = avformat_write_header(out, &opts);
     av_dict_free(&opts);
-    if (ret < 0) goto done;
+    if (ret < 0) { record_fail(s, "write_header", ret, -1, -1, NULL); goto done; }
     avio_flush(out->pb);   // in_init 由 write_cb 扫描 moov 写完后翻转
     // 先写 priming 队列，再续泵
+    s->cur_stage = "priming-write";
     for (int j = 0; j < q.n && !atomic_load(&s->cancelled); j++) {
         ret = write_packet(s, out, q.v[j].k, q.v[j].i, q.v[j].pkt);
-        if (ret < 0) { set_state(s, 2); break; }
+        if (ret < 0) { record_fail(s, "priming-write", ret, q.v[j].k, q.v[j].i, NULL); set_state(s, 2); break; }
     }
     avio_flush(out->pb);
     queue_free(&q);
@@ -516,6 +628,7 @@ int mr_pump(MRSession *s, void *write_opaque, MRWriteFn write_fn) {
     // av_interleaved_write_frame 内部队列整集囤包。现每路各持一包，
     // 永远先写时间戳小的一路，两路时间差有界、交织队列有界。
     {
+        s->cur_stage = "pump";
         int eof_pending[2] = { 0, 0 }, flushed[2] = { 0, 0 };
         held[0] = av_packet_alloc();
         held[1] = av_packet_alloc();
@@ -530,6 +643,8 @@ int mr_pump(MRSession *s, void *write_opaque, MRWriteFn write_fn) {
                         active[k] = 0;
                         if (r == AVERROR_EOF) eof_pending[k] = 1;
                         else if (!atomic_load(&s->cancelled)) {
+                            // 中途读失败（供字节断/源站断流）：阶段与已产出量带出
+                            record_fail(s, "pump-read", r, k, -1, NULL);
                             set_state(s, 2); ret = r;  // 读错误不吞成 EOF
                         }
                         break;
@@ -541,7 +656,7 @@ int mr_pump(MRSession *s, void *write_opaque, MRWriteFn write_fn) {
                 if (!have_held[k] && eof_pending[k] && !flushed[k]) {
                     flushed[k] = 1;
                     int r = flush_bsfs(s, out, k, outpkt, NULL);
-                    if (r < 0) { set_state(s, 2); ret = r; }
+                    if (r < 0) { record_fail(s, "pump-flush", r, k, -1, NULL); set_state(s, 2); ret = r; }
                 }
             }
             if (atomic_load(&s->cancelled)) break;
@@ -561,7 +676,7 @@ int mr_pump(MRSession *s, void *write_opaque, MRWriteFn write_fn) {
             int i = held[pick]->stream_index;
             int r = filter_packet(s, out, pick, i, held[pick], outpkt, NULL);
             have_held[pick] = 0;
-            if (r < 0) { set_state(s, 2); ret = r; break; }
+            if (r < 0) { record_fail(s, "pump-filter", r, pick, i, NULL); set_state(s, 2); ret = r; break; }
         }
     }
     if (atomic_load(&s->cancelled) != 2) av_write_trailer(out);
@@ -577,9 +692,16 @@ done:
         if (out->pb) { av_freep(&out->pb->buffer); avio_context_free(&out->pb); }
         avformat_free_context(out);
     }
-    if (atomic_load(&s->cancelled) == 2) return ret < 0 ? ret : -3;
-    if (atomic_load(&s->cancelled) == 1) return -2;
-    return ret;
+    {
+        int rc;
+        if (atomic_load(&s->cancelled) == 2) rc = ret < 0 ? ret : -3;
+        else if (atomic_load(&s->cancelled) == 1) rc = -2;
+        else rc = ret;
+        if (rc < 0 && !s->fail_stage && rc != -2)
+            record_fail(s, NULL, rc, -1, -1, NULL);
+        format_pump_diag(s, rc, err, err_size);
+        return rc;
+    }
 }
 
 void mr_cancel(MRSession *s) {

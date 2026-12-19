@@ -34,6 +34,12 @@ final class NativePiPSession {
 final class NativePlayerCoordinator: NSObject, ObservableObject, AVPictureInPictureControllerDelegate {
     @Published var currentTime = 0
     @Published var totalTime = 0
+    // 宿主已知的真实总时长（重封装 demuxer 探到）：本地 EVENT 清单无 ENDLIST，
+    // AVPlayerItem.duration 为 indefinite，UI 只读它总时长恒 0、进度条拉满
+    // （真机 0:13/0:00 实锤）。knownDuration > 0 时 totalTime 取两者最大。
+    var knownDuration: Double = 0 {
+        didSet { refreshTotalTime() }
+    }
     @Published var isPaused = true
     // AVPlayer 等数据（贴直播边缘/断流）与用户暂停区分：看门狗靠它判卡死，
     // 只看 isPaused 时 waiting 状态永不触发回退，UI 像冻住。
@@ -97,7 +103,8 @@ final class NativePlayerCoordinator: NSObject, ObservableObject, AVPictureInPict
             UserDefaults.standard.object(forKey: SettingsKey.autoPiP) as? Bool ?? true
     }
 
-    func load(url: URL, headers: [String: String], startAt: Double, bufferSeconds: Double, isLive: Bool = false) {
+    func load(url: URL, headers: [String: String], startAt: Double, bufferSeconds: Double, isLive: Bool = false, knownDuration: Double = 0) {
+        self.knownDuration = knownDuration
         isLivePlayback = isLive
         lastBufferSeconds = bufferSeconds
         wantsPlayback = true
@@ -121,7 +128,7 @@ final class NativePlayerCoordinator: NSObject, ObservableObject, AVPictureInPict
         pendingStartAt = startAt
         errorText = nil
         currentTime = 0
-        totalTime = 0
+        totalTime = knownDuration > 0 ? Int(knownDuration) : 0
         naturalSize = .zero
         let asset: AVURLAsset
         if headers.isEmpty {
@@ -189,15 +196,46 @@ final class NativePlayerCoordinator: NSObject, ObservableObject, AVPictureInPict
         play()
     }
 
-    // 重封装 EVENT 清单时长随产出增长：续播等产出超过目标再 seek，不落空
-    private func applyPendingStartAt() {
-        guard pendingStartAt > 5, let item = player.currentItem else { return }
+    // 已产出可 seek 末端（EVENT 清单随产出增长）；规矩 VOD 回总时长，
+    // 探不到回 0。预览钳制/续播重试/跳片头判定共用同一口径。
+    var seekableEnd: Double {
+        guard let item = player.currentItem else { return 0 }
         let total = item.duration.seconds
-        if !total.isFinite || pendingStartAt < total - 10 {
-            let target = pendingStartAt
-            pendingStartAt = 0
-            seek(time: target)
+        if total.isFinite && total > 0 { return total }
+        if let lastRange = item.seekableTimeRanges.last?.timeRangeValue {
+            let end = (lastRange.start + lastRange.duration).seconds
+            if end.isFinite && end > 0 { return end }
         }
+        return 0
+    }
+
+    // 目标是否已在可 seek 范围内（未知范围时不拦，交给 seek 钳制）
+    func canSeek(to target: Double) -> Bool {
+        let end = seekableEnd
+        return end <= 0 || target <= max(0, end - 1)
+    }
+
+    // 重封装 EVENT 清单时长随产出增长：续播等产出超过目标再 seek，不落空。
+    // 旧版 item.duration 非有限就立即 seek 并清 pendingStartAt，seek 被钳到
+    // 已产出边缘后永不重试，续播落在边缘。现产出未追上目标就保留 pending，
+    // updateTimes 每 0.5 秒重试，追上才 seek 并清。
+    private func applyPendingStartAt() {
+        guard pendingStartAt > 5, player.currentItem != nil else { return }
+        let end = seekableEnd
+        if end > 0 && pendingStartAt > max(0, end - 1) { return }
+        let target = pendingStartAt
+        pendingStartAt = 0
+        seek(time: target)
+    }
+
+    private func refreshTotalTime() {
+        let itemTotal: Int = {
+            guard let item = player.currentItem else { return 0 }
+            let total = item.duration.seconds
+            return total.isFinite && total > 0 ? Int(total) : 0
+        }()
+        let newTotal = max(itemTotal, knownDuration > 0 ? Int(knownDuration) : 0)
+        if newTotal != totalTime { totalTime = newTotal }
     }
 
     private func updateTimes() {
@@ -213,7 +251,10 @@ final class NativePlayerCoordinator: NSObject, ObservableObject, AVPictureInPict
         let cur = player.currentTime().seconds
         if cur.isFinite, max(0, Int(cur)) != currentTime { currentTime = max(0, Int(cur)) }
         let total = item.duration.seconds
-        let newTotal = total.isFinite && total > 0 ? Int(total) : 0
+        let itemTotal = total.isFinite && total > 0 ? Int(total) : 0
+        // EVENT 清单 itemTotal 为 0，靠 demuxer knownDuration 显示真实总时长；
+        // 产出完成 ENDLIST 后 itemTotal 追平，取最大不回退
+        let newTotal = max(itemTotal, knownDuration > 0 ? Int(knownDuration) : 0)
         if newTotal != totalTime { totalTime = newTotal }
         if item.presentationSize.width > 0, item.presentationSize != naturalSize {
             naturalSize = item.presentationSize
@@ -353,15 +394,27 @@ final class NativePlayerCoordinator: NSObject, ObservableObject, AVPictureInPict
         loadedHeaders = [:]
         pendingFailureDuringInterruption = false
         load(url: url, headers: headers, startAt: startAt,
-             bufferSeconds: lastBufferSeconds, isLive: isLivePlayback)
+             bufferSeconds: lastBufferSeconds, isLive: isLivePlayback,
+             knownDuration: knownDuration)
     }
 
     func seek(time: TimeInterval) {
-        let target = CMTime(seconds: max(0, time), preferredTimescale: 600)
+        var clamped = max(0, time)
+        if knownDuration > 0 { clamped = min(clamped, knownDuration) }
+        // 重封装 EVENT 清单：只能 seek 到已产出分片范围内，拖到未产出处
+        // AVPlayer 会贴边缘等数据像冻住；按 seekableTimeRanges 末端钳制，
+        // 产出追上后范围自然变大。规矩 VOD 全范围不受影响。
+        // 不以 knownDuration>0 为门：总时长未知（demuxer 没探到）时横滑/
+        // 快进/跳片头同样不许 seek 到未产出处。
+        if let item = player.currentItem, !item.duration.seconds.isFinite {
+            let end = seekableEnd
+            if end > 0 { clamped = min(clamped, max(0, end - 1)) }
+        }
+        let target = CMTime(seconds: clamped, preferredTimescale: 600)
         // 容差 0.5 秒:零容差在 HLS 上要等关键帧精确落点,拖动/快进明显卡顿;0.5 秒内误差无感
         let tolerance = CMTime(seconds: 0.5, preferredTimescale: 600)
         player.seek(to: target, toleranceBefore: tolerance, toleranceAfter: tolerance)
-        currentTime = max(0, Int(time))
+        currentTime = max(0, Int(clamped))
     }
 
     func startPictureInPicture() {
