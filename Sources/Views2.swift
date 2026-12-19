@@ -47,7 +47,7 @@ struct RootView: View {
             TMDBHomeView()
                 .tabItem { Label("首页", systemImage: "house.fill") }
             LibraryView()
-                .tabItem { Label("媒体库", systemImage: "externaldrive.fill") }
+                .tabItem { Label("点播源", systemImage: "externaldrive.fill") }
             WatchlistView()
                 .tabItem { Label("待看", systemImage: "bookmark.fill") }
             SettingsView()
@@ -1085,7 +1085,7 @@ struct TMDBDetailView: View {
                         EpisodeGridSkeleton()
                     }
                     if store.modules.isEmpty {
-                        Text("媒体库还没有模块，先去添加").font(.subheadline).foregroundStyle(.secondary)
+                        Text("点播源还没有模块，先去添加").font(.subheadline).foregroundStyle(.secondary)
                     } else if matches.isEmpty && embyMatches.isEmpty && !matching {
                         HStack(spacing: 12) {
                             Text("没有模块匹配到《\(item.displayTitle)》")

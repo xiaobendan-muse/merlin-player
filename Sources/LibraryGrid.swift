@@ -635,8 +635,8 @@ struct LibraryView: View {
                     }
                 }
             }
-            .navigationTitle("媒体库")
-            .searchable(text: $searchText, prompt: "搜索模块、猫源、Emby")
+            .navigationTitle("点播源")
+            .searchable(text: $searchText, prompt: "查找订阅中的站点")
             .toolbar {
                 // 右上角：滑杆图标=环境变量（照 Hamo），与加号并排；整理桌面在订阅分区头「选择」菜单
                 ToolbarItem(placement: .topBarTrailing) {
@@ -1656,7 +1656,7 @@ struct LibraryView: View {
             Image(systemName: "play.rectangle.on.rectangle.fill")
                 .font(.system(size: 56))
                 .foregroundStyle(Theme.accent)
-            Text("媒体库是空的").font(.title3.bold())
+            Text("点播源是空的").font(.title3.bold())
             Text("添加 Hamo 协议 JS 模块、猫源或 Emby 服务器，\n用 Aether / 重封装内核播放")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
