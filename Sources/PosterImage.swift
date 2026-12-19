@@ -217,15 +217,17 @@ struct PosterImage: View {
             placeholder
         }
     }
+    private func posterImageView(_ ui: UIImage) -> AnyView {
+        AnyView(Image(uiImage: ui).resizable().scaledToFill()
+            .frame(maxWidth: CGFloat.infinity, maxHeight: CGFloat.infinity)
+            .clipped()
+            .contentShape(Rectangle())
+            .transition(.opacity))
+    }
     @ViewBuilder private func lazyGroup(s: String) -> some View {
-        Group {
-            if let lazyData, lazyData.url == s, let ui = UIImage(data: lazyData.data) {
-                Image(uiImage: ui).resizable().scaledToFill()
-                    .frame(maxWidth: CGFloat.infinity, maxHeight: CGFloat.infinity).clipped()
-                    .contentShape(Rectangle())
-                    .transition(.opacity)
-            } else { placeholder }
-        }
+        if let lazyData, lazyData.url == s, let ui = UIImage(data: lazyData.data) {
+            posterImageView(ui)
+        } else { placeholder }
     }
     @ViewBuilder private func proxyBody(s: String, module: JSModule) -> some View {
         lazyGroup(s: s)
@@ -257,10 +259,7 @@ struct PosterImage: View {
     @ViewBuilder private func httpBody(s: String, parsed: (url: URL, headers: [String: String])) -> some View {
         Group {
             if let decodedImage, decodedImage.url == s {
-                Image(uiImage: decodedImage.image).resizable().scaledToFill()
-                    .frame(maxWidth: CGFloat.infinity, maxHeight: CGFloat.infinity).clipped()
-                    .contentShape(Rectangle())
-                    .transition(.opacity)
+                posterImageView(decodedImage.image)
             } else { placeholder }
         }
         .task(id: (module?.id ?? "") + "|" + (baseURL ?? "") + "|" + s) {
