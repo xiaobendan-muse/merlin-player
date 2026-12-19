@@ -3578,6 +3578,8 @@ struct MerlinPlayerView: View {
     var onErrorFallback: (() -> Void)? = nil
     // 重封装重建/干扰恢复时宿主下传的续播位置（>5 优先于进度记录，BUG-21）
     var resumeAt: Double = 0
+    // 内嵌小窗全屏钮：宿主接管开全屏层；nil 时默认旋转方向
+    var onFullscreenTap: (() -> Void)? = nil
     @Environment(\.scenePhase) private var scenePhase
     @State private var skippedIntro = false
     @State private var skippedOutro = false
@@ -3775,7 +3777,7 @@ struct MerlinPlayerView: View {
                 RexOverlay(coordinator: coordinator,
                            title: title, kernel: $kernel,
                            onClose: { closePlayer() },
-                           onFullscreen: { toggleOrientation() },
+                           onFullscreen: { if let onFullscreenTap { onFullscreenTap() } else { toggleOrientation() } },
                            onRotate: { videoRotation = (videoRotation + 90) % 360 },
                            onInteract: { scheduleHide() },
                            onPanel: { kind in
@@ -3964,7 +3966,7 @@ struct MerlinPlayerView: View {
             seekHint = "\(back ? "-" : "+")\(seekSeconds)s  \(fmt(target)) / \(coordinator.totalTime > 0 ? fmt(coordinator.totalTime) : "--:--")"
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { seekHint = nil }
         case "fullscreen":
-            toggleOrientation()
+            if let onFullscreenTap { onFullscreenTap() } else { toggleOrientation() }
         case "off":
             break
         default:

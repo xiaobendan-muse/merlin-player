@@ -1854,6 +1854,7 @@ struct RemuxPlayerView: View {
     var currentVariant: Int = 0
     var onSelectVariant: ((Int) -> Void)? = nil
     var onNext: (() -> Void)? = nil
+    var onFullscreenTap: (() -> Void)? = nil
 
     @State private var session: RemuxSession?
     @State private var localURL: URL?
@@ -1975,7 +1976,8 @@ struct RemuxPlayerView: View {
             failedKernels: failedKernels,
             currentKernelName: "remux",
             onErrorFallback: errorFallback,
-            resumeAt: isLive ? 0 : lastPlayerTime
+            resumeAt: isLive ? 0 : lastPlayerTime,
+            onFullscreenTap: onFullscreenTap
         )
         .ignoresSafeArea()
         .id(localURL.absoluteString)

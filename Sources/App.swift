@@ -1749,7 +1749,7 @@ struct PlayerPage: View {
                 // 这里是选集页，点播放重新进全屏。
                 if (inlineEmbedded || !startFullscreenEnabled) && !showFullscreen {
                     ZStack(alignment: .topTrailing) {
-                        kernelPlayerContent
+                        kernelPlayerContent(inline: true)
                             .frame(maxWidth: .infinity, maxHeight: isLandscape ? .infinity : nil)
                             .aspectRatio(isLandscape ? nil : 16 / 9, contentMode: .fit)
                             .clipped()
@@ -1901,12 +1901,13 @@ struct PlayerPage: View {
         }
         .opacity(didAutoFullscreen && !showFullscreen && !inlineEmbedded ? 0 : 1)
         .fullScreenCover(isPresented: $showFullscreen) {
-            kernelPlayerContent
+            kernelPlayerContent(inline: false)
         }
     ) }
 
     // 内核播放区：内嵌小窗与全屏共用一份，探测/弹幕都在区内，不黑屏全屏等
-    private var kernelPlayerContent: some View {
+    // inline=true 详情小窗：全屏钮开全屏层不旋转；全屏层内全屏钮旋转方向
+    private func kernelPlayerContent(inline: Bool) -> some View {
             ZStack {
                 Color.black.ignoresSafeArea()
                 if let url = currentURL {
@@ -1962,14 +1963,15 @@ struct PlayerPage: View {
                                             currentURL = Self.playURL(v[idx].url)
                                             currentHeaders = v[idx].headers ?? resolved?.headers ?? [:]
                                         },
-                                        onNext: nextEpisodeAction)
+                                        onNext: nextEpisodeAction,
+                                        onFullscreenTap: inline ? { showFullscreen = true } : nil)
                             .ignoresSafeArea()
                             .id("remux" + url.absoluteString + episode.id)
                     } else if useFS {
                         makeFSPlayerTrialView(
                             url: url, headers: currentHeaders,
                             onClose: { OrientationResolver.exitPlayer(); showFullscreen = false },
-                            onFullscreen: { OrientationResolver.toggleFullscreen() },
+                            onFullscreen: { if inline { showFullscreen = true } else { OrientationResolver.toggleFullscreen() } },
                             title: "\(detail.title) · \(episode.name)",
                             episodeNames: source.episodes.map { $0.name },
                             currentEpisode: source.episodes.firstIndex { $0.id == episode.id } ?? 0,
@@ -2043,7 +2045,7 @@ struct PlayerPage: View {
                     } else if (kernel == "aether" || kernel == "auto") && resolved?.audio == nil {
                         makeAetherTrialView(url: url, headers: currentHeaders,
                                             onClose: { OrientationResolver.exitPlayer(); showFullscreen = false },
-                                            onFullscreen: { OrientationResolver.toggleFullscreen() },
+                                            onFullscreen: { if inline { showFullscreen = true } else { OrientationResolver.toggleFullscreen() } },
                                             title: "\(detail.title) · \(episode.name)",
                                             episodeNames: source.episodes.map { $0.name },
                                             currentEpisode: source.episodes.firstIndex { $0.id == episode.id } ?? 0,
@@ -2177,7 +2179,8 @@ struct PlayerPage: View {
                                           } else {
                                               kernel = "aether"
                                           }
-                                      })
+                                      },
+                                      onFullscreenTap: inline ? { showFullscreen = true } : nil)
                         .ignoresSafeArea()
                         .id("fs" + url.absoluteString + kernel + episode.id)
                     }
