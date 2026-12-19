@@ -1898,6 +1898,7 @@ struct SettingsView: View {
     @AppStorage("seekSeconds") private var seekSeconds = 15
     @AppStorage("controlHide") private var controlHide = 5
     @AppStorage("settings.adSkip") private var adSkip = true
+    @AppStorage("settings.autoPlayOnDetail") private var autoPlayOnDetail = false
 
     var body: some View {
         NavigationStack {
@@ -1914,6 +1915,7 @@ struct SettingsView: View {
                     }
                     Toggle("记忆播放进度", isOn: $rememberProgress)
                     Toggle("AdSkip 去广告（清洗 HLS 广告段）", isOn: $adSkip)
+                    Toggle("进入详情自动播放", isOn: $autoPlayOnDetail)
                     Toggle("播放时自动旋转屏幕", isOn: $autoRotate)
                     HStack {
                         Text("播放缓冲")

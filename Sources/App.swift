@@ -1094,6 +1094,7 @@ struct DetailView: View {
     @ObservedObject var watchlist = WatchlistStore.shared
     @EnvironmentObject var store: ModuleStore
     @State private var showSwitchSource = false
+    @State private var autoPlayPresented = false
     @State private var episodeReversed = false
 
     var body: some View {
@@ -1138,6 +1139,16 @@ struct DetailView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .tabBar)
         .edgeSwipeBack()
+        .navigationDestination(isPresented: $autoPlayPresented) {
+            if let detail,
+               detail.sources.indices.contains(sourceIndex),
+               detail.sources[sourceIndex].episodes.indices.contains(episodeIndex) {
+                PlayerPage(module: module, detail: detail,
+                           source: detail.sources[sourceIndex],
+                           episode: detail.sources[sourceIndex].episodes[episodeIndex],
+                           sourceItem: item)
+            }
+        }
         .task { if detail == nil { await load() } }
     }
 
@@ -1570,7 +1581,15 @@ struct DetailView: View {
                 detail = try await host.call("detail", params: p2)
             }
         } catch { self.error = error.localizedDescription }
-        if let detail { restoreSelection(detail) }
+        if let detail {
+            restoreSelection(detail)
+            // 进入详情自动播放（设置开关，默认关）：起播上次进度集/第一条可用线路
+            if UserDefaults.standard.bool(forKey: "settings.autoPlayOnDetail"),
+               detail.sources.indices.contains(sourceIndex),
+               detail.sources[sourceIndex].episodes.indices.contains(episodeIndex) {
+                autoPlayPresented = true
+            }
+        }
         loading = false
     }
 
