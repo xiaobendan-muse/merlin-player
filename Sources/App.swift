@@ -1183,7 +1183,8 @@ struct DetailView: View {
                     }
                     if isAutoPlay(detail) {
                         header(detail)
-                            .frame(height: playerHeight)
+                            // 贴边全宽：显式屏宽，不吃父级留白/安全区横向 inset
+                            .frame(width: UIScreen.main.bounds.width, height: playerHeight)
                             .frame(maxWidth: .infinity, alignment: .top)
                     }
                 }
