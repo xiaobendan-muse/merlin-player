@@ -4481,8 +4481,17 @@ enum OrientationResolver {
         userEnteredFullscreen = shown
         if shown {
             manualOverride = false
-            // 尺寸早已拿到、onChange 不再触发：进全屏当场按已知尺寸自动转
+            inlineMode = false
+            // 尺寸早已拿到、onChange 不再触发：进全屏当场按已知尺寸自动转；
+            // 尺寸未知默认横屏（横屏片放大仍竖屏的根因之一：等尺寸永不转）
             if lastVideoSize.width > 0 { autoRotate(videoSize: lastVideoSize) }
+            else if fullscreenDirection != "portrait" { apply(.landscape) }
+            // fullScreenCover 动画期 requestGeometryUpdate 常被系统吞：延迟重发
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+                guard userEnteredFullscreen else { return }
+                if lastVideoSize.width > 0 { autoRotate(videoSize: lastVideoSize) }
+                else if fullscreenDirection != "portrait" { apply(.landscape) }
+            }
         }
     }
     static func endPlayer(_ token: Int) {
@@ -4514,6 +4523,11 @@ enum OrientationResolver {
             default:
                 apply(lastVideoSize.width > 0 && lastVideoSize.width <= lastVideoSize.height
                       ? .portrait : .landscape)
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+                guard userEnteredFullscreen else { return }
+                if lastVideoSize.width > 0 { autoRotate(videoSize: lastVideoSize) }
+                else if fullscreenDirection != "portrait" { apply(.landscape) }
             }
         }
     }
