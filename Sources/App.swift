@@ -554,7 +554,7 @@ struct ModuleHomeView: View {
 
     var body: some View {
         ZStack {
-            (isLandscape ? Color.black : Theme.bg).ignoresSafeArea()
+            Theme.bg.ignoresSafeArea()
             VStack(spacing: 0) {
                 if (!categories.isEmpty || !effectiveFilters.isEmpty) && !searching {
                     if !categories.isEmpty {
@@ -1740,7 +1740,7 @@ struct PlayerPage: View {
     var body: some View { AnyView(playerPageContent) }
     private var playerPageContent: AnyView { AnyView(
         ZStack {
-            Theme.bg.ignoresSafeArea()
+            (isLandscape ? Color.black : Theme.bg).ignoresSafeArea()
             VStack(spacing: 0) {
                 // 不再放内嵌播放器：旧版退出全屏落回内嵌自动出声。播放只在全屏层，
                 // 这里是选集页，点播放重新进全屏。
