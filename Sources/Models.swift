@@ -142,12 +142,12 @@ extension KeyedDecodingContainer {
 struct Item: Codable, Identifiable, Hashable {
     var id: String
     var title: String
-    enum CodingKeys: String, CodingKey { case id, title, poster, backdrop, summary, status, genres, genre, type, category, ref, aspectRatio }
+    enum CodingKeys: String, CodingKey { case id, title, poster, cover, image, pic, thumbnail, backdrop, summary, status, genres, genre, type, category, ref, aspectRatio }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = c.flexString(.id) ?? UUID().uuidString
         title = c.flexString(.title) ?? ""
-        poster = c.flexString(.poster); backdrop = c.flexString(.backdrop)
+        poster = c.flexString(.poster) ?? c.flexString(.cover) ?? c.flexString(.image) ?? c.flexString(.pic) ?? c.flexString(.thumbnail); backdrop = c.flexString(.backdrop)
         summary = c.flexString(.summary); status = c.flexString(.status)
         genres = c.flexGenres([.genres, .genre, .type, .category])
         ref = try? c.decodeIfPresent(JSONValue.self, forKey: .ref) ?? nil
@@ -234,14 +234,14 @@ struct DetailResult: Codable {
     struct CastMember: Codable, Hashable { var id: String?; var name: String; var avatar: String?; var character: String?; var ref: JSONValue? }
     var sources: [Source]
     enum CodingKeys: String, CodingKey {
-        case id, title, poster, backdrop, previewPoster, summary, year, status, genres, genre, type, category, actors, cast, sources
+        case id, title, poster, cover, image, pic, thumbnail, backdrop, previewPoster, summary, year, status, genres, genre, type, category, actors, cast, sources
         case rating, score, vote_average, doubanRating, douban_score
     }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = c.flexString(.id) ?? ""
         title = c.flexString(.title) ?? ""
-        poster = c.flexString(.poster); backdrop = c.flexString(.backdrop)
+        poster = c.flexString(.poster) ?? c.flexString(.cover) ?? c.flexString(.image) ?? c.flexString(.pic) ?? c.flexString(.thumbnail); backdrop = c.flexString(.backdrop)
         previewPoster = c.flexString(.previewPoster); summary = c.flexString(.summary)
         year = c.flexString(.year); status = c.flexString(.status)
         genres = c.flexGenres([.genres, .genre, .type, .category])

@@ -673,12 +673,12 @@ struct LibraryView: View {
             .navigationDestination(item: $navEntry) { entry in
                 libraryEntryDestination(entry)
             }
-            .fullScreenCover(isPresented: $showImport) { ImportView() }
-            .fullScreenCover(isPresented: $showEnvVars) { EnvVarsView() }
-            .fullScreenCover(isPresented: $showAddEmby) { AddEmbyView() }
-            .fullScreenCover(isPresented: $showAddCat) { AddCatView() }
-            .fullScreenCover(isPresented: $showGlobalSearch) { GlobalSearchView() }
-            .fullScreenCover(item: $configModule) { m in ModuleConfigView(module: m) }
+            .fullScreenCover(isPresented: $showImport) { ImportView().fullScreenBack() }
+            .fullScreenCover(isPresented: $showEnvVars) { EnvVarsView().fullScreenBack() }
+            .fullScreenCover(isPresented: $showAddEmby) { AddEmbyView().fullScreenBack() }
+            .fullScreenCover(isPresented: $showAddCat) { AddCatView().fullScreenBack() }
+            .fullScreenCover(isPresented: $showGlobalSearch) { GlobalSearchView().fullScreenBack() }
+            .fullScreenCover(item: $configModule) { m in ModuleConfigView(module: m).fullScreenBack() }
             .fullScreenCover(isPresented: Binding(get: { openFolderId != nil },
                                          set: { if !$0 { openFolderId = nil } })) {
                 if let folderId = openFolderId {
@@ -1482,7 +1482,7 @@ struct LibraryView: View {
                     libraryEntryDestination(entry)
                 }
             }
-            .fullScreenCover(item: $folderConfigModule) { m in ModuleConfigView(module: m) }
+            .fullScreenCover(item: $folderConfigModule) { m in ModuleConfigView(module: m).fullScreenBack() }
             .alert("文件夹名称", isPresented: $showFolderRename) {
                 TextField("名称", text: $folderRenameText)
                 Button("保存") {

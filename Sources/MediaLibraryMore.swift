@@ -190,7 +190,7 @@ struct MediaLibraryView: View {
                     .accessibilityLabel("文件夹设置")
                 }
             }
-            .fullScreenCover(isPresented: $showAddEmby) { AddEmbyView() }
+            .fullScreenCover(isPresented: $showAddEmby) { AddEmbyView().fullScreenBack() }
             .fullScreenCover(isPresented: $showFolderSettings) {
                 NavigationStack {
                     Form {
@@ -208,6 +208,9 @@ struct MediaLibraryView: View {
                             .font(.caption2).foregroundStyle(.secondary)
                     }
                     .navigationTitle("文件夹设置")
+                    .toolbar { ToolbarItem(placement: .topBarLeading) {
+                        Button { showFolderSettings = false } label: { Image(systemName: "chevron.left") }
+                    } }
                     .navigationBarTitleDisplayMode(.inline)
                 }
                 .presentationDetents([.medium, .large])

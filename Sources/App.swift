@@ -251,6 +251,20 @@ struct FloatingBackButton: View {
     }
 }
 
+// 全屏页统一返回：fullScreenCover 无系统返回/下滑关闭，左上悬浮返回钮
+struct FullScreenBackModifier: ViewModifier {
+    @Environment(\.dismiss) private var dismiss
+    func body(content: Content) -> some View {
+        content.overlay(alignment: .topLeading) {
+            FloatingBackButton { dismiss() }
+                .padding(.leading, 12).padding(.top, 54)
+        }
+    }
+}
+extension View {
+    func fullScreenBack() -> some View { modifier(FullScreenBackModifier()) }
+}
+
 // 播放页阶段加载：黑底+顶栏叉立即显可点+中央菊花+阶段文案（不显标题）；
 // 超时（默认解析 10 秒）显诊断与重试/取消出口，不干等
 struct PlayerLoadingView: View {

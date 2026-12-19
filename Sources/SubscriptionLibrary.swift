@@ -290,7 +290,7 @@ struct SubscriptionDetailView: View {
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
         .fullScreenCover(item: $configModule) { module in
-            ModuleConfigView(module: module)
+            ModuleConfigView(module: module).fullScreenBack()
         }
         .confirmationDialog(
             "删除订阅「\(record.name)」？",

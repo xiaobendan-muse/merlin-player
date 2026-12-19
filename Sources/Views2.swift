@@ -2512,7 +2512,7 @@ struct SettingsView: View {
             .scrollContentBackground(.hidden)
             .background(Theme.bg.ignoresSafeArea())
             .navigationTitle("设置")
-            .fullScreenCover(isPresented: $showSearchScope) { SearchScopeView() }
+            .fullScreenCover(isPresented: $showSearchScope) { SearchScopeView().fullScreenBack() }
         }
     }
 }
@@ -4757,7 +4757,7 @@ struct GlobalSearchView: View {
                     }
                 }
             }
-            .fullScreenCover(isPresented: $showSearchScope) { SearchScopeView() }
+            .fullScreenCover(isPresented: $showSearchScope) { SearchScopeView().fullScreenBack() }
         }
     }
     private func search() async {
