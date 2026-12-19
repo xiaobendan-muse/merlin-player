@@ -2253,15 +2253,12 @@ struct SettingsView: View {
                         }
                     }
                 }
-                Section("缓存") {
-                    Button(role: .destructive) {
-                        PosterImage.clearCaches()
-                        PreloadCache.clearAll()
-                        URLCache.shared.removeAllCachedResponses()
-                        NotificationCenter.default.post(name: Notification.Name("MerlinToast"),
-                                                        object: "缓存已清理")
+                Section("存储空间") {
+                    StorageBarView()
+                    NavigationLink {
+                        LocalCacheView()
                     } label: {
-                        Label("清理图片缓存", systemImage: "trash")
+                        Label("本地缓存", systemImage: "internaldrive")
                     }
                 }
                 Section("首页编排") {
