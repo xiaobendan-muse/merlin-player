@@ -1768,6 +1768,189 @@ struct EnvVarsView: View {
     var body: some View {
         NavigationStack {
             Form {
+                Section("环境变量") {
+                    ForEach(envKeySources, id: \.key) { item in
+                        EnvValueRow(envKey: item.key, sources: item.sources)
+                    }
+                    if envKeySources.isEmpty {
+                        Text("没有模块声明环境变量；导入声明了 env 的模块后这里会出现对应行")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                    Text("这里的行是导入模块声明聚合出来的，不是内置预置；值为空待填，填了只注入声明过的模块。八家网盘 Cookie 在设置 → 网盘页填。")
+                        .font(.caption2).foregroundStyle(.secondary)
+                }
+            }
+            .navigationTitle("环境变量")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { dismiss() }
+                }
+            }
+        }
+    }
+}
+
+// MARK: - 设置
+struct EnvValueRow: View {
+    let envKey: String
+    var sources: [String] = []
+    @State private var value = ""
+    @State private var revealed = false
+    private var hint: String {
+        switch envKey {
+        case "cf_clearance": return "填 Cloudflare cf_clearance Cookie 值（过验证后从浏览器复制）"
+        case "youku": return "填优酷登录 Cookie 整串"
+        case "pan115": return "填 115 登录 Cookie 整串（网盘页填过则不用重复）"
+        case "quark": return "填夸克登录 Cookie 整串（网盘页填过则不用重复）"
+        case "baidu": return "填百度网盘登录 Cookie 整串（网盘页填过则不用重复）"
+        case "netease": return "填网易云登录 Cookie 整串（含 MUSIC_U）"
+        default: return "模块声明的环境变量，空着模块拿到 null；按模块说明填"
+        }
+    }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text(envKey).font(.subheadline.bold())
+                Spacer()
+                if value.isEmpty {
+                    Text("未填").font(.caption).foregroundStyle(.orange)
+                }
+                Button {
+                    revealed.toggle()
+                } label: {
+                    Image(systemName: revealed ? "eye.slash" : "eye")
+                        .font(.caption)
+                }
+                .buttonStyle(.borderless)
+            }
+            if revealed {
+                TextField(hint, text: $value)
+                    .font(.footnote)
+                    .textInputAutocapitalization(.never).autocorrectionDisabled()
+            } else {
+                SecureField(hint, text: $value)
+                    .font(.footnote)
+                    .textInputAutocapitalization(.never).autocorrectionDisabled()
+            }
+            Text(sources.isEmpty ? "来源：模块声明" : "来源：\(sources.joined(separator: "、")) 声明")
+                .font(.caption2).foregroundStyle(.secondary)
+            if value.isEmpty {
+                Text(hint).font(.caption2).foregroundStyle(.secondary)
+            }
+        }
+        .onAppear { value = UserDefaults.standard.string(forKey: "env.custom.\(envKey)") ?? "" }
+        .onChange(of: value) { UserDefaults.standard.set($0, forKey: "env.custom.\(envKey)") }
+    }
+}
+
+struct MatchToggleRow: View {
+    let title: String
+    let key: String
+    @State private var on = true
+    var body: some View {
+        Toggle(title, isOn: $on)
+            .onAppear { on = UserDefaults.standard.object(forKey: key) as? Bool ?? true }
+            .onChange(of: on) { UserDefaults.standard.set($0, forKey: key) }
+    }
+}
+
+struct SettingsView: View {
+    @EnvironmentObject var store: ModuleStore
+    private var matchModulesList: [JSModule] { store.modules }
+    private var matchEnabledCount: Int {
+        let emby = (UserDefaults.standard.object(forKey: "match.emby") as? Bool ?? true) ? 1 : 0
+        return emby + matchModulesList.filter {
+            UserDefaults.standard.object(forKey: "match.module.\($0.id)") as? Bool ?? true
+        }.count
+    }
+    // 环境变量行 = 导入模块 env 声明聚合（custom.* 与非网盘 cookies.*），
+    // 不是宿主预置；八家网盘 cookies.* 在网盘页填，不在这里重复。
+    private var envKeySources: [(key: String, sources: [String])] {
+        let netdisk: Set<String> = ["uc", "xunlei", "quark", "baidu", "aliyun", "ali",
+                                    "pan115", "pan123", "123", "tianyi", "189"]
+        var map: [String: [String]] = [:]
+        for m in store.modules {
+            for p in m.envPaths ?? [] {
+                let parts = p.split(separator: ".", maxSplits: 1).map(String.init)
+                guard parts.count == 2 else { continue }
+                if parts[0] == "cookies" && netdisk.contains(parts[1]) { continue }
+                if !(map[parts[1]] ?? []).contains(m.name) {
+                    map[parts[1], default: []].append(m.name)
+                }
+            }
+        }
+        return map.keys.sorted().map { ($0, map[$0] ?? []) }
+    }
+    private func creditRow(_ name: String, _ desc: String, _ link: String?) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack {
+                Text(name)
+                Spacer()
+                if let link { Text(link).font(.footnote).foregroundStyle(.secondary) }
+            }
+            Text(desc).font(.footnote).foregroundStyle(.secondary)
+        }
+    }
+    @AppStorage(SettingsKey.tmdbKey) private var tmdbKey = ""
+    @AppStorage(SettingsKey.defaultRate) private var defaultRate = 1.0
+    @AppStorage(SettingsKey.aspectFill) private var aspectFill = false
+    @AppStorage(SettingsKey.rememberProgress) private var rememberProgress = true
+    @AppStorage(SettingsKey.autoRotate) private var autoRotate = true
+    @AppStorage(SettingsKey.bufferSeconds) private var bufferSeconds = 60.0
+    @AppStorage(SettingsKey.autoPiP) private var autoPiP = true
+    @AppStorage("danmakuOn") private var danmakuOn = true
+    @AppStorage("showShortcuts") private var showShortcuts = false
+    @AppStorage("seekSeconds") private var seekSeconds = 15
+    @AppStorage("controlHide") private var controlHide = 5
+    @AppStorage("settings.adSkip") private var adSkip = true
+    @AppStorage("settings.autoPlayOnDetail") private var autoPlayOnDetail = false
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("播放") {
+                    Picker("默认播放倍速", selection: $defaultRate) {
+                        ForEach([0.5, 0.75, 1.0, 1.25, 1.5, 2.0], id: \.self) { r in
+                            Text(r == 1.0 ? "1×" : String(format: "%g×", r)).tag(r)
+                        }
+                    }
+                    Picker("默认画面模式", selection: $aspectFill) {
+                        Text("适应").tag(false)
+                        Text("填充").tag(true)
+                    }
+                    Toggle("记忆播放进度", isOn: $rememberProgress)
+                    Toggle("AdSkip 去广告（清洗 HLS 广告段）", isOn: $adSkip)
+                    Toggle("进入详情自动播放", isOn: $autoPlayOnDetail)
+                    Toggle("播放时自动旋转屏幕", isOn: $autoRotate)
+                    HStack {
+                        Text("播放缓冲")
+                        Spacer()
+                        Text("\(Int(bufferSeconds)) 秒").foregroundStyle(.secondary)
+                    }
+                    Slider(value: $bufferSeconds, in: 5...120, step: 5)
+                }
+                Section("后台播放") {
+                    Toggle("弹幕", isOn: $danmakuOn)
+                    Toggle("显示快捷按钮", isOn: $showShortcuts)
+                    Stepper("快进/快退 \(seekSeconds) 秒", value: $seekSeconds, in: 5...60, step: 5)
+                    Stepper("控制栏自动隐藏 \(controlHide) 秒", value: $controlHide, in: 2...15)
+                    Toggle("自动画中画", isOn: $autoPiP)
+                }
+                Section("缓存") {
+                    Button(role: .destructive) {
+                        PosterImage.clearCaches()
+                        PreloadCache.clearAll()
+                        URLCache.shared.removeAllCachedResponses()
+                        NotificationCenter.default.post(name: Notification.Name("MerlinToast"),
+                                                        object: "缓存已清理")
+                    } label: {
+                        Label("清理图片缓存", systemImage: "trash")
+                    }
+                }
+                Section("首页编排") {
+                    NavigationLink("分区排序与显隐") { HomeLayoutView() }
+                }
                 Section("模块") {
                     NavigationLink {
                         EnvVarsView()
@@ -1780,6 +1963,10 @@ struct EnvVarsView: View {
                     }
                     NavigationLink {
                         Form {
+                            Section {
+                                Text("自动匹配是给首页 TMDB 详情页用的：打开一部片时，自动去开着的模块和 Emby 里搜同名资源挂到详情页「资源」区。关掉某个模块，它就不参与这种自动搜索（点播源里手动进模块不受影响，全局搜索也不受影响）。模块多时关掉慢的/不常用的，详情页出资源更快。")
+                                    .font(.footnote).foregroundStyle(.secondary)
+                            }
                             Section("自动匹配") {
                                 MatchToggleRow(title: "Emby", key: "match.emby")
                                 ForEach(matchModulesList) { m in
@@ -1796,7 +1983,6 @@ struct EnvVarsView: View {
                             Text("\(matchEnabledCount) 个开启").foregroundStyle(.secondary)
                         }
                     }
-                }
                 }
                 Section("TMDB") {
                     TextField("TMDB API Key（首页海报必填）", text: $tmdbKey)
