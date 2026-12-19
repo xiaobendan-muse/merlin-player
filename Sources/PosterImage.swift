@@ -204,18 +204,21 @@ struct PosterImage: View {
             failedURL = s
         }
     }
-    @ViewBuilder private var mainBody: some View {
-        if let s = normalized, s.hasPrefix("fengproxy://"), let module {
-            proxyBody(s: s, module: module)
-        } else if let s = normalized, s.hasPrefix("image://"), let module {
-            lazyBody(s: s, module: module)
-        } else if let s = normalized, s.hasPrefix("data:image") {
-            dataBody(s: s)
-        } else if let s = normalized, let parsed = Self.parse(s, baseURL: baseURL) {
-            httpBody(s: s, url: parsed.url, headers: parsed.headers)
-        } else {
-            placeholder
+    private var mainBody: AnyView {
+        guard let s = normalized else { return AnyView(placeholder) }
+        if s.hasPrefix("fengproxy://"), let module {
+            return AnyView(proxyBody(s: s, module: module))
         }
+        if s.hasPrefix("image://"), let module {
+            return AnyView(lazyBody(s: s, module: module))
+        }
+        if s.hasPrefix("data:image") {
+            return AnyView(dataBody(s: s))
+        }
+        if let parsed = Self.parse(s, baseURL: baseURL) {
+            return AnyView(httpBody(s: s, url: parsed.url, headers: parsed.headers))
+        }
+        return AnyView(placeholder)
     }
     private func posterImageView(_ ui: UIImage) -> AnyView {
         AnyView(Image(uiImage: ui).resizable().scaledToFill()
@@ -224,10 +227,11 @@ struct PosterImage: View {
             .contentShape(Rectangle())
             .transition(.opacity))
     }
-    @ViewBuilder private func lazyGroup(s: String) -> some View {
+    private func lazyGroup(s: String) -> AnyView {
         if let lazyData, lazyData.url == s, let ui = UIImage(data: lazyData.data) {
-            posterImageView(ui)
-        } else { placeholder }
+            return posterImageView(ui)
+        }
+        return AnyView(placeholder)
     }
     @ViewBuilder private func proxyBody(s: String, module: JSModule) -> some View {
         lazyGroup(s: s)
@@ -256,15 +260,17 @@ struct PosterImage: View {
                 }
             }
     }
-    @ViewBuilder private func httpBody(s: String, url: URL, headers: [String: String]) -> some View {
-        Group {
-            if let decodedImage, decodedImage.url == s {
-                posterImageView(decodedImage.image)
-            } else { placeholder }
+    private func httpBody(s: String, url: URL, headers: [String: String]) -> AnyView {
+        let content: AnyView
+        if let decodedImage, decodedImage.url == s {
+            content = posterImageView(decodedImage.image)
+        } else {
+            content = AnyView(placeholder)
         }
-        .task(id: (module?.id ?? "") + "|" + (baseURL ?? "") + "|" + s) {
+        return AnyView(content.task(
+            id: (module?.id ?? "") + "|" + (baseURL ?? "") + "|" + s) {
             await loadHTTPImage(s: s, parsed: (url: url, headers: headers))
-        }
+        })
     }
     private var placeholder: some View {
         ZStack {
