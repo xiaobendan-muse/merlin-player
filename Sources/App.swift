@@ -236,10 +236,24 @@ struct EpisodeGridSkeleton: View {
     }
 }
 
-// 播放页阶段加载：黑底+顶栏叉/标题立即显可点+中央菊花+阶段文案；
+// 详情悬浮返回钮（映匣形态）：圆钮悬在背景图上，不占系统顶栏整条
+struct FloatingBackButton: View {
+    let action: () -> Void
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "chevron.left").font(.headline.bold())
+                .foregroundStyle(.white)
+                .frame(width: 44, height: 44)
+                .background(.ultraThinMaterial, in: Circle())
+        }
+        .buttonStyle(PressableButtonStyle())
+        .accessibilityLabel("返回")
+    }
+}
+
+// 播放页阶段加载：黑底+顶栏叉立即显可点+中央菊花+阶段文案（不显标题）；
 // 超时（默认解析 10 秒）显诊断与重试/取消出口，不干等
 struct PlayerLoadingView: View {
-    let title: String
     let stage: String
     var timeout: Double = 10
     var onCancel: (() -> Void)? = nil
@@ -263,8 +277,6 @@ struct PlayerLoadingView: View {
                         .buttonStyle(PressableButtonStyle())
                         .accessibilityLabel("关闭")
                     }
-                    Text(title).font(.headline).foregroundStyle(.white)
-                        .lineLimit(1)
                     Spacer(minLength: 0)
                 }
                 .padding(.horizontal, 16)
@@ -1159,19 +1171,14 @@ struct DetailView: View {
                         }
                     }
                 }
-                .ignoresSafeArea(edges: .top)
+                // 自动播放：不忽略安全区，播放窗紧贴状态栏下、无留白垫条；
+                // 不自动播放：背景大图沉浸到顶，返回钮悬浮在图上
+                .ignoresSafeArea(edges: isAutoPlay(detail) ? [] : .top)
                 .overlay(alignment: .topLeading) {
-                    // 自动播放时播放器自带返回，不再叠一个；无播放窗时悬浮在背景图上
                     if !isAutoPlay(detail) {
-                    Button { dismissDetail() } label: {
-                        Image(systemName: "chevron.left").font(.headline.bold())
-                            .foregroundStyle(.white)
-                            .frame(width: 44, height: 44)
-                            .background(.ultraThinMaterial, in: Circle())
-                    }
-                    .padding(.leading, 12)
-                    .padding(.top, 54)
-                    .accessibilityLabel("返回")
+                        FloatingBackButton { dismissDetail() }
+                            .padding(.leading, 12)
+                            .padding(.top, 54)
                     }
                 }
             } else if let error {
@@ -1206,7 +1213,6 @@ struct DetailView: View {
                            source: d.sources[sourceIndex],
                            episode: d.sources[sourceIndex].episodes[episodeIndex],
                            sourceItem: item, inlineEmbedded: true)
-                    .padding(.top, 50)
                     .background(Color.black)
             )
         }
@@ -1768,13 +1774,10 @@ struct PlayerPage: View {
     var body: some View { AnyView(playerPageContent) }
     private var playerPageContent: AnyView { AnyView(
         GeometryReader { geo in
-        ZStack {
-            (isLandscape ? Color.black : Theme.bg).ignoresSafeArea()
+        // 顶对齐：旧版 ZStack 默认居中，内嵌小窗被撑到屏幕中段、上下留白
+        ZStack(alignment: .top) {
+            Color.black.ignoresSafeArea()
             VStack(spacing: 0) {
-                // 播放窗顶到状态栏下：内部安全区不再撑一条白空，状态栏区黑底
-                if !inlineEmbedded && !showFullscreen && !isLandscape {
-                    Color.black.frame(height: min(geo.safeAreaInsets.top, 54))
-                }
                 // 小窗播放（映匣形态）：全屏只由全屏钮触发，退全屏回小窗
                 if !showFullscreen {
                     // 全屏钮用播放器自带的，不再外层叠一个重复钮
@@ -1854,28 +1857,18 @@ struct PlayerPage: View {
                 .frame(height: inlineEmbedded ? 0 : nil)
                 .opacity(inlineEmbedded ? 0 : 1)
                 .clipped()
+                .background(Theme.bg)
                 }
             }
+            // 内嵌小窗高度锁 16:9，不再被 GeometryReader 撑满详情页上半截留白；
+            // 加载/报错时只留加载页自带叉钮，外层不再叠一个返回钮重复
+            .frame(height: inlineEmbedded && !isLandscape ? geo.size.width * 9 / 16 : nil)
         }
         .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden(true)
         .toolbar(.hidden, for: .tabBar)
         .toolbar(.hidden, for: .navigationBar)
-        .overlay(alignment: .topLeading) {
-            // 返回悬浮，播放窗顶到状态栏下不占整条；内嵌时详情页已有返回
-            if !inlineEmbedded && !showFullscreen && currentURL == nil {
-                Button { dismissPage() } label: {
-                    Image(systemName: "chevron.left").font(.headline.bold())
-                        .foregroundStyle(.white)
-                        .frame(width: 44, height: 44)
-                        .background(.ultraThinMaterial, in: Circle())
-                }
-                .padding(.leading, 12)
-                .padding(.top, 8)
-                .accessibilityLabel("返回")
-            }
-        }
         .task {
             HistoryStore.shared.record(id: "\(module.id)|\(detail.id)",
                                        title: "\(detail.title) · \(episode.name)",
@@ -1896,14 +1889,15 @@ struct PlayerPage: View {
             if !showFullscreen { OrientationResolver.exitPlayer() }
         }
         .onChange(of: showFullscreen) { shown in
-            // 退全屏回小窗竖屏继续播（映匣形态），不退出页面
+            // 退全屏回小窗竖屏继续播（映匣形态），不退出页面；
+            // 全屏层内才允许按全屏方向自动旋转，小窗绝不自动横屏
             OrientationResolver.inlineMode = !shown
+            OrientationResolver.setFullscreenCover(shown)
             if !shown { OrientationResolver.exitPlayer() }
         }
         .fullScreenCover(isPresented: $showFullscreen) {
             kernelPlayerContent(inline: false)
         }
-        .ignoresSafeArea(edges: .top)
         }
     ) }
 
@@ -1920,8 +1914,7 @@ struct PlayerPage: View {
                 Color.black.ignoresSafeArea()
                 if let url = currentURL {
                     if probePending {
-                        PlayerLoadingView(title: "\(detail.title) · \(episode.name)",
-                                          stage: "探测流形态…", timeout: 8,
+                        PlayerLoadingView(stage: "探测流形态…", timeout: 8,
                                           onCancel: { closePlayerPage() },
                                           extraActionLabel: "跳过探测直接播",
                                           onExtraAction: { probeDoneURL = url.absoluteString })
@@ -2210,8 +2203,7 @@ struct PlayerPage: View {
                     }
                 } else {
                     // 解析不等转场：进全屏立即显阶段，>10 秒出诊断+重试（BUG-22）
-                    PlayerLoadingView(title: "\(detail.title) · \(episode.name)",
-                                      stage: "解析地址…", timeout: 10,
+                    PlayerLoadingView(stage: "解析地址…", timeout: 10,
                                       onCancel: { closePlayerPage() },
                                       onRetry: { Task { await resolve() } })
                 }

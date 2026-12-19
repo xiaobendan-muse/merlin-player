@@ -841,6 +841,7 @@ struct CatDetailView: View {
     let base: String
     let site: CatSite
     let item: CatItem
+    @Environment(\.dismiss) private var dismissDetail
     @State private var detail: CatItem?
     @State private var playURL: String?
     @State private var playHeaders: [String: String] = [:]
@@ -877,7 +878,8 @@ struct CatDetailView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 ZStack(alignment: .bottom) {
-                    Color.clear.aspectRatio(16 / 9, contentMode: .fit)
+                    // 背景加大占大半屏（与模块/TMDB/Emby 详情同规格），不再 16:9 小图
+                    Color.clear.frame(height: UIScreen.main.bounds.height * 0.62)
                         .overlay { PosterImage(urlString: effectivePic, baseURL: base) }
                         .clipped()
                     LinearGradient(colors: [.clear, Theme.bg.opacity(0.55), Theme.bg],
@@ -929,8 +931,16 @@ struct CatDetailView: View {
         }
         .background(Theme.bg.ignoresSafeArea())
         .ignoresSafeArea(edges: .top)
+        .overlay(alignment: .topLeading) {
+            FloatingBackButton { dismissDetail() }
+                .padding(.leading, 12)
+                .padding(.top, 54)
+        }
         .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
+        .navigationBarBackButtonHidden(true)
+        .toolbar(.hidden, for: .tabBar)
+        .toolbar(.hidden, for: .navigationBar)
         .edgeSwipeBack()
         .task { if detail == nil { await loadDetail() } }
         .fullScreenCover(item: Binding(
@@ -942,7 +952,7 @@ struct CatDetailView: View {
             set: { if $0 == nil { playURL = nil; resolvingTitle = nil; resolveGen += 1 } })) { p in
             if p.url.isEmpty {
                 // 点击同帧转场到解析页：阶段文案+超时诊断+重试/取消，地址回来原位换播放器
-                PlayerLoadingView(title: p.title, stage: "解析地址…", timeout: 10,
+                PlayerLoadingView(stage: "解析地址…", timeout: 10,
                                   onCancel: { resolvingTitle = nil; resolveGen += 1 },
                                   onRetry: { if let ep = resolvingEp { beginPlay(ep, force: true) } })
             } else {

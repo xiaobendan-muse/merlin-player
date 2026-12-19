@@ -1057,6 +1057,7 @@ struct SourceHomeView: View {
 
 struct TMDBDetailView: View {
     let item: TMDBItem
+    @Environment(\.dismiss) private var dismissDetail
     @EnvironmentObject var store: ModuleStore
     @EnvironmentObject var embyStore: EmbyStore
     @ObservedObject var watchlist = WatchlistStore.shared
@@ -1278,9 +1279,16 @@ struct TMDBDetailView: View {
         }
         .background(Theme.bg.ignoresSafeArea())
         .ignoresSafeArea(edges: .top)
+        .overlay(alignment: .topLeading) {
+            FloatingBackButton { dismissDetail() }
+                .padding(.leading, 12)
+                .padding(.top, 54)
+        }
         .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
+        .navigationBarBackButtonHidden(true)
         .toolbar(.hidden, for: .tabBar)
+        .toolbar(.hidden, for: .navigationBar)
         .edgeSwipeBack()
         .task {
             // 进页即匹配（Emby 与模块并行），点集只定位不再重搜
@@ -2770,6 +2778,7 @@ struct EmbyDirectPlayView: View {
 struct EmbyDetailView: View {
     let server: EmbyServer
     let item: EmbyItem
+    @Environment(\.dismiss) private var dismissDetail
     var focusSeason: Int? = nil
     var focusEpisode: Int? = nil
     @State private var episodes: [EmbyItem] = []
@@ -3008,9 +3017,16 @@ struct EmbyDetailView: View {
         }
         .background(Theme.bg.ignoresSafeArea())
         .ignoresSafeArea(edges: .top)
+        .overlay(alignment: .topLeading) {
+            FloatingBackButton { dismissDetail() }
+                .padding(.leading, 12)
+                .padding(.top, 54)
+        }
         .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
+        .navigationBarBackButtonHidden(true)
         .toolbar(.hidden, for: .tabBar)
+        .toolbar(.hidden, for: .navigationBar)
         .edgeSwipeBack()
         .task { await loadEpisodes() }
     }
@@ -3279,11 +3295,11 @@ struct DirectPlayerPage: View {
         ZStack {
             Color.black.ignoresSafeArea()
             if resolveInitialURL != nil && !initialResolved {
-                PlayerLoadingView(title: activeTitle, stage: initialDiag.isEmpty ? "向服务器取流…" : initialDiag,
+                PlayerLoadingView(stage: initialDiag.isEmpty ? "向服务器取流…" : initialDiag,
                                   timeout: 15, onCancel: { OrientationResolver.exitPlayer(); dismiss() })
             } else if let url = validURL {
                 if probePending {
-                    PlayerLoadingView(title: activeTitle, stage: "探测流形态…", timeout: 8,
+                    PlayerLoadingView(stage: "探测流形态…", timeout: 8,
                                       onCancel: { OrientationResolver.exitPlayer(); dismiss() },
                                       extraActionLabel: "跳过探测直接播",
                                       onExtraAction: { probeDoneURL = activeURL })
@@ -3507,7 +3523,11 @@ struct DirectPlayerPage: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .tabBar)
         .toolbar(.hidden, for: .navigationBar)
-        .onAppear { recordHistory(ep: curEp) }
+        .onAppear {
+            // Emby/猫源/网盘直达播放页先锁竖屏，点全屏钮才横屏，不自动跳横屏
+            OrientationResolver.beginDirectPlayer()
+            recordHistory(ep: curEp)
+        }
         .task {
             guard let resolveInitialURL, !initialResolved else { return }
             do {
@@ -4348,6 +4368,9 @@ enum OrientationResolver {
     private static var lastVideoSize: CGSize = .zero
     // 详情内嵌小窗：锁竖屏、禁止自动横屏；进全屏层由宿主清掉
     static var inlineMode = false
+    // 用户点全屏钮/进全屏层后才算全屏态：此前拿到视频尺寸绝不自动横屏
+    // （Emby/猫源直达页旧版一拿到尺寸就自动旋转跳横屏）
+    private(set) static var userEnteredFullscreen = false
     // 设置「全屏方向」：auto 按视频横竖、landscape 恒横、portrait 恒竖
     static var fullscreenDirection: String {
         UserDefaults.standard.string(forKey: SettingsKey.fullscreenDirection) ?? "auto"
@@ -4363,14 +4386,26 @@ enum OrientationResolver {
     static func beginPlayer(isLive: Bool) -> Int {
         generation += 1
         currentGeneration = generation
-        manualOverride = false
-        // 内嵌小窗锁竖屏；直播锁竖屏；点播全屏解锁靠转手机/全屏按钮
-        if inlineMode {
-            apply(.portrait)
-        } else {
-            apply(isLive ? .portrait : .allButUpsideDown, request: isLive)
+        if userEnteredFullscreen {
+            // 全屏中切内核/切集重建视图：保持当前方向，不踢回竖屏
+            return generation
         }
+        manualOverride = false
+        // 小窗/直达页/直播一律先锁竖屏，横屏只由全屏钮触发
+        apply(.portrait)
         return generation
+    }
+    // 直达播放页（Emby/猫源/网盘）进页：清全屏态、锁竖屏
+    static func beginDirectPlayer() {
+        inlineMode = false
+        userEnteredFullscreen = false
+        manualOverride = false
+        apply(.portrait)
+    }
+    // 模块详情全屏层开/关：开才允许按全屏方向自动旋转
+    static func setFullscreenCover(_ shown: Bool) {
+        userEnteredFullscreen = shown
+        if shown { manualOverride = false }
     }
     static func endPlayer(_ token: Int) {
         guard token != 0, token == currentGeneration else { return }
@@ -4380,14 +4415,27 @@ enum OrientationResolver {
         generation += 1
         currentGeneration = generation
         manualOverride = false
+        userEnteredFullscreen = false
         apply(.portrait)
     }
     static func toggleFullscreen() {
-        // 手动旋转按钮恒翻转（映匣口径：旋转钮仍可旋转正在播放的视频）；
-        // 「全屏方向」只管自动进全屏的方向，见 autoRotate。
+        // 全屏钮是进横屏的唯一入口：进全屏按「全屏方向」设置转，
+        // 再点退回竖屏小窗态（映匣口径：旋转钮仍可旋转正在播放的视频）
         manualOverride = true
         inlineMode = false
-        apply(isLandscape ? .portrait : .landscape)
+        if userEnteredFullscreen {
+            userEnteredFullscreen = false
+            apply(.portrait)
+        } else {
+            userEnteredFullscreen = true
+            switch fullscreenDirection {
+            case "landscape": apply(.landscape)
+            case "portrait": apply(.portrait)
+            default:
+                apply(lastVideoSize.width > 0 && lastVideoSize.width <= lastVideoSize.height
+                      ? .portrait : .landscape)
+            }
+        }
     }
     static func autoRotate(videoSize: CGSize) {
         guard !manualOverride, videoSize.width > 0, videoSize.height > 0 else { return }
@@ -4402,8 +4450,9 @@ enum OrientationResolver {
     // 明确选横/竖是显式指令，不受旧开关影响。
     static func autoRotateIfEnabled(videoSize: CGSize, isLive: Bool) {
         if videoSize.width > 0 { lastVideoSize = videoSize }
-        // 内嵌小窗绝不自动横屏（真机：详情小窗被顶栏挡+自动横屏）
-        guard !isLive, !inlineMode else { return }
+        // 没点全屏钮绝不自动横屏：小窗与 Emby/猫源直达页都先竖屏播，
+        // 只有用户已进全屏态才按全屏方向跟视频尺寸转
+        guard !isLive, !inlineMode, userEnteredFullscreen else { return }
         if fullscreenDirection == "auto",
            !(UserDefaults.standard.object(forKey: SettingsKey.autoRotate) as? Bool ?? true) {
             return

@@ -368,8 +368,9 @@ private struct FSPlayerTrialView: View {
             Spacer()
             centerControls
             Spacer()
-            if !isLive { progressBar }
+            // 与 Aether/原生同序：底栏在前、进度条贴底，切内核控件不上下跳
             bottomBar
+            if !isLive { progressBar }
         }
         .padding(.top, max(12, geo.safeAreaInsets.top + 4))
         .padding(.bottom, max(12, geo.safeAreaInsets.bottom + 4))
