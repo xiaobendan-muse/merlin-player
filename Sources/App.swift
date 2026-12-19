@@ -1184,12 +1184,13 @@ struct DetailView: View {
             })
         }
         return AnyView(ZStack(alignment: .bottom) {
-            Color.clear.aspectRatio(16 / 9, contentMode: .fit)
+            // 沉浸式大背景：高度加大到 460，标题压图下沿、渐变过渡到页面底色
+            Color.clear.frame(height: 460)
                 .overlay {
                     PosterImage(urlString: item.backdrop ?? d.backdrop ?? d.poster ?? item.poster, module: module)
                 }
                 .clipped()
-            LinearGradient(colors: [.clear, Theme.bg.opacity(0.55), Theme.bg],
+            LinearGradient(colors: [.clear, .clear, Theme.bg.opacity(0.55), Theme.bg],
                            startPoint: .top, endPoint: .bottom)
             VStack(spacing: 10) {
                 Text(d.title)
