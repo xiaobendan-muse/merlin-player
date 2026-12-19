@@ -1436,8 +1436,7 @@ struct DetailView: View {
                                                 .frame(width: 76, height: 76)
                                                 .clipShape(Circle())
                                         } else {
-                                            Image(systemName: "person.fill")
-                                                .font(.title2).foregroundStyle(.gray.opacity(0.5))
+                                            CastInitialAvatar(name: name)
                                         }
                                     }
                                     Text(name).font(.caption).foregroundStyle(.primary)

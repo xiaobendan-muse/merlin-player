@@ -753,6 +753,24 @@ enum EpisodeMatcher {
 // 四详情共用资源卡：短名宽 200 名称 2 行；长资源名（长集文件名带
 // HDR/音轨/字幕后缀）单独占一行整行显示不截尾（映匣 1.7.7(95) 同口径，
 // 用户令并进 1.1.20）——卡加宽到 340、三段文字不限行数，末尾信息看得清
+// 演职无头像：名字首字 + 按名字哈希的彩色圆底（不用灰占位）
+struct CastInitialAvatar: View {
+    let name: String
+    var size: CGFloat = 76
+    private var color: Color {
+        let palette: [Color] = [.orange, .blue, .purple, .teal, .pink, .indigo, .green, .red]
+        let hash = name.unicodeScalars.reduce(0) { $0 + Int($1.value) }
+        return palette[abs(hash) % palette.count]
+    }
+    var body: some View {
+        Text(String(name.prefix(1)))
+            .font(.system(size: size * 0.42, weight: .bold))
+            .foregroundStyle(.white)
+            .frame(width: size, height: size)
+            .background(color, in: Circle())
+    }
+}
+
 struct DetailResourceCard: View {
     var icon: String = "puzzlepiece.extension.fill"
     var title: String
@@ -764,9 +782,22 @@ struct DetailResourceCard: View {
     private var formatBadges: [String] {
         QualityBucket.badges(badgeText ?? (subtitle + " " + detail))
     }
-    // 任一段超长即长名卡：阈值按 200 宽 2 行约容 28 字估，超了必截尾
+    // 线路名去重：subtitle/detail/title 段落重复只显一遍
+    // （如 subtitle=无广①、detail=无广① · 第01集 → detail 只剩第01集）
+    private var cleanSubtitle: String {
+        subtitle == title ? "" : subtitle
+    }
+    private var cleanDetail: String {
+        let seen: Set<String> = [title, subtitle]
+        let parts = detail.components(separatedBy: " · ")
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty && !seen.contains($0) }
+        var uniq: [String] = []
+        for part in parts where !uniq.contains(part) { uniq.append(part) }
+        return uniq.joined(separator: " · ")
+    }
     private var isLongName: Bool {
-        max(title.count, subtitle.count, detail.count) > 28
+        max(title.count, cleanSubtitle.count, cleanDetail.count) > 28
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -791,22 +822,22 @@ struct DetailResourceCard: View {
                     Spacer(minLength: 0)
                 }
             }
-            if !subtitle.isEmpty {
-                Text(subtitle).font(.caption).foregroundStyle(.secondary)
+            if !cleanSubtitle.isEmpty {
+                Text(cleanSubtitle).font(.caption).foregroundStyle(.secondary)
                     .lineLimit(isLongName ? nil : 2)
                     .multilineTextAlignment(.leading)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            if !detail.isEmpty {
+            if !cleanDetail.isEmpty {
                 // 长集文件名独占一行：整行不限行，HDR/音轨/字幕后缀不截尾
-                Text(detail).font(.caption).foregroundStyle(.secondary)
+                Text(cleanDetail).font(.caption).foregroundStyle(.secondary)
                     .lineLimit(isLongName ? nil : 2)
                     .multilineTextAlignment(.leading)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-        .frame(width: isLongName ? 340 : 200, alignment: .leading)
+        .frame(width: UIScreen.main.bounds.width - 40, alignment: .leading)
         .padding(14)
         .background(Theme.card, in: RoundedRectangle(cornerRadius: Theme.Radius.l))
     }
@@ -847,11 +878,18 @@ struct DetailRatingRow: View {
     var primarySuffix: String = ""
     var doubanValue: Double? = nil
     var body: some View {
-        HStack(spacing: 12) {
-            ratingCard(label: primaryLabel, value: primaryValue,
-                       suffix: primarySuffix, emptyText: "暂无评分")
-            ratingCard(label: "豆瓣", value: doubanValue,
-                       suffix: "", emptyText: "暂无数据源")
+        // 无数据不占地方：有分才显卡，两张都空整行隐藏
+        if (primaryValue ?? 0) > 0 || (doubanValue ?? 0) > 0 {
+            HStack(spacing: 12) {
+                if (primaryValue ?? 0) > 0 {
+                    ratingCard(label: primaryLabel, value: primaryValue,
+                               suffix: primarySuffix, emptyText: "")
+                }
+                if (doubanValue ?? 0) > 0 {
+                    ratingCard(label: "豆瓣", value: doubanValue,
+                               suffix: "", emptyText: "")
+                }
+            }
         }
     }
     private func ratingCard(label: String, value: Double?,
@@ -1348,8 +1386,7 @@ struct TMDBDetailView: View {
                                                     .frame(width: 76, height: 76)
                                                     .clipShape(Circle())
                                             } else {
-                                                Image(systemName: "person.fill")
-                                                    .font(.title2).foregroundStyle(.gray.opacity(0.5))
+                                                CastInitialAvatar(name: member.name)
                                             }
                                         }
                                         Text(member.name).font(.caption).foregroundStyle(.primary)
