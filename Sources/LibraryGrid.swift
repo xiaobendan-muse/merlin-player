@@ -638,11 +638,14 @@ struct LibraryView: View {
             .navigationTitle("媒体库")
             .searchable(text: $searchText, prompt: "搜索模块、猫源、Emby")
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    // 左上改环境变量直达（大老板令）；整理桌面挪到订阅分区头「选择」菜单
+                // 右上角：滑杆图标=环境变量（照 Hamo），与加号并排；整理桌面在订阅分区头「选择」菜单
+                ToolbarItem(placement: .topBarTrailing) {
                     Button { showEnvVars = true } label: {
-                        Text("环境变量")
+                        Image(systemName: "slider.horizontal.3")
+                            .font(.title3)
+                            .foregroundStyle(Theme.accent)
                     }
+                    .accessibilityLabel("环境变量")
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
