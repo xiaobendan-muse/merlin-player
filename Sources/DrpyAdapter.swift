@@ -46,6 +46,17 @@ enum DrpyAdapter {
             }
             return r || {};
           }
+          // drpy filters: {tid:[{key,name,value:[{n,v}]}]} -> Hamo [{key,name,options:[{value,name}]}]
+          // 旧版 home 只取 class 把 filters 整段丢了，CN影院分类/地区/年份筛选不显示
+          function toFilters(list){
+            return (Array.isArray(list) ? list : []).map(function(f){
+              return { key: String(f.key || ''), name: String(f.name || f.key || ''),
+                options: (Array.isArray(f.value) ? f.value : (f.options || [])).map(function(o){
+                  return { value: String(o.v !== undefined ? o.v : (o.value || '')),
+                           name: String(o.n || o.name || o.v || o.value || '') };
+                }) };
+            }).filter(function(f){ return f.key && f.options.length; });
+          }
           function toItems(list){
             return (Array.isArray(list) ? list : []).map(function(v){
               return {
@@ -69,8 +80,12 @@ enum DrpyAdapter {
               var categories = [];
               if (typeof D.home === 'function') {
                 var h = parseRet(await D.home(true));
+                var allFilters = h.filters || {};
                 categories = (h.class || []).map(function(c){
-                  return { id: String(c.type_id), name: String(c.type_name || c.type_id) };
+                  var cat = { id: String(c.type_id), name: String(c.type_name || c.type_id) };
+                  var fs = toFilters(allFilters[String(c.type_id)] || allFilters[c.type_id]);
+                  if (fs.length) cat.filters = fs;
+                  return cat;
                 });
               }
               var items = [];
@@ -84,7 +99,11 @@ enum DrpyAdapter {
               var r = parseRet(await D.category(
                 String(params.categoryId || ''), params.page || 1, true,
                 params.filters || {}));
-              return { items: toItems(r.list), page: params.page || 1 };
+              var out = { items: toItems(r.list), page: params.page || 1 };
+              var rf = Array.isArray(r.filters) ? toFilters(r.filters)
+                     : toFilters((r.filters || {})[String(params.categoryId || '')]);
+              if (rf.length) out.filters = rf;
+              return out;
             },
             search: async function(params){
               await ensureInit();

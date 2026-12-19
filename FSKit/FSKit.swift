@@ -447,10 +447,10 @@ private struct FSPlayerTrialView: View {
                         pokeControls()
                         if let onOpenDanmakuPanel { onOpenDanmakuPanel() } else { openPanel("danmaku") }
                     } label: {
-                        Text("弹").font(.headline.bold()).foregroundStyle(.white)
-                            .frame(width: 44, height: 44)
-                            .background(.ultraThinMaterial, in: Circle())
-                            .overlay(Circle().stroke(.white.opacity(0.25), lineWidth: 0.5))
+                        Text("弹").font(.subheadline.bold()).foregroundStyle(.white)
+                            .frame(width: 30, height: 30)
+                            .background(Color.black.opacity(0.10), in: Circle())
+                            .overlay(Circle().stroke(.white.opacity(0.12), lineWidth: 0.5))
                             .contentShape(Rectangle())
                     }
                     .accessibilityLabel("弹幕")
@@ -499,9 +499,9 @@ private struct FSPlayerTrialView: View {
                     }
                 } label: {
                     Image(systemName: "gearshape").font(.headline.bold()).foregroundStyle(.white)
-                        .frame(width: 36, height: 36)
-                        .background(Color.black.opacity(0.18), in: Circle())
-                        .overlay(Circle().stroke(.white.opacity(0.25), lineWidth: 0.5))
+                        .frame(width: 30, height: 30)
+                        .background(Color.black.opacity(0.10), in: Circle())
+                        .overlay(Circle().stroke(.white.opacity(0.12), lineWidth: 0.5))
                         .contentShape(Rectangle())
                 }
                 .accessibilityLabel("更多")
@@ -528,8 +528,8 @@ private struct FSPlayerTrialView: View {
             Button { togglePlay(); pokeControls() } label: {
                 Image(systemName: playing ? "pause.fill" : "play.fill")
                     .font(.title2).foregroundStyle(.white)
-                    .frame(width: 40, height: 40)
-                    .background(Color.black.opacity(0.18), in: Circle())
+                    .frame(width: 34, height: 34)
+                    .background(Color.black.opacity(0.10), in: Circle())
                     .contentShape(Rectangle())
             }
             .accessibilityLabel(playing ? "暂停" : "播放")
@@ -596,8 +596,8 @@ private struct FSPlayerTrialView: View {
     private var bottomBar: some View {
         HStack(spacing: 10) {
             Text("\(fmt(scrubTime ?? pos)) / \(fmt(dur))")
-                .font(.subheadline.monospacedDigit()).foregroundStyle(.white)
-                .padding(.horizontal, 14).padding(.vertical, 8)
+                .font(.footnote.monospacedDigit()).foregroundStyle(.white)
+                .padding(.horizontal, 10).padding(.vertical, 5)
                 .background(.ultraThinMaterial, in: Capsule())
             Spacer()
             if !isLive {
@@ -856,9 +856,9 @@ private struct FSPlayerTrialView: View {
     }
 
     private func pill(_ text: String) -> some View {
-        Text(text).font(.subheadline.bold()).foregroundStyle(.white).lineLimit(1).fixedSize()
-            .padding(.horizontal, 13).padding(.vertical, 7)
-            .frame(minHeight: 44)
+        Text(text).font(.footnote.bold()).foregroundStyle(.white).lineLimit(1).fixedSize()
+            .padding(.horizontal, 10).padding(.vertical, 5)
+            .frame(minHeight: 30)
             .background(.ultraThinMaterial, in: Capsule())
             .overlay(Capsule().stroke(.white.opacity(0.25), lineWidth: 0.5))
             .contentShape(Rectangle())
@@ -866,10 +866,10 @@ private struct FSPlayerTrialView: View {
 
     private func glassButton(_ icon: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Image(systemName: icon).font(.subheadline).foregroundStyle(.white)
-                .frame(width: 32, height: 32)
-                .background(Color.black.opacity(0.18), in: Circle())
-                .overlay(Circle().stroke(.white.opacity(0.15), lineWidth: 0.5))
+            Image(systemName: icon).font(.footnote).foregroundStyle(.white)
+                .frame(width: 28, height: 28)
+                .background(Color.black.opacity(0.10), in: Circle())
+                .overlay(Circle().stroke(.white.opacity(0.10), lineWidth: 0.5))
                 .contentShape(Rectangle())
         }
     }

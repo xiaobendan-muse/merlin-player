@@ -4447,6 +4447,10 @@ enum OrientationResolver {
     // 用户点全屏钮/进全屏层后才算全屏态：此前拿到视频尺寸绝不自动横屏
     // （Emby/猫源直达页旧版一拿到尺寸就自动旋转跳横屏）
     private(set) static var userEnteredFullscreen = false
+    // 全屏层(fullScreenCover)是否开着：内嵌视图消失/新视图出现顺序不定，
+    // 旧版 endPlayer 先跑把 userEnteredFullscreen 清掉+锁竖屏，延迟重发被守卫挡，
+    // 横屏片放大仍竖屏。cover 开着时 begin/end/exit 一律不许踢回竖屏。
+    private(set) static var fullscreenCoverShown = false
     // 设置「全屏方向」：auto 按视频横竖、landscape 恒横、portrait 恒竖
     static var fullscreenDirection: String {
         UserDefaults.standard.string(forKey: SettingsKey.fullscreenDirection) ?? "auto"
@@ -4462,6 +4466,14 @@ enum OrientationResolver {
     static func beginPlayer(isLive: Bool) -> Int {
         generation += 1
         currentGeneration = generation
+        if fullscreenCoverShown {
+            if !manualOverride {
+                userEnteredFullscreen = true
+                inlineMode = false
+                applyFullscreenDirection()
+            }
+            return generation
+        }
         if userEnteredFullscreen {
             // 全屏中切内核/切集重建视图：保持当前方向，不踢回竖屏
             return generation
@@ -4479,28 +4491,43 @@ enum OrientationResolver {
         apply(.portrait)
     }
     // 模块详情全屏层开/关：开才允许按全屏方向自动旋转
+    // 按全屏方向设置当场转：已知尺寸按横竖，未知默认横屏（不等尺寸）
+    static func applyFullscreenDirection() {
+        switch fullscreenDirection {
+        case "landscape": apply(.landscape)
+        case "portrait": apply(.portrait)
+        default:
+            if lastVideoSize.width > 0 {
+                apply(lastVideoSize.width > lastVideoSize.height ? .landscape : .portrait)
+            } else { apply(.landscape) }
+        }
+    }
     static func setFullscreenCover(_ shown: Bool) {
+        fullscreenCoverShown = shown
         userEnteredFullscreen = shown
         if shown {
             manualOverride = false
             inlineMode = false
-            // 尺寸早已拿到、onChange 不再触发：进全屏当场按已知尺寸自动转；
-            // 尺寸未知默认横屏（横屏片放大仍竖屏的根因之一：等尺寸永不转）
-            if lastVideoSize.width > 0 { autoRotate(videoSize: lastVideoSize) }
-            else if fullscreenDirection != "portrait" { apply(.landscape) }
-            // fullScreenCover 动画期 requestGeometryUpdate 常被系统吞：延迟重发
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
-                guard userEnteredFullscreen else { return }
-                if lastVideoSize.width > 0 { autoRotate(videoSize: lastVideoSize) }
-                else if fullscreenDirection != "portrait" { apply(.landscape) }
+            applyFullscreenDirection()
+            // fullScreenCover 动画期 requestGeometryUpdate 常被系统吞、
+            // 内嵌视图消失还会抢跑锁竖屏：动画后两次重发，守卫只认 cover 开关
+            for delay in [0.6, 1.2] {
+                DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                    guard fullscreenCoverShown, !manualOverride else { return }
+                    userEnteredFullscreen = true
+                    inlineMode = false
+                    applyFullscreenDirection()
+                }
             }
         }
     }
     static func endPlayer(_ token: Int) {
+        if fullscreenCoverShown { return }
         guard token != 0, token == currentGeneration else { return }
         exitPlayer()
     }
     static func exitPlayer() {
+        if fullscreenCoverShown { return }
         generation += 1
         currentGeneration = generation
         manualOverride = false
