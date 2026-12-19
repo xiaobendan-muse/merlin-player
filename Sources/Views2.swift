@@ -771,6 +771,44 @@ struct CastInitialAvatar: View {
     }
 }
 
+// 演职无头像：按名查 TMDB 补头像（有 Key 才查，结果缓存，查不到留首字圆）
+struct TMDBCastAvatar: View {
+    let name: String
+    var size: CGFloat = 76
+    @State private var profilePath: String? = nil
+    private static var cache: [String: String?] = [:]
+    var body: some View {
+        Group {
+            if let profilePath {
+                PosterImage(urlString: "https://image.tmdb.org/t/p/w185" + profilePath)
+                    .frame(width: size, height: size)
+                    .clipShape(Circle())
+            } else {
+                CastInitialAvatar(name: name, size: size)
+            }
+        }
+        .task(id: name) { await load() }
+    }
+    private func load() async {
+        if let hit = Self.cache[name] { profilePath = hit; return }
+        let key = UserDefaults.standard.string(forKey: SettingsKey.tmdbKey) ?? ""
+        guard !key.isEmpty else { return }
+        var comps = URLComponents(string: "https://api.themoviedb.org/3/search/person")!
+        comps.queryItems = [URLQueryItem(name: "api_key", value: key),
+                            URLQueryItem(name: "language", value: "zh-CN"),
+                            URLQueryItem(name: "query", value: name)]
+        guard let url = comps.url,
+              let (data, _) = try? await URLSession.shared.data(from: url),
+              let search = try? JSONDecoder().decode(TMDBSearchPerson.self, from: data)
+        else { return }
+        // 同名优先有头像且名字对得上的
+        let hit = search.results.first { $0.name == name && $0.profile_path != nil }
+            ?? search.results.first { $0.profile_path != nil }
+        Self.cache[name] = hit?.profile_path
+        profilePath = hit?.profile_path
+    }
+}
+
 // 紧凑资源行：一条一行全宽（模块·线路·集 + 播放钮），替代半屏卡
 struct CompactResourceRow: View {
     var icon: String = "play.circle.fill"

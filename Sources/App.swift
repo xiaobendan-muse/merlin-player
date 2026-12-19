@@ -1614,7 +1614,7 @@ struct DetailView: View {
                                                 .frame(width: 76, height: 76)
                                                 .clipShape(Circle())
                                         } else {
-                                            CastInitialAvatar(name: name)
+                                            TMDBCastAvatar(name: name)
                                         }
                                     }
                                     Text(name).font(.caption).foregroundStyle(.primary)
