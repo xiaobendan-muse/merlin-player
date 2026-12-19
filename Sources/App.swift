@@ -1134,6 +1134,7 @@ struct DetailView: View {
     @Environment(\.dismiss) private var dismissDetail
     @State private var showSwitchSource = false
     @State private var episodeReversed = false
+    @State private var forceInlinePlay = false
 
     var body: some View {
         ZStack {
@@ -1143,41 +1144,55 @@ struct DetailView: View {
                 DetailSkeletonView(posterURL: item.backdrop ?? item.poster, module: module, title: item.title)
                     .ignoresSafeArea(edges: .top)
             } else if let detail {
-                // 照映匣：自动播放时播放窗固定顶部不跟滚，下方内容滚；不自动播放背景大图随页滚
-                VStack(spacing: 0) {
-                    if isAutoPlay(detail) {
-                        header(detail)
-                    }
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 20) {
-                            if !isAutoPlay(detail) {
-                                header(detail)
-                            }
+                // 照映匣 watchBody 结构（SitesView.swift:4969-4988 实查）：
+                // ZStack 顶对齐，VStack 里 Color.clear 占位 playerHeight + 下方 ScrollView，
+                // 播放器 overlay 固定 frame(height: playerHeight)；状态栏条由黑底
+                // background ignoresSafeArea(.top) 填，播放器本体在安全区内贴状态栏下。
+                // 控件显隐只在播放器内部 overlay，不参与外层布局，画面不跳。
+                let playerHeight = UIScreen.main.bounds.width * 9 / 16
+                ZStack(alignment: .top) {
+                    VStack(spacing: 0) {
+                        if isAutoPlay(detail) {
+                            Color.clear.frame(height: playerHeight)
+                        }
+                        ScrollView {
                             VStack(alignment: .leading, spacing: 20) {
-                                if isAutoPlay(detail) {
-                                    titleBlock(detail)
+                                if !isAutoPlay(detail) {
+                                    header(detail)
                                 }
-                                actionRow(detail)
-                                if let summary = detail.summary, !summary.isEmpty {
-                                    ExpandableText(text: summary)
+                                VStack(alignment: .leading, spacing: 20) {
+                                    if isAutoPlay(detail) {
+                                        titleBlock(detail)
+                                    }
+                                    actionRow(detail)
+                                    if let summary = detail.summary, !summary.isEmpty {
+                                        ExpandableText(text: summary)
+                                    }
+                                    DetailRatingRow(primaryLabel: "站方评分",
+                                                    primaryValue: detail.rating,
+                                                    doubanValue: detail.doubanRating)
+                                    episodesSection(detail)
+                                    castSection(detail)
+                                    stillsSection(detail)
                                 }
-                                DetailRatingRow(primaryLabel: "站方评分",
-                                                primaryValue: detail.rating,
-                                                doubanValue: detail.doubanRating)
-                                episodesSection(detail)
-                                castSection(detail)
-                                stillsSection(detail)
+                                .padding(.horizontal, 20)
+                                .padding(.top, isAutoPlay(detail) ? 16 : 0)
+                                .padding(.bottom, 32)
                             }
-                            .padding(.horizontal, 20)
-                            // 缓存/收藏/换源与播放窗留距，不贴窗底
-                            .padding(.top, isAutoPlay(detail) ? 16 : 0)
-                            .padding(.bottom, 32)
                         }
                     }
+                    if isAutoPlay(detail) {
+                        header(detail)
+                            .frame(height: playerHeight)
+                            .frame(maxWidth: .infinity, alignment: .top)
+                    }
                 }
-                // 自动播放：忽略顶部安全区（导航栏隐藏仍占 inset，旧版窗顶黑边高），
-                // header 只垫状态栏高度，16:9 窗紧贴状态栏下
-                .ignoresSafeArea(edges: .top)
+                .background(alignment: .top) {
+                    if isAutoPlay(detail) {
+                        Color.black.frame(height: playerHeight).ignoresSafeArea(edges: .top)
+                    }
+                }
+                .ignoresSafeArea(edges: isAutoPlay(detail) ? [] : .top)
                 .overlay(alignment: .topLeading) {
                     if !isAutoPlay(detail) {
                         FloatingBackButton { dismissDetail() }
@@ -1204,7 +1219,7 @@ struct DetailView: View {
     }
 
     private func isAutoPlay(_ d: DetailResult) -> Bool {
-        UserDefaults.standard.bool(forKey: "settings.autoPlayOnDetail")
+        (forceInlinePlay || UserDefaults.standard.bool(forKey: "settings.autoPlayOnDetail"))
             && d.sources.indices.contains(sourceIndex)
             && d.sources[sourceIndex].episodes.indices.contains(episodeIndex)
     }
@@ -1212,16 +1227,15 @@ struct DetailView: View {
     private func header(_ d: DetailResult) -> some View {
         // 自动播放开：播放窗固定顶部（状态栏下）内嵌小窗播，不跟滚、不带标题
         if isAutoPlay(d) {
-            let topInset = UIApplication.shared.connectedScenes
-                .compactMap { $0 as? UIWindowScene }.first?.windows.first?.safeAreaInsets.top ?? 0
             return AnyView(
                 PlayerPage(module: module, detail: d,
                            source: d.sources[sourceIndex],
                            episode: d.sources[sourceIndex].episodes[episodeIndex],
                            sourceItem: item, inlineEmbedded: true)
+                    // 切线路/集重建播放器（episode 是 @State 初值，不重建不换流）
+                    .id("\(sourceIndex)|\(episodeIndex)")
                     .frame(height: UIScreen.main.bounds.width * 9 / 16)
                     .clipped()
-                    .padding(.top, topInset)
                     .background(Color.black)
             )
         }
@@ -1377,9 +1391,14 @@ struct DetailView: View {
         let resume = progressDict[resumeKey] ?? 0
         return HStack(spacing: 12) {
             if let source, let episode {
-                NavigationLink {
-                    PlayerPage(module: module, detail: d,
-                               source: source, episode: episode, sourceItem: item)
+                Button {
+                    if let idx = d.sources.firstIndex(where: { $0.id == source.id }) {
+                        sourceIndex = idx
+                    }
+                    if let ei = source.episodes.firstIndex(where: { $0.id == episode.id }) {
+                        episodeIndex = ei
+                    }
+                    forceInlinePlay = true
                 } label: {
                     Label(resume > 0 ? "继续播放" : (epCount > 1 ? "播放第 \(selectedNumber) 集" : "播放"),
                           systemImage: "play.fill")
@@ -1556,10 +1575,13 @@ struct DetailView: View {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(alignment: .top, spacing: 10) {
                             ForEach(shownResourceEntries, id: \.0) { _, idx, source, ep in
-                                NavigationLink {
-                                    PlayerPage(module: module, detail: d, source: source,
-                                               episode: ep, sourceItem: item)
-                                        .onAppear { sourceIndex = idx }
+                                Button {
+                                    // 原详情窗播，不跳新页
+                                    sourceIndex = idx
+                                    if let ei = source.episodes.firstIndex(where: { $0.id == ep.id }) {
+                                        episodeIndex = ei
+                                    }
+                                    forceInlinePlay = true
                                 } label: {
                                     HorizontalResourceCard(
                                         bucket: QualityBucket.bucket(source.name + " " + ep.name),
@@ -1797,8 +1819,10 @@ struct PlayerPage: View {
                 if !showFullscreen {
                     // 全屏钮用播放器自带的，不再外层叠一个重复钮
                     kernelPlayerContent(inline: true)
-                        .frame(maxWidth: .infinity, maxHeight: isLandscape ? .infinity : nil)
-                        .aspectRatio(isLandscape ? nil : 16 / 9, contentMode: .fit)
+                        // 固定 16:9 显式尺寸：aspectRatio fit 会随安全区/控件显隐的
+                        // proposed size 变化重算，画面大小跳
+                        .frame(width: geo.size.width,
+                               height: isLandscape ? geo.size.height : geo.size.width * 9 / 16)
                         .clipped()
                 } else {
                     ZStack {
@@ -1813,8 +1837,8 @@ struct PlayerPage: View {
                             }
                         }
                     }
-                    .frame(maxWidth: .infinity, maxHeight: isLandscape ? .infinity : nil)
-                    .aspectRatio(isLandscape ? nil : 16 / 9, contentMode: .fit)
+                    .frame(width: geo.size.width,
+                           height: isLandscape ? geo.size.height : geo.size.width * 9 / 16)
                 }
                 if !isLandscape {
                 ScrollView {

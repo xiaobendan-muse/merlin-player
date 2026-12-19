@@ -500,7 +500,7 @@ private struct FSPlayerTrialView: View {
     }
 
     private var centerControls: some View {
-        HStack(spacing: 36) {
+        HStack(spacing: 30) {
             if !isLive {
                 glassButton("gobackward") {
                     pokeControls()
@@ -509,8 +509,8 @@ private struct FSPlayerTrialView: View {
             }
             Button { togglePlay(); pokeControls() } label: {
                 Image(systemName: playing ? "pause.fill" : "play.fill")
-                    .font(.title).foregroundStyle(.white)
-                    .frame(width: 56, height: 56)
+                    .font(.title2).foregroundStyle(.white)
+                    .frame(width: 46, height: 46)
                     .background(.ultraThinMaterial, in: Circle())
                     .contentShape(Rectangle())
             }
@@ -844,8 +844,8 @@ private struct FSPlayerTrialView: View {
 
     private func glassButton(_ icon: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Image(systemName: icon).font(.headline).foregroundStyle(.white)
-                .frame(width: 44, height: 44)
+            Image(systemName: icon).font(.subheadline).foregroundStyle(.white)
+                .frame(width: 38, height: 38)
                 .background(.ultraThinMaterial, in: Circle())
                 .overlay(Circle().stroke(.white.opacity(0.25), lineWidth: 0.5))
                 .contentShape(Rectangle())
