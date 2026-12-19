@@ -7,14 +7,22 @@ import WebKit
 
 // MARK: - 主题
 enum Theme {
-    static let bg = Color(red: 0.96, green: 0.96, blue: 0.98)
-    static let card = Color.white
-    static let separator = Color.black.opacity(0.08)
+    // 深色跟随系统：动态色，深浅两套
+    static let bg = Color(UIColor { $0.userInterfaceStyle == .dark
+        ? UIColor(red: 0.07, green: 0.07, blue: 0.09, alpha: 1)
+        : UIColor(red: 0.96, green: 0.96, blue: 0.98, alpha: 1) })
+    static let card = Color(UIColor { $0.userInterfaceStyle == .dark
+        ? UIColor(red: 0.13, green: 0.13, blue: 0.16, alpha: 1) : .white })
+    static let separator = Color(UIColor { $0.userInterfaceStyle == .dark
+        ? UIColor.white.withAlphaComponent(0.12)
+        : UIColor.black.withAlphaComponent(0.08) })
     static let accent = Color(red: 0.45, green: 0.35, blue: 0.95)
     static let accentSoft = Color(red: 0.45, green: 0.35, blue: 0.95).opacity(0.12)
     static let live = Color(red: 1, green: 0.23, blue: 0.19)
     // chip 未选描边：与 bg 边界对比 ≥3:1（旧未选白底对 bg 仅约 1.09:1）
-    static let chipBorder = Color.black.opacity(0.45)
+    static let chipBorder = Color(UIColor { $0.userInterfaceStyle == .dark
+        ? UIColor.white.withAlphaComponent(0.45)
+        : UIColor.black.withAlphaComponent(0.45) })
     // 圆角四档：8 小标签 / 12 按钮·海报 / 16 面板·浮层 / 20 大卡片（胶囊只给 chip/pill/LIVE）
     enum Radius { static let s: CGFloat = 8; static let m: CGFloat = 12; static let l: CGFloat = 16; static let xl: CGFloat = 20 }
     // 间距档：4/8/12/16/24，页面边距 16，分区间距 24
@@ -344,7 +352,6 @@ struct MerlinPlayerApp: App {
                 .task { CatNode.shared.startIfDownloaded() }
                 .environmentObject(store)
                 .environmentObject(embyStore)
-                .preferredColorScheme(.light)
         }
     }
 }

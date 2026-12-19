@@ -177,12 +177,12 @@ final class ModuleStore: ObservableObject {
             subscriptions[i].name = name
             if let url { subscriptions[i].url = url }
             subscriptions[i].updatedAt = Date()
-            subscriptions[i].lastError = error
+            subscriptions[i].lastError = error.map { Self.humanImportError(JSError.message($0)) }
         } else {
             let order = (subscriptions.map { $0.sortOrder }.max() ?? -1) + 1
             subscriptions.append(SubscriptionRecord(
                 id: id, name: name, url: url, enabled: true,
-                updatedAt: Date(), lastError: error, sortOrder: order))
+                updatedAt: Date(), lastError: error.map { Self.humanImportError(JSError.message($0)) }, sortOrder: order))
         }
         subscriptions.sort { $0.sortOrder < $1.sortOrder }
         saveSubscriptions()
@@ -196,7 +196,7 @@ final class ModuleStore: ObservableObject {
             return try await importURL(url).summary
         } catch {
             if let i = subscriptions.firstIndex(where: { $0.id == sub.id }) {
-                subscriptions[i].lastError = error.localizedDescription
+                subscriptions[i].lastError = Self.humanImportError(error)
                 saveSubscriptions()
             }
             throw error

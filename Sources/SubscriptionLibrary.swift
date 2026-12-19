@@ -101,7 +101,10 @@ struct SubscriptionCardView: View {
                         }
                         .foregroundStyle(.secondary)
                         HStack(spacing: 6) {
-                            Circle().fill(Color.green).frame(width: 7, height: 7)
+                            // 更新失败红点：lastError 非空亮红，正常绿
+                            Circle().fill((record.lastError?.isEmpty == false)
+                                          ? Theme.live : Color.green)
+                                .frame(width: 7, height: 7)
                             Text(updatedText)
                                 .font(.caption)
                         }
@@ -422,6 +425,26 @@ struct SubscriptionDetailView: View {
             Button(role: .destructive) {
                 store.remove(module)
             } label: {
+                Label("删除模块", systemImage: "trash")
+            }
+        }
+        .contextMenu {
+            if let schema = module.configSchemaJSON, !schema.isEmpty {
+                Button { configModule = module } label: {
+                    Label("模块配置", systemImage: "slider.horizontal.3")
+                }
+            }
+            Button {
+                store.setModuleEnabled(module.id, !module.isEnabled)
+            } label: {
+                Label(module.isEnabled ? "停用模块" : "启用模块",
+                      systemImage: module.isEnabled ? "pause.circle" : "play.circle")
+            }
+            Button { UIPasteboard.general.string = module.id } label: {
+                Label("复制模块 ID", systemImage: "doc.on.doc")
+            }
+            Divider()
+            Button(role: .destructive) { store.remove(module) } label: {
                 Label("删除模块", systemImage: "trash")
             }
         }
