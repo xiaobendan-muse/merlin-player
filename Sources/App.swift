@@ -1113,7 +1113,6 @@ struct DetailView: View {
     @ObservedObject var watchlist = WatchlistStore.shared
     @EnvironmentObject var store: ModuleStore
     @State private var showSwitchSource = false
-    @State private var autoPlayPresented = false
     @State private var episodeReversed = false
 
     var body: some View {
@@ -1158,21 +1157,26 @@ struct DetailView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .tabBar)
         .edgeSwipeBack()
-        .navigationDestination(isPresented: $autoPlayPresented) {
-            if let detail,
-               detail.sources.indices.contains(sourceIndex),
-               detail.sources[sourceIndex].episodes.indices.contains(episodeIndex) {
-                PlayerPage(module: module, detail: detail,
-                           source: detail.sources[sourceIndex],
-                           episode: detail.sources[sourceIndex].episodes[episodeIndex],
-                           sourceItem: item)
-            }
-        }
         .task { if detail == nil { await load() } }
     }
 
     private func header(_ d: DetailResult) -> some View {
-        ZStack(alignment: .bottom) {
+        // 自动播放开：顶部播放区内嵌小窗播（映匣形态），点全屏钮才全屏，不直接全屏黑屏探测
+        if UserDefaults.standard.bool(forKey: "settings.autoPlayOnDetail"),
+           d.sources.indices.contains(sourceIndex),
+           d.sources[sourceIndex].episodes.indices.contains(episodeIndex) {
+            return AnyView(VStack(spacing: 10) {
+                PlayerPage(module: module, detail: d,
+                           source: d.sources[sourceIndex],
+                           episode: d.sources[sourceIndex].episodes[episodeIndex],
+                           sourceItem: item, inlineEmbedded: true)
+                Text(d.title).font(.title2.bold())
+                    .multilineTextAlignment(.center).lineLimit(3)
+                    .padding(.horizontal, 28)
+                Text(metaLine(d)).font(.subheadline).foregroundStyle(.secondary)
+            })
+        }
+        return AnyView(ZStack(alignment: .bottom) {
             Color.clear.aspectRatio(16 / 9, contentMode: .fit)
                 .overlay {
                     PosterImage(urlString: item.backdrop ?? d.backdrop ?? d.poster ?? item.poster, module: module)
@@ -1190,7 +1194,7 @@ struct DetailView: View {
                     .font(.subheadline).foregroundStyle(.secondary)
             }
             .padding(.bottom, 8)
-        }
+        })
     }
 
     private func metaLine(_ d: DetailResult) -> String {
@@ -1588,12 +1592,7 @@ struct DetailView: View {
         } catch { self.error = error.localizedDescription }
         if let detail {
             restoreSelection(detail)
-            // 进入详情自动播放（设置开关，默认关）：起播上次进度集/第一条可用线路
-            if UserDefaults.standard.bool(forKey: "settings.autoPlayOnDetail"),
-               detail.sources.indices.contains(sourceIndex),
-               detail.sources[sourceIndex].episodes.indices.contains(episodeIndex) {
-                autoPlayPresented = true
-            }
+            // 进入详情自动播放：详情顶部内嵌小窗播（header 内嵌 PlayerPage），不推全屏
         }
         loading = false
     }
@@ -1619,6 +1618,8 @@ struct PlayerPage: View {
     let source: DetailResult.Source
     @State var episode: DetailResult.Episode
     var sourceItem: Item? = nil
+    // 内嵌小窗模式（详情顶部自动播放）：不自动全屏，点全屏钮才全屏
+    var inlineEmbedded = false
     @State private var resolved: ResolveResult?
     @State private var error: String?
     @State private var loading = false
@@ -1720,7 +1721,26 @@ struct PlayerPage: View {
             VStack(spacing: 0) {
                 // 不再放内嵌播放器：旧版退出全屏落回内嵌自动出声。播放只在全屏层，
                 // 这里是选集页，点播放重新进全屏。
-                if currentURL != nil && !showFullscreen {
+                if inlineEmbedded && !showFullscreen {
+                    ZStack(alignment: .topTrailing) {
+                        kernelPlayerContent
+                            .aspectRatio(16 / 9, contentMode: .fit)
+                            .clipped()
+                        Button {
+                            var t = Transaction(); t.disablesAnimations = true
+                            withTransaction(t) { showFullscreen = true }
+                        } label: {
+                            Image(systemName: "arrow.up.left.and.arrow.down.right")
+                                .font(.subheadline.bold())
+                                .padding(10)
+                                .background(.ultraThinMaterial, in: Circle())
+                                .foregroundStyle(.white)
+                        }
+                        .buttonStyle(PressableButtonStyle())
+                        .padding(10)
+                        .accessibilityLabel("全屏播放")
+                    }
+                } else if currentURL != nil && !showFullscreen {
                     ZStack {
                         Color.black.aspectRatio(16 / 9, contentMode: .fit)
                             .overlay { PosterImage(urlString: detail.poster ?? sourceItem?.poster, module: module).opacity(0.55) }
@@ -1807,6 +1827,9 @@ struct PlayerPage: View {
                     }
                     .padding(16)
                 }
+                .frame(height: inlineEmbedded ? 0 : nil)
+                .opacity(inlineEmbedded ? 0 : 1)
+                .clipped()
             }
         }
         .navigationTitle(episode.name)
@@ -1827,7 +1850,7 @@ struct PlayerPage: View {
                 kernel = pref
                 kernelManuallySet = true
             }
-            if !didAutoFullscreen {
+            if !inlineEmbedded && !didAutoFullscreen {
                 didAutoFullscreen = true
                 // 无动画呈现全屏，避免 push＋cover 两段过渡叠着
                 var t = Transaction(); t.disablesAnimations = true
@@ -1836,10 +1859,16 @@ struct PlayerPage: View {
         }
         .onChange(of: showFullscreen) { shown in
             // 退出全屏直接回详情，不落回海报选集页
-            if !shown && didAutoFullscreen { dismissPage() }
+            if !shown && didAutoFullscreen && !inlineEmbedded { dismissPage() }
         }
-        .opacity(didAutoFullscreen && !showFullscreen ? 0 : 1)
+        .opacity(didAutoFullscreen && !showFullscreen && !inlineEmbedded ? 0 : 1)
         .fullScreenCover(isPresented: $showFullscreen) {
+            kernelPlayerContent
+        }
+    ) }
+
+    // 内核播放区：内嵌小窗与全屏共用一份，探测/弹幕都在区内，不黑屏全屏等
+    private var kernelPlayerContent: some View {
             ZStack {
                 Color.black.ignoresSafeArea()
                 if let url = currentURL {
@@ -2165,8 +2194,7 @@ struct PlayerPage: View {
                 if r.useRemux { autoFSURL = url.absoluteString }
                 probeDoneURL = url.absoluteString
             }
-        }
-    ) }
+    }
 
     private var nextEpisodeAction: (() -> Void)? {
         guard let idx = source.episodes.firstIndex(where: { $0.id == episode.id }),
