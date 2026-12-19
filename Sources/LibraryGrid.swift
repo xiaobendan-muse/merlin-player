@@ -837,6 +837,18 @@ struct LibraryView: View {
                     Text(store.importProgress ?? "").font(.footnote).foregroundStyle(.secondary)
                 }
             }
+            // 全部页分开分区：订阅是订阅、Emby 是 Emby、猫源是猫源、散模块归模块区
+            let embyEntries = entries.filter { if case .emby = $0.payload { return true }; return false }
+            if !embyEntries.isEmpty {
+                sectionHeader("Emby", count: embyEntries.count)
+                entryList(embyEntries, emptyText: "")
+            }
+            let catEntries = entries.filter { if case .cat = $0.payload { return true }; return false }
+            if !catEntries.isEmpty {
+                sectionHeader("猫源", count: catEntries.count)
+                entryList(catEntries, emptyText: "")
+            }
+            sectionHeader("模块", count: store.looseModules.count)
             mainGrid(width: width)
         case .subscriptions:
             if store.subscriptions.filter({ $0.enabled }).isEmpty {
@@ -863,6 +875,14 @@ struct LibraryView: View {
                 subscriptionCards(offSubs)
                 entryList(offModules.map { LibraryEntry(payload: .module($0)) }, emptyText: "")
             }
+        }
+    }
+
+    private func sectionHeader(_ title: String, count: Int) -> some View {
+        HStack(spacing: 14) {
+            Text(title).font(.title3.bold())
+            Text("\(count)").font(.title3).foregroundStyle(.secondary)
+            Spacer()
         }
     }
 
@@ -1028,7 +1048,11 @@ struct LibraryView: View {
     private var visibleTokens: [String] {
         if editing { return layout.order }
         return layout.order.filter { token in
-            guard let entry = entriesById[token], let m = entry.module else { return true }
+            guard let entry = entriesById[token] else { return true }
+            // Emby/猫源在全部页有各自分区，不再混进模块网格
+            if case .emby = entry.payload { return false }
+            if case .cat = entry.payload { return false }
+            guard let m = entry.module else { return true }
             // 订阅模块收进订阅卡不在网格平铺；散装模块与关掉的模块照显
             return store.subscription(for: m) == nil
         }
