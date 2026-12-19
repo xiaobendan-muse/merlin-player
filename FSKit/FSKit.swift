@@ -1214,7 +1214,7 @@ private struct FSPlayerSurface: UIViewRepresentable {
 
 
 // 系统音量（播放器无音量 API 暴露）：MPVolumeView 隐藏挂窗，滑杆设系统音量
-enum FSSystemVolume {
+@MainActor enum FSSystemVolume {
     private static var volumeView: MPVolumeView?
     static func set(_ value: Float) {
         DispatchQueue.main.async {

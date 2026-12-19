@@ -1571,7 +1571,7 @@ public func stopAetherPiPSession() {
 
 
 // 系统音量（引擎无音量 API）：MPVolumeView 隐藏挂窗，滑杆设系统音量
-enum AetherSystemVolume {
+@MainActor enum AetherSystemVolume {
     private static var volumeView: MPVolumeView?
     static func set(_ value: Float) {
         DispatchQueue.main.async {
