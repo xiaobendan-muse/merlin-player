@@ -971,6 +971,7 @@ struct TMDBDetailView: View {
     @State private var seasonGen = 0
     // 模块精选展开态：key=大组|档位子组，展开后该组全量、其余仍精选 3
     @State private var expandedResourceGroups: Set<String> = []
+    @State private var qualityFilter = "全部"
     @State private var cast: [TMDBCastMember] = []
     @State private var stills: [String] = []
     @AppStorage(SettingsKey.tmdbKey) private var tmdbKey = ""
@@ -1312,15 +1313,40 @@ struct TMDBDetailView: View {
             }
             // 同壳不同策·模块精选：网盘大组→档位子组全量分组，每子组默认
             // 精选最优 3，查看全部展开该组全量；电视剧未选集为全量不截断
+            // 画质筛选 chip（借 Rex 形态）：只显实际有的档
+            let presentBuckets = QualityBucket.order.filter { b in
+                resourceEntries.contains { $0.bucket == b }
+            }
+            if presentBuckets.count > 1 {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(["全部"] + presentBuckets, id: \.self) { b in
+                            Button { qualityFilter = b } label: {
+                                Text(b)
+                                    .font(.subheadline.weight(qualityFilter == b ? .bold : .regular))
+                                    .padding(.horizontal, 14).padding(.vertical, 7)
+                                    .background(qualityFilter == b ? Color.black : Theme.card,
+                                                in: Capsule())
+                                    .foregroundStyle(qualityFilter == b ? .white : .primary)
+                            }
+                            .buttonStyle(PressableButtonStyle())
+                        }
+                    }
+                    .padding(.trailing, 4)
+                }
+            }
+            let filteredEntries = qualityFilter == "全部"
+                ? resourceEntries
+                : resourceEntries.filter { $0.bucket == qualityFilter }
             let pickedStrategy = selectedEpisode != nil || !item.isTV
             let driveGroups: [(major: String, subs: [(sub: String, entries: [ResourceEntry])])] =
                 pickedStrategy
-                ? DriveGroup.groupTwoLevel(resourceEntries,
+                ? DriveGroup.groupTwoLevel(filteredEntries,
                       line: { $0.source.name },
                       bucket: { $0.bucket },
                       size: { QualityBucket.parseSize($0.episode.name) },
                       formatRank: { QualityBucket.formatRank($0.source.name + " " + $0.episode.name) })
-                : [(major: "全部", subs: [(sub: "全部", entries: resourceEntries)])]
+                : [(major: "全部", subs: [(sub: "全部", entries: filteredEntries)])]
             ForEach(driveGroups, id: \.major) { drive in
                 let driveTotal = drive.subs.reduce(0) { $0 + $1.entries.count }
                 let driveShown = pickedStrategy
