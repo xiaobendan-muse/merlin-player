@@ -1190,11 +1190,12 @@ struct DetailView: View {
                     PosterImage(urlString: item.backdrop ?? d.backdrop ?? d.poster ?? item.poster, module: module)
                 }
                 .clipped()
-            LinearGradient(colors: [.clear, .clear, Theme.bg.opacity(0.55), Theme.bg],
+            LinearGradient(colors: [.black.opacity(0.25), .clear, Theme.bg.opacity(0.35), Theme.bg.opacity(0.85), Theme.bg],
                            startPoint: .top, endPoint: .bottom)
             VStack(spacing: 10) {
                 Text(d.title)
-                    .font(.title2.bold())
+                    .font(.largeTitle.bold())
+                    .shadow(color: .black.opacity(0.35), radius: 8, y: 2)
                     .multilineTextAlignment(.center)
                     .lineLimit(3)
                     .padding(.horizontal, 28)
