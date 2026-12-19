@@ -4234,6 +4234,8 @@ enum OrientationResolver {
     private(set) static var manualOverride = false
     // 最近一次已知视频尺寸：全屏按钮/双击全屏在「自动」时按它判方向
     private static var lastVideoSize: CGSize = .zero
+    // 详情内嵌小窗：锁竖屏、禁止自动横屏；进全屏层由宿主清掉
+    static var inlineMode = false
     // 设置「全屏方向」：auto 按视频横竖、landscape 恒横、portrait 恒竖
     static var fullscreenDirection: String {
         UserDefaults.standard.string(forKey: SettingsKey.fullscreenDirection) ?? "auto"
@@ -4250,8 +4252,12 @@ enum OrientationResolver {
         generation += 1
         currentGeneration = generation
         manualOverride = false
-        // 直播锁竖屏并立即请求转回；点播解锁靠转手机/全屏按钮/Aether 无尺寸 API 不猜方向。
-        apply(isLive ? .portrait : .allButUpsideDown, request: isLive)
+        // 内嵌小窗锁竖屏；直播锁竖屏；点播全屏解锁靠转手机/全屏按钮
+        if inlineMode {
+            apply(.portrait)
+        } else {
+            apply(isLive ? .portrait : .allButUpsideDown, request: isLive)
+        }
         return generation
     }
     static func endPlayer(_ token: Int) {
@@ -4289,7 +4295,8 @@ enum OrientationResolver {
     // 明确选横/竖是显式指令，不受旧开关影响。
     static func autoRotateIfEnabled(videoSize: CGSize, isLive: Bool) {
         if videoSize.width > 0 { lastVideoSize = videoSize }
-        guard !isLive else { return }
+        // 内嵌小窗绝不自动横屏（真机：详情小窗被顶栏挡+自动横屏）
+        guard !isLive, !inlineMode else { return }
         if fullscreenDirection == "auto",
            !(UserDefaults.standard.object(forKey: SettingsKey.autoRotate) as? Bool ?? true) {
             return

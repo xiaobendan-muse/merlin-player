@@ -1163,6 +1163,7 @@ struct DetailView: View {
         .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .tabBar)
+        .toolbarBackground(.hidden, for: .navigationBar)
         .edgeSwipeBack()
         .task { if detail == nil { await load() } }
     }
@@ -1173,6 +1174,7 @@ struct DetailView: View {
            d.sources.indices.contains(sourceIndex),
            d.sources[sourceIndex].episodes.indices.contains(episodeIndex) {
             return AnyView(VStack(spacing: 10) {
+                Color.clear.frame(height: 96)
                 PlayerPage(module: module, detail: d,
                            source: d.sources[sourceIndex],
                            episode: d.sources[sourceIndex].episodes[episodeIndex],
@@ -1860,7 +1862,7 @@ struct PlayerPage: View {
                 }
             }
         }
-        .navigationTitle(episode.name)
+        .navigationTitle(inlineEmbedded ? "" : episode.name)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .tabBar)
         .toolbarBackground(.hidden, for: .navigationBar)
@@ -1879,6 +1881,8 @@ struct PlayerPage: View {
                 kernel = pref
                 kernelManuallySet = true
             }
+            OrientationResolver.inlineMode = inlineEmbedded && !showFullscreen
+            if inlineEmbedded { OrientationResolver.exitPlayer() }
             if !inlineEmbedded && startFullscreenEnabled && !didAutoFullscreen {
                 didAutoFullscreen = true
                 // 无动画呈现全屏，避免 push＋cover 两段过渡叠着
@@ -1887,8 +1891,13 @@ struct PlayerPage: View {
             }
         }
         .onChange(of: showFullscreen) { shown in
+            OrientationResolver.inlineMode = inlineEmbedded && !shown
+            if inlineEmbedded && !shown { OrientationResolver.exitPlayer() }
             // 退出全屏直接回详情，不落回海报选集页
             if !shown && didAutoFullscreen && !inlineEmbedded { dismissPage() }
+        }
+        .onDisappear {
+            if inlineEmbedded { OrientationResolver.inlineMode = false }
         }
         .opacity(didAutoFullscreen && !showFullscreen && !inlineEmbedded ? 0 : 1)
         .fullScreenCover(isPresented: $showFullscreen) {
