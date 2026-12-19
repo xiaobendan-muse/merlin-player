@@ -15,6 +15,7 @@ struct DanmakuItem: Identifiable {
     let time: Double
     let text: String
     let color: Color
+    var colorValue: Int = 16777215 // 缓存键用：同 id 换色不串旧 ResolvedText
     var mode: Int = 1 // 1-3 滚动 / 4 底部固定 / 5 顶部固定 / 6 逆向（按滚动处理）
     var size: Double = 25 // 源字号，渲染按用户档比例映射
 }
@@ -46,7 +47,7 @@ enum DanmakuLoader {
                 let c = Int(ns.substring(with: m.range(at: 4))) ?? 16777215
                 let txt = decodeEntities(ns.substring(with: m.range(at: 5)))
                 guard !txt.isEmpty else { continue}
-                items.append(DanmakuItem(time: t, text: txt, color: color(c), mode: mode, size: size))
+                items.append(DanmakuItem(time: t, text: txt, color: color(c), colorValue: c, mode: mode, size: size))
             }
         }
         if items.isEmpty, let obj = try? JSONSerialization.jsonObject(with: data) {
@@ -65,7 +66,7 @@ enum DanmakuLoader {
                     let mode = Int(number(a[1]) ?? 1)
                     let c = colorValue(a[2])
                     items.append(DanmakuItem(time: t, text: decodeEntities(txt),
-                    color: color(c), mode: mode, size: 25))
+                    color: color(c), colorValue: c, mode: mode, size: 25))
                 } else if let o = row as? [String: Any] {
                     let t = number(o["time"]) ?? number(o["p"])
                     let txt = (o["text"] as? String) ?? (o["m"] as? String) ?? (o["content"] as? String)
@@ -726,7 +727,11 @@ struct DanmakuOverlay: View {
     // 正常回调间隔约1秒，封顶不影响顺播。拖动 scrubbing 期宿主停发回调同理冻结在+1.6。
     @State private var anchorTime: Double = 0
     // ResolvedText 缓存：每帧新建 Text+排版是卡顿大头，同一条只解析一次
-    private final class TextCache { var map: [String: GraphicsContext.ResolvedText] = [:] }
+    private struct TextKey: Hashable {
+        let id: UUID; let fontSize: Double; let fontName: String
+        let bold: Bool; let variant: Int; let colorValue: Int
+    }
+    private final class TextCache { var map: [TextKey: GraphicsContext.ResolvedText] = [:] }
     @State private var textCache = TextCache()
     @State private var anchorDate = Date()
     private func interpolatedTime(at date: Date) -> Double {
@@ -742,16 +747,19 @@ struct DanmakuOverlay: View {
                     if textCache.map.count > 400 { textCache.map.removeAll() }
                     for p in placed {
                         let font = controller.font(size: p.fontSize)
-                        func resolved(_ key: String, _ make: () -> Text) -> GraphicsContext.ResolvedText {
+                        func resolved(_ variant: Int, _ colorValue: Int, _ make: () -> Text) -> GraphicsContext.ResolvedText {
+                            let key = TextKey(id: p.item.id, fontSize: p.fontSize,
+                                              fontName: controller.fontName, bold: controller.bold,
+                                              variant: variant, colorValue: colorValue)
                             if let hit = textCache.map[key] { return hit }
                             let r = context.resolve(make())
                             textCache.map[key] = r
                             return r
                         }
-                        let mainText = resolved("\(p.item.id)-\(p.fontSize)-\(controller.fontName)-\(controller.bold)-m") {
+                        let mainText = resolved(0, p.item.colorValue) {
                             Text(p.item.text).font(font).foregroundStyle(p.item.color)
                         }
-                        let darkText = resolved("\(p.item.id)-\(p.fontSize)-\(controller.fontName)-\(controller.bold)-d") {
+                        let darkText = resolved(1, 0) {
                             Text(p.item.text).font(font).foregroundStyle(Color.black)
                         }
                         var main = context
@@ -764,7 +772,7 @@ struct DanmakuOverlay: View {
                             let r = controller.strokeSize
                             for (dx, dy) in [(-r, 0.0), (r, 0.0), (0.0, -r), (0.0, r),
                                              (-r, -r), (r, -r), (-r, r), (r, r)] {
-                                main.draw(resolved("\(p.item.id)-\(p.fontSize)-\(controller.fontName)-\(controller.bold)-s\(controller.strokeColor)") {
+                                main.draw(resolved(2, controller.strokeColor) {
                                               Text(p.item.text).font(font).foregroundStyle(sc)
                                           },
                                           at: CGPoint(x: p.x + dx, y: p.y + dy),
@@ -835,8 +843,10 @@ struct DanmakuOverlay: View {
         let autoLanes = max(1, Int(areaH / laneH))
         let laneCount = controller.laneMode == 1
             ? min(max(controller.laneCountManual, 1), autoLanes) : autoLanes
-        let words = controller.filter.split(separator: ",")
-        .map { $0.trimmingCharacters(in:.whitespaces)}.filter {!$0.isEmpty}
+        let words: [Substring] = controller.filter.isEmpty ? []
+            : controller.filter.split(separator: ",")
+                .map { $0.trimmingCharacters(in: .whitespaces)[...] }
+                .filter { !$0.isEmpty }
 
         // 可见窗口二分定位，不全表 filter
         let windowStart = currentTime - max(scrollDur, fixedDur)
@@ -846,6 +856,7 @@ struct DanmakuOverlay: View {
             if items[mid].time < windowStart { lo = mid + 1} else { hi = mid}
         }
         var visible: [DanmakuItem] = []
+        visible.reserveCapacity(min(items.count - lo, 256))
         var i = lo
         while i < items.count, items[i].time <= currentTime {
             let it = items[i]
@@ -858,23 +869,32 @@ struct DanmakuOverlay: View {
             i += 1
         }
 
-        // 只排最新 cap*4 条：全量排轨每帧重算卡顿；最新窗口保证新弹幕进屏、铺满区域
-        let work = visible // 全窗口排轨保轨道稳定，绘制只画 suffix(cap)
+        // 只排最新 cap*4 条：全窗口每帧 60fps 重排是卡顿大头（密弹幕窗口可达数百条）；
+        // 最新窗口内排轨仍防重叠、哈希起点铺满区域，绘制再 suffix(cap)
+        let work = visible.suffix(max(controller.densityCap * 4, controller.densityCap))
         var placed: [Placed] = []
+        placed.reserveCapacity(work.count)
+        let widthScale = min(max(width / 430, 1), 1.6)
         // 每条以自身 id 哈希为起点环形找空轨：均匀铺满区域且窗口滑动时轨道不乱跳
         var laneFreeAt = [Double](repeating: -1, count: laneCount) // 滚动轨：尾部进屏时刻
         var topLaneFreeAt = [Double](repeating: -1, count: laneCount)
         var bottomLaneFreeAt = [Double](repeating: -1, count: laneCount)
         for it in work {
-            let fs = min(max(it.size * controller.fontSize / 25 * min(max(width / 430, 1), 1.6), 13), 34)
+            let fs = min(max(it.size * controller.fontSize / 25 * widthScale, 13), 34)
             let textW = CGFloat(it.text.count) * CGFloat(fs) * 0.95 + 8
             if (it.mode == 5 || it.mode == 4) && !controller.fixedToScroll {
                 guard controller.fixedOn else { continue}
                 let isTop = it.mode == 5
-                var free = isTop ? topLaneFreeAt : bottomLaneFreeAt
-                guard let lane = free.firstIndex(where: { $0 <= it.time}) else { continue}
-                free[lane] = it.time + fixedDur
-                if isTop { topLaneFreeAt = free} else { bottomLaneFreeAt = free}
+                // 直接改对应数组，避免每条固定弹幕整表拷贝 lane 数组
+                let lane: Int?
+                if isTop {
+                    lane = topLaneFreeAt.firstIndex(where: { $0 <= it.time })
+                    if let lane { topLaneFreeAt[lane] = it.time + fixedDur }
+                } else {
+                    lane = bottomLaneFreeAt.firstIndex(where: { $0 <= it.time })
+                    if let lane { bottomLaneFreeAt[lane] = it.time + fixedDur }
+                }
+                guard let lane else { continue }
                 let y = isTop
                 ? CGFloat(lane) * laneH + 4
                 : max(areaH - CGFloat(lane + 1) * laneH, 0)
