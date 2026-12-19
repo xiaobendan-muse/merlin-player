@@ -3233,10 +3233,10 @@ struct DirectPlayerPage: View {
     // 卡顿记忆优先于 startKernel：本线路卡过的内核下次直接跳过（手动切回清除）
     private var effectiveStartKernel: String {
         // Emby 直达 FS（用户拍板不再猜取流形态）：卡顿记忆不压过 FS 起始，手动切走仍可
-        if startKernel == "fsplayer" { return "fsplayer" }
-        // 设置默认内核：auto=Aether 起始+预探路由，其余直达所选（卡顿记忆仍优先，见下行顺序需保持）
-        // 注：卡顿记忆判断在 return 前，先取 userDefault 再组合
         let userDefault = UserDefaults.standard.string(forKey: SettingsKey.defaultKernel) ?? "auto"
+        // 选自动就真自动：Aether 起始+预探路由，不被 Emby 直达 FS/卡顿记忆顶掉
+        if userDefault == "auto" { return "aether" }
+        if startKernel == "fsplayer" { return "fsplayer" }
         if userDefault != "auto", StallMemory.preferredKernel(line: stallLine) == nil {
             return userDefault
         }
@@ -3247,8 +3247,7 @@ struct DirectPlayerPage: View {
     private var displayKernel: String {
         if let kernel { return kernel }
         let userDefault = UserDefaults.standard.string(forKey: SettingsKey.defaultKernel) ?? "auto"
-        if userDefault == "auto", startKernel != "fsplayer",
-           StallMemory.preferredKernel(line: stallLine) == nil {
+        if userDefault == "auto" {
             return "auto"
         }
         return effectiveStartKernel

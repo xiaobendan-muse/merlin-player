@@ -1882,7 +1882,7 @@ struct PlayerPage: View {
         .onAppear {
             // 卡顿记忆：本线路某内核卡过，下次直达替代内核跳过卡顿档；
             // kernelManuallySet 置位防 resolve 模块钉内核覆盖（手动菜单切回清除记忆）
-            if !kernelManuallySet, let pref = StallMemory.preferredKernel(line: stallLine) {
+            if !kernelManuallySet, kernel != "auto", let pref = StallMemory.preferredKernel(line: stallLine) {
                 kernel = pref
                 kernelManuallySet = true
             }
@@ -2303,7 +2303,7 @@ struct PlayerPage: View {
             // FFmpeg 拆流+硬解，先 Aether、预探只拦 HEVC-in-TS/伪装分片、失败降重封装），
             // 不再映射重封装——真机好多 Aether 能播的被顶进重封装又卡（2026-12-19）。
             // 模块明钉 remux/avplayer/aether/auto 照单。
-            if !kernelManuallySet, let k = r.kernel?.lowercased().trimmingCharacters(in: .whitespaces) {
+            if !kernelManuallySet, kernel != "auto", let k = r.kernel?.lowercased().trimmingCharacters(in: .whitespaces) {
                 if isLiveStream && (k == "ffmpeg" || k == "remux") {
                     // 直播模块钉的旧软解档不映射重封装：FLV 直播走重封装本地 EVENT
                     // 清单只有几秒产出、贴直播边缘播一下就停且控制无反应；Aether 直开
