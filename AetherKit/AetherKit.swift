@@ -155,6 +155,7 @@ struct AetherTrialView: View {
     var currentVariant: Int = 0
     var onSelectVariant: ((Int) -> Void)? = nil
     var onNext: (() -> Void)? = nil
+    var onPrev: (() -> Void)? = nil
     var onKernel: ((String) -> Void)? = nil
     // 自动失败出口（黑屏/超时/stalled/error）：宿主接 FS 自动切换；nil 时旧路降重封装
     var onAutoFailure: (() -> Void)? = nil
@@ -773,7 +774,11 @@ struct AetherTrialView: View {
     }
 
     private var centerControls: some View {
-        HStack(spacing: 30) {
+        HStack(spacing: 22) {
+            if let onPrev, !isLive {
+                glassButton("backward.end.fill") { pokeControls(); onPrev() }
+                    .accessibilityLabel("上一集")
+            }
             if !isLive {
                 glassButton("gobackward") {
                     pokeControls()
@@ -793,6 +798,10 @@ struct AetherTrialView: View {
                     pokeControls()
                     if let engine { let target = pos + Double(seekSeconds); Task { await engine.seek(to: target) } }
                 }
+            }
+            if let onNext, !isLive {
+                glassButton("forward.end.fill") { pokeControls(); onNext() }
+                    .accessibilityLabel("下一集")
             }
         }
         .transition(.opacity)
@@ -1574,7 +1583,7 @@ public func stopAetherPiPSession() {
                                 title: String = "", episodeNames: [String] = [], currentEpisode: Int = 0,
                                 onSelectEpisode: ((Int) -> Void)? = nil, variantLabels: [String] = [],
                                 currentVariant: Int = 0, onSelectVariant: ((Int) -> Void)? = nil,
-                                onNext: (() -> Void)? = nil, isLive: Bool = false, currentKernel: String = "aether",
+                                onNext: (() -> Void)? = nil, onPrev: (() -> Void)? = nil, isLive: Bool = false, currentKernel: String = "aether",
                                 danmakuOn: Bool = true, danmakuCount: Int = 0, onToggleDanmaku: ((Bool) -> Void)? = nil,
                                 onOpenDanmakuPanel: (() -> Void)? = nil,
                                 externalSubtitles: [AetherExternalSubtitle] = [],
@@ -1591,6 +1600,7 @@ public func stopAetherPiPSession() {
     v.currentVariant = currentVariant
     v.onSelectVariant = onSelectVariant
     v.onNext = onNext
+    v.onPrev = onPrev
     v.isLive = isLive
     v.currentKernel = currentKernel
     v.danmakuOn = danmakuOn
