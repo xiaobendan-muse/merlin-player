@@ -212,7 +212,7 @@ struct PosterImage: View {
         } else if let s = normalized, s.hasPrefix("data:image") {
             dataBody(s: s)
         } else if let s = normalized, let parsed = Self.parse(s, baseURL: baseURL) {
-            httpBody(s: s, parsed: parsed)
+            httpBody(s: s, url: parsed.url, headers: parsed.headers)
         } else {
             placeholder
         }
@@ -256,14 +256,14 @@ struct PosterImage: View {
                 }
             }
     }
-    @ViewBuilder private func httpBody(s: String, parsed: (url: URL, headers: [String: String])) -> some View {
+    @ViewBuilder private func httpBody(s: String, url: URL, headers: [String: String]) -> some View {
         Group {
             if let decodedImage, decodedImage.url == s {
                 posterImageView(decodedImage.image)
             } else { placeholder }
         }
         .task(id: (module?.id ?? "") + "|" + (baseURL ?? "") + "|" + s) {
-            await loadHTTPImage(s: s, parsed: parsed)
+            await loadHTTPImage(s: s, parsed: (url: url, headers: headers))
         }
     }
     private var placeholder: some View {
