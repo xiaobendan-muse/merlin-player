@@ -129,7 +129,7 @@ struct TMDBHomeView: View {
                         Image(systemName: "film.stack").font(.system(size: 52))
                             .foregroundStyle(Theme.accent)
                         Text("首页需要 TMDB API Key").font(.title3.bold())
-                        Text("到「设置」里填入你的 TMDB API Key，\n首页会按电影 / 剧集 / 动漫分区展示热门")
+                        Text("到「设置 → TMDB」填入你的 TMDB API Key，\n首页电影 / 剧集 / 动漫的海报与评分才会显示；\n没填 Key 时海报是空白占位，不是坏了")
                             .font(.subheadline).foregroundStyle(.secondary)
                             .multilineTextAlignment(.center)
                     }.padding()
@@ -144,6 +144,18 @@ struct TMDBHomeView: View {
                 } else {
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 22) {
+                            if !sections.isEmpty,
+                               sections.allSatisfy({ $0.1.allSatisfy { $0.posterURL == nil } }) {
+                                HStack(spacing: 10) {
+                                    Image(systemName: "key.fill").foregroundStyle(Theme.accent)
+                                    Text("海报没出来多半是 TMDB Key 没填或失效，到「设置 → TMDB」填入 API Key 后下拉刷新。")
+                                        .font(.footnote).foregroundStyle(.secondary)
+                                    Spacer()
+                                }
+                                .padding(12)
+                                .background(Theme.card, in: RoundedRectangle(cornerRadius: Theme.Radius.m))
+                                .padding(.horizontal, 16)
+                            }
                             if !historyStore.entries.isEmpty {
                                 VStack(alignment: .leading, spacing: 10) {
                                     HStack {
@@ -244,7 +256,7 @@ struct TMDBHomeView: View {
                     .refreshable { await load() }
                 }
             }
-            .navigationTitle("Merlin 播放器")
+            .navigationTitle("Fengplayer")
             .navigationDestination(for: TMDBItem.self) { item in
                 TMDBDetailView(item: item)
             }
@@ -1810,7 +1822,7 @@ struct SettingsView: View {
                     }
                 }
                 Section("TMDB") {
-                    TextField("TMDB API Key", text: $tmdbKey)
+                    TextField("TMDB API Key（首页海报必填）", text: $tmdbKey)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                 }

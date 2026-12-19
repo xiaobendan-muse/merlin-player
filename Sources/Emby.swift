@@ -75,7 +75,7 @@ final class EmbyClient {
         req.httpMethod = method
         req.timeoutInterval = 30
         let appVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""
-        req.setValue("MediaBrowser Client=\"MerlinPlayer\", Device=\"iPhone\", DeviceId=\"merlin-player\", Version=\"\(appVersion)\"", forHTTPHeaderField: "X-Emby-Authorization")
+        req.setValue("MediaBrowser Client=\"Fengplayer\", Device=\"iPhone\", DeviceId=\"feng-player\", Version=\"\(appVersion)\"", forHTTPHeaderField: "X-Emby-Authorization")
         if !server.token.isEmpty {
             req.setValue(server.token, forHTTPHeaderField: "X-Emby-Token")
         }
@@ -259,7 +259,7 @@ final class EmbyClient {
     /// 真机曾单候选源站 404 已供 0 字节（1.1.19），单点形态错就全灭，故探活择优；
     /// 全 404 抛诊断（路径形态+状态码，不带 token）供截图定点。
     private func playbackInfo(itemId: String) async throws -> (sources: [[String: Any]], playSession: String) {
-        let profile: [String: Any] = ["Name": "MerlinPlayer", "MaxStreamingBitrate": 120_000_000,
+        let profile: [String: Any] = ["Name": "Fengplayer", "MaxStreamingBitrate": 120_000_000,
             "DirectPlayProfiles": [["Container": "mp4,mkv,mov,ts,m2ts,avi,wmv,flv,webm", "Type": "Video"]],
             "TranscodingProfiles": [["Container": "ts", "Type": "Video", "Protocol": "hls",
                                      "VideoCodec": "h264,hevc", "AudioCodec": "aac,ac3,eac3,mp3"]]]

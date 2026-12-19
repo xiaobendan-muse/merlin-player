@@ -1022,7 +1022,10 @@ struct PosterImage: View {
     private var placeholder: some View {
         ZStack {
             Theme.card
-            Image(systemName: "photo").foregroundStyle(.secondary)
+            VStack(spacing: 4) {
+                Image(systemName: "photo").foregroundStyle(.secondary)
+                Text("暂无海报").font(.caption2).foregroundStyle(.secondary)
+            }
         }
     }
     /// Hamo 防盗链后缀 <url>@Referer=..&User-Agent=..，解析出头带上请求

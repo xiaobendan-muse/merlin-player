@@ -67,4 +67,4 @@ jobs:
           TAG="build-${{ github.run_number }}"
           gh release create "$TAG" FengPlayer.ipa --target "$GITHUB_SHA" \
             --title "Fengplayer $TAG" \
-            --notes "Fengplayer 0.2.0，未签名 IPA，自签安装。基于朋友授权 fork 的 MerlinPlayer，含 Hamo JS 模块、猫源、Emby 与多播放内核；已修只读框架导致 LCSign 签名失败的问题。"
+            --notes "Fengplayer 0.2.1，未签名 IPA，自签安装。基于朋友授权 fork 的 MerlinPlayer，含 Hamo JS 模块、猫源、Emby 与多播放内核；已修只读框架导致 LCSign 签名失败的问题。"
