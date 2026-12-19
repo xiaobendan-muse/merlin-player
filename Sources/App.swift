@@ -1227,50 +1227,55 @@ struct PosterImage: View {
     }
     @ViewBuilder private var mainBody: some View {
         if let s = normalized, s.hasPrefix("fengproxy://"), let module {
-            // 映匣 getProxy 封面：回调模块 proxy(params) 拿图，与 lazyImage 同缓存/兜底
-            Group {
-                if let lazyData, lazyData.url == s, let ui = UIImage(data: lazyData.data) {
-                    Image(uiImage: ui).resizable().scaledToFill()
-                        .frame(maxWidth: .infinity, maxHeight: .infinity).clipped()
-                        .contentShape(Rectangle())
-                        .transition(.opacity)
-                } else { placeholder }
-            }
-            .task(id: module.id + "|" + s) { await loadProxyImage(s: s, module: module) }
+            proxyBody(s: s, module: module)
         } else if let s = normalized, s.hasPrefix("image://"), let module {
-            Group {
-                if let lazyData, lazyData.url == s, let ui = UIImage(data: lazyData.data) {
-                    Image(uiImage: ui).resizable().scaledToFill()
-                        .frame(maxWidth: .infinity, maxHeight: .infinity).clipped()
-                        .contentShape(Rectangle())
-                        .transition(.opacity)
-                } else { placeholder }
-            }
+            lazyBody(s: s, module: module)
+        } else if let s = normalized, s.hasPrefix("data:image") {
+            dataBody(s: s)
+        } else if let s = normalized, let parsed = Self.parse(s, baseURL: baseURL) {
+            httpBody(s: s, parsed: parsed)
+        } else {
+            placeholder
+        }
+    }
+    @ViewBuilder private func lazyGroup(s: String) -> some View {
+        Group {
+            if let lazyData, lazyData.url == s, let ui = UIImage(data: lazyData.data) {
+                Image(uiImage: ui).resizable().scaledToFill()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity).clipped()
+                    .contentShape(Rectangle())
+                    .transition(.opacity)
+            } else { placeholder }
+        }
+    }
+    @ViewBuilder private func proxyBody(s: String, module: JSModule) -> some View {
+        lazyGroup(s: s)
+            .task(id: module.id + "|" + s) { await loadProxyImage(s: s, module: module) }
+    }
+    @ViewBuilder private func lazyBody(s: String, module: JSModule) -> some View {
+        lazyGroup(s: s)
             .task(id: module.id + "|" + s) { await loadLazyImage(s: s, module: module) }
-        } else if let s = normalized, s.hasPrefix("data:image"),
-                  let comma = s.firstIndex(of: ","),
-                  let data = Data(base64Encoded: String(s[s.index(after: comma)...])),
-                  let ui = UIImage(data: data) {
+    }
+    @ViewBuilder private func dataBody(s: String) -> some View {
+        if let comma = s.firstIndex(of: ","),
+           let data = Data(base64Encoded: String(s[s.index(after: comma)...])),
+           let ui = UIImage(data: data) {
             Image(uiImage: ui).resizable().scaledToFill()
                 .frame(maxWidth: .infinity, maxHeight: .infinity).clipped()
                 .contentShape(Rectangle())
-        } else if let s = normalized, let parsed = Self.parse(s, baseURL: baseURL) {
-            // 带防盗链头请求 + 内存缓存。旧版 AsyncImage 剥头直拉，防盗链封面 403，
-            // 且无缓存滚动重复解码掉帧。
-            Group {
-                if let decodedImage, decodedImage.url == s {
-                    let ui = decodedImage.image
-                    Image(uiImage: ui).resizable().scaledToFill()
-                        .frame(maxWidth: .infinity, maxHeight: .infinity).clipped()
-                        .contentShape(Rectangle())
-                        .transition(.opacity)
-                } else { placeholder }
-            }
-            .task(id: (module?.id ?? "") + "|" + (baseURL ?? "") + "|" + s) {
-                await loadHTTPImage(s: s, parsed: parsed)
-            }
-        } else {
-            placeholder
+        } else { placeholder }
+    }
+    @ViewBuilder private func httpBody(s: String, parsed: (url: URL, headers: [String: String])) -> some View {
+        Group {
+            if let decodedImage, decodedImage.url == s {
+                Image(uiImage: decodedImage.image).resizable().scaledToFill()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity).clipped()
+                    .contentShape(Rectangle())
+                    .transition(.opacity)
+            } else { placeholder }
+        }
+        .task(id: (module?.id ?? "") + "|" + (baseURL ?? "") + "|" + s) {
+            await loadHTTPImage(s: s, parsed: parsed)
         }
     }
     private var placeholder: some View {
