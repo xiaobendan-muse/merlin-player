@@ -1193,9 +1193,7 @@ struct CatDetailView: View {
             let expandedMajors: Set<String> = expandedCatDriveGroups
                 ?? Set(driveGroups.first.map { [$0.major] } ?? [])
             VStack(alignment: .leading, spacing: 16) {
-                ResourceGroupHeader(title: "资源", strategy: "全量",
-                                    shown: allEntries.count, total: allEntries.count,
-                                    font: .title3.bold())
+                Text("资源").font(.title3.bold())
                 if driveGroups.isEmpty {
                     Text("该集暂无资源").font(.subheadline).foregroundStyle(.secondary)
                 }
@@ -1210,8 +1208,8 @@ struct CatDetailView: View {
                             expandedCatDriveGroups = next
                         } label: {
                             HStack(spacing: 8) {
-                                ResourceGroupHeader(title: drive.major, strategy: "全量",
-                                                    shown: driveTotal, total: driveTotal)
+                                Text(drive.major).font(.headline)
+                                Text("\(driveTotal)").font(.caption).foregroundStyle(.secondary)
                                 Image(systemName: driveExpanded ? "chevron.down" : "chevron.right")
                                     .font(.caption.bold()).foregroundStyle(.secondary)
                             }
@@ -1221,17 +1219,11 @@ struct CatDetailView: View {
                         if driveExpanded {
                             ForEach(drive.subs, id: \.sub) { subGroup in
                                 VStack(alignment: .leading, spacing: 8) {
-                                    ResourceGroupHeader(title: subGroup.sub, strategy: "全量",
-                                                        shown: subGroup.entries.count,
-                                                        total: subGroup.entries.count,
-                                                        font: .subheadline.bold())
                                     // 组内画质分组：4K→1080P→720P→其他，空档不显
                                     ForEach(QualityBucket.order, id: \.self) { bucket in
                                         let bucketEntries = subGroup.entries.filter { $0.bucket == bucket }
                                         if !bucketEntries.isEmpty {
                                             VStack(alignment: .leading, spacing: 6) {
-                                                Text("\(bucket) · \(bucketEntries.count)")
-                                                    .font(.caption.bold()).foregroundStyle(.secondary)
                                                 ScrollView(.horizontal, showsIndicators: false) {
                                                     HStack(spacing: 10) {
                                                         ForEach(bucketEntries) { entry in

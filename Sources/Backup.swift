@@ -133,7 +133,6 @@ struct BackupView: View {
     @State private var showImporter = false
     @State private var pending: FengBackup?
     @State private var message: String?
-    @State private var clipboardBusy = false
 
     var body: some View {
         Form {
@@ -162,14 +161,6 @@ struct BackupView: View {
                         }
                     }
                 }
-            }
-            Section("剪贴板导入") {
-                Button(clipboardBusy ? "导入中…" : "识别剪贴板里的订阅链接并导入") {
-                    importFromClipboard()
-                }
-                .disabled(clipboardBusy)
-                Text("复制订阅/模块链接后点这里，自动识别第一个 http(s) 链接导入。")
-                    .font(.footnote).foregroundStyle(.secondary)
             }
         }
         .navigationTitle("备份与导入")
@@ -236,23 +227,4 @@ struct BackupView: View {
         }
     }
 
-    private func importFromClipboard() {
-        guard let text = UIPasteboard.general.string,
-              let range = text.range(of: #"https?://[^\s"'<>]+"#,
-                                     options: .regularExpression) else {
-            message = "剪贴板里没有 http(s) 链接"
-            return
-        }
-        let link = String(text[range])
-        clipboardBusy = true
-        Task {
-            do {
-                let result = try await store.importURL(link)
-                message = result.summary
-            } catch {
-                message = "导入失败：\(error.localizedDescription)"
-            }
-            clipboardBusy = false
-        }
-    }
 }

@@ -795,6 +795,35 @@ struct CompactResourceRow: View {
     }
 }
 
+// 横排资源卡（Rex 形态）：一行横排左右滑，宽 200，画质大字+来源行
+struct HorizontalResourceCard: View {
+    let bucket: String
+    let title: String
+    var subtitle: String = ""
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text(bucket.isEmpty ? "资源" : bucket)
+                    .font(.headline.bold())
+                Spacer(minLength: 0)
+                Image(systemName: "play.circle.fill").foregroundStyle(Theme.accent)
+            }
+            Text(title)
+                .font(.subheadline)
+                .lineLimit(2)
+                .multilineTextAlignment(.leading)
+            if !subtitle.isEmpty {
+                Text(subtitle)
+                    .font(.caption).foregroundStyle(.secondary)
+                    .lineLimit(1).truncationMode(.middle)
+            }
+        }
+        .frame(width: 200, alignment: .leading)
+        .padding(14)
+        .background(Theme.card, in: RoundedRectangle(cornerRadius: Theme.Radius.l))
+    }
+}
+
 struct DetailResourceCard: View {
     var icon: String = "puzzlepiece.extension.fill"
     var title: String
@@ -1297,17 +1326,20 @@ struct TMDBDetailView: View {
                 EpisodeGridSkeleton()
             } else if !embyMatches.isEmpty {
                 VStack(alignment: .leading, spacing: 10) {
-                    Text("Emby · \(embyMatches.count)").font(.headline)
-                    VStack(spacing: 8) {
-                        ForEach(embyMatches, id: \.1.Id) { em in
-                            NavigationLink {
-                                EmbyDetailView(server: em.0, item: em.1, focusSeason: selectedSeason, focusEpisode: selectedEpisode?.episode_number)
-                            } label: {
-                                CompactResourceRow(icon: "server.rack",
-                                                   title: "\(em.0.name) · \(em.1.Name)")
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(alignment: .top, spacing: 10) {
+                            ForEach(embyMatches, id: \.1.Id) { em in
+                                NavigationLink {
+                                    EmbyDetailView(server: em.0, item: em.1, focusSeason: selectedSeason, focusEpisode: selectedEpisode?.episode_number)
+                                } label: {
+                                    HorizontalResourceCard(bucket: "Emby",
+                                                           title: em.0.name,
+                                                           subtitle: em.1.Name)
+                                }
+                                .buttonStyle(PressableButtonStyle())
                             }
-                            .buttonStyle(PressableButtonStyle())
                         }
+                        .padding(.trailing, 4)
                     }
                 }
             }
@@ -1347,69 +1379,44 @@ struct TMDBDetailView: View {
                       size: { QualityBucket.parseSize($0.episode.name) },
                       formatRank: { QualityBucket.formatRank($0.source.name + " " + $0.episode.name) })
                 : [(major: "全部", subs: [(sub: "全部", entries: filteredEntries)])]
-            ForEach(driveGroups, id: \.major) { drive in
-                let driveTotal = drive.subs.reduce(0) { $0 + $1.entries.count }
-                let driveShown = pickedStrategy
-                    ? drive.subs.reduce(0) { sum, subGroup in
-                        sum + (expandedResourceGroups.contains("\(drive.major)|\(subGroup.sub)")
-                               ? subGroup.entries.count : min(3, subGroup.entries.count))
-                      }
-                    : driveTotal
-                VStack(alignment: .leading, spacing: 10) {
-                    ResourceGroupHeader(
-                        title: drive.major,
-                        strategy: pickedStrategy ? "精选" : "全量",
-                        shown: driveShown, total: driveTotal)
-                    ForEach(drive.subs, id: \.sub) { subGroup in
-                        if !subGroup.entries.isEmpty {
-                            let groupKey = "\(drive.major)|\(subGroup.sub)"
-                            let expanded = expandedResourceGroups.contains(groupKey)
-                            let shownEntries = (pickedStrategy && !expanded)
-                                ? QualityBucket.pickTop3(subGroup.entries,
-                                      bucket: { $0.bucket },
-                                      size: { QualityBucket.parseSize($0.episode.name) },
-                                      formatRank: { QualityBucket.formatRank($0.source.name + " " + $0.episode.name) })
-                                : subGroup.entries
-                            VStack(alignment: .leading, spacing: 8) {
-                                HStack(spacing: 8) {
-                                    if drive.major != "全部" && subGroup.sub != drive.major {
-                                        ResourceGroupHeader(
-                                            title: subGroup.sub,
-                                            strategy: pickedStrategy ? "精选" : "全量",
-                                            shown: shownEntries.count,
-                                            total: subGroup.entries.count,
-                                            font: .subheadline.bold())
-                                    }
-                                    if pickedStrategy && subGroup.entries.count > 3 {
-                                        ShowAllResourcesButton(
-                                            total: subGroup.entries.count,
-                                            expanded: expanded) {
-                                            if expanded {
-                                                expandedResourceGroups.remove(groupKey)
-                                            } else {
-                                                expandedResourceGroups.insert(groupKey)
-                                            }
-                                        }
-                                    }
-                                }
-                                VStack(spacing: 8) {
-                                    ForEach(shownEntries) { entry in
-                                        NavigationLink {
-                                            PlayerPage(module: entry.module, detail: entry.detail,
-                                                       source: entry.source, episode: entry.episode, sourceItem: entry.item)
-                                        } label: {
-                                            CompactResourceRow(
-                                                title: [entry.module.name, entry.source.name,
-                                                        entry.bucket, entry.episode.name]
-                                                    .filter { !$0.isEmpty }
-                                                    .reduce(into: [String]()) { acc, part in
-                                                        if !acc.contains(part) { acc.append(part) }
-                                                    }
-                                                    .joined(separator: " · "))
-                                        }
-                                        .buttonStyle(PressableButtonStyle())
-                                    }
-                                }
+            // 资源横排卡片左右滑（Rex 形态），去分组标题；精选逻辑不变
+            let shownResourceEntries: [ResourceEntry] = driveGroups.flatMap { drive in
+                drive.subs.flatMap { subGroup -> [ResourceEntry] in
+                    let groupKey = "\(drive.major)|\(subGroup.sub)"
+                    if pickedStrategy && !expandedResourceGroups.contains(groupKey) {
+                        return QualityBucket.pickTop3(subGroup.entries,
+                              bucket: { $0.bucket },
+                              size: { QualityBucket.parseSize($0.episode.name) },
+                              formatRank: { QualityBucket.formatRank($0.source.name + " " + $0.episode.name) })
+                    }
+                    return subGroup.entries
+                }
+            }
+            if !shownResourceEntries.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(alignment: .top, spacing: 10) {
+                        ForEach(shownResourceEntries) { entry in
+                            NavigationLink {
+                                PlayerPage(module: entry.module, detail: entry.detail,
+                                           source: entry.source, episode: entry.episode, sourceItem: entry.item)
+                            } label: {
+                                HorizontalResourceCard(
+                                    bucket: entry.bucket,
+                                    title: entry.module.name,
+                                    subtitle: [entry.source.name, entry.episode.name]
+                                        .filter { !$0.isEmpty && $0 != entry.module.name }
+                                        .joined(separator: " · "))
+                            }
+                            .buttonStyle(PressableButtonStyle())
+                        }
+                    }
+                    .padding(.trailing, 4)
+                }
+                if pickedStrategy && filteredEntries.count > shownResourceEntries.count {
+                    ShowAllResourcesButton(total: filteredEntries.count, expanded: false) {
+                        for drive in driveGroups {
+                            for subGroup in drive.subs {
+                                expandedResourceGroups.insert("\(drive.major)|\(subGroup.sub)")
                             }
                         }
                     }
@@ -1796,6 +1803,13 @@ struct WatchlistView: View {
 struct EnvVarsView: View {
     @EnvironmentObject var store: ModuleStore
     @Environment(\.dismiss) var dismiss
+    // 自己添加的变量键名清单（值存 env.custom.<key>，与模块声明行同槽注入）
+    @State private var customKeys: [String] =
+        UserDefaults.standard.stringArray(forKey: "env.customKeys") ?? []
+    @State private var showAdd = false
+    @State private var newKey = ""
+    @State private var newValue = ""
+    @State private var addError: String?
     private var envKeySources: [(key: String, sources: [String])] {
         let netdisk: Set<String> = ["uc", "xunlei", "quark", "baidu", "aliyun", "ali",
                                     "pan115", "pan123", "123", "tianyi", "189"]
@@ -1815,7 +1829,7 @@ struct EnvVarsView: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("环境变量") {
+                Section("模块声明") {
                     ForEach(envKeySources, id: \.key) { item in
                         EnvValueRow(envKey: item.key, sources: item.sources)
                     }
@@ -1823,7 +1837,29 @@ struct EnvVarsView: View {
                         Text("没有模块声明环境变量；导入声明了 env 的模块后这里会出现对应行")
                             .font(.footnote).foregroundStyle(.secondary)
                     }
-                    Text("这里的行是导入模块声明聚合出来的，不是内置预置；值为空待填，填了只注入声明过的模块。八家网盘 Cookie 在设置 → 网盘页填。")
+                    Text("声明行是导入模块聚合出来的，不是内置预置；值为空待填，填了只注入声明过的模块。八家网盘 Cookie 在设置 → 网盘页填。")
+                        .font(.caption2).foregroundStyle(.secondary)
+                }
+                Section("自己添加") {
+                    ForEach(customKeys.filter { k in
+                        !envKeySources.contains { $0.key == k }
+                    }, id: \.self) { key in
+                        EnvValueRow(envKey: key, sources: ["自己添加"], deletable: true) {
+                            customKeys.removeAll { $0 == key }
+                            UserDefaults.standard.set(customKeys, forKey: "env.customKeys")
+                            UserDefaults.standard.removeObject(forKey: "env.custom.\(key)")
+                        }
+                    }
+                    Button {
+                        newKey = ""; newValue = ""; addError = nil
+                        showAdd = true
+                    } label: {
+                        Label("添加变量", systemImage: "plus.circle.fill")
+                    }
+                    if let addError {
+                        Text(addError).font(.footnote).foregroundStyle(.red)
+                    }
+                    Text("自己添加的键值，模块声明了同名 env 时自动注入；没声明的模块拿不到。")
                         .font(.caption2).foregroundStyle(.secondary)
                 }
             }
@@ -1834,7 +1870,37 @@ struct EnvVarsView: View {
                     Button("完成") { dismiss() }
                 }
             }
+            .alert("添加变量", isPresented: $showAdd) {
+                TextField("键名（如 pan115）", text: $newKey)
+                    .textInputAutocapitalization(.never).autocorrectionDisabled()
+                TextField("值", text: $newValue)
+                    .textInputAutocapitalization(.never).autocorrectionDisabled()
+                Button("取消", role: .cancel) {}
+                Button("添加") { addCustom() }
+            } message: {
+                Text("键名只用字母、数字、下划线；值可留空稍后填")
+            }
         }
+    }
+    private func addCustom() {
+        let key = newKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty,
+              key.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "_" }) else {
+            addError = "键名不合法：只用字母、数字、下划线"
+            return
+        }
+        if envKeySources.contains(where: { $0.key == key }) {
+            addError = "「\(key)」已在模块声明区，直接在那行填"
+            return
+        }
+        if !customKeys.contains(key) {
+            customKeys.append(key)
+            UserDefaults.standard.set(customKeys, forKey: "env.customKeys")
+        }
+        if !newValue.isEmpty {
+            UserDefaults.standard.set(newValue, forKey: "env.custom.\(key)")
+        }
+        addError = nil
     }
 }
 
@@ -1842,6 +1908,8 @@ struct EnvVarsView: View {
 struct EnvValueRow: View {
     let envKey: String
     var sources: [String] = []
+    var deletable = false
+    var onDelete: (() -> Void)? = nil
     @State private var value = ""
     @State private var revealed = false
     private var hint: String {
@@ -1863,6 +1931,12 @@ struct EnvValueRow: View {
                 if value.isEmpty {
                     Text("未填").font(.caption).foregroundStyle(.orange)
                 }
+                if deletable {
+                    Button(role: .destructive) { onDelete?() } label: {
+                        Image(systemName: "trash").font(.caption)
+                    }
+                    .buttonStyle(.borderless)
+                }
                 Button {
                     revealed.toggle()
                 } label: {
@@ -1880,7 +1954,7 @@ struct EnvValueRow: View {
                     .font(.footnote)
                     .textInputAutocapitalization(.never).autocorrectionDisabled()
             }
-            Text(sources.isEmpty ? "来源：模块声明" : "来源：\(sources.joined(separator: "、")) 声明")
+            Text(sources == ["自己添加"] ? "来源：自己添加" : (sources.isEmpty ? "来源：模块声明" : "来源：\(sources.joined(separator: "、")) 声明"))
                 .font(.caption2).foregroundStyle(.secondary)
             if value.isEmpty {
                 Text(hint).font(.caption2).foregroundStyle(.secondary)
@@ -2139,35 +2213,13 @@ struct SettingsView: View {
                 Section("首页编排") {
                     NavigationLink("分区排序与显隐") { HomeLayoutView() }
                 }
-                Section("模块") {
-                    NavigationLink {
-                        EnvVarsView()
-                    } label: {
-                        HStack {
-                            Text("环境变量")
-                            Spacer()
-                            Text("\(envKeySources.count) 项").foregroundStyle(.secondary)
-                        }
-                    }
-                    Button {
-                        showSearchScope = true
-                    } label: {
-                        HStack {
-                            Text("搜索范围（自动匹配）").foregroundStyle(.primary)
-                            Spacer()
-                            Text("\(matchEnabledCount) 个源参与").foregroundStyle(.secondary)
-                            Image(systemName: "chevron.right")
-                                .font(.caption).foregroundStyle(.secondary)
-                        }
-                    }
-                }
                 Section("TMDB") {
                     TextField("TMDB API Key（首页海报必填）", text: $tmdbKey)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                 }
                 Section("备份") {
-                    NavigationLink("备份导出 / 导入 / 剪贴板导入") { BackupView() }
+                    NavigationLink("备份导出 / 导入") { BackupView() }
                 }
                 Section("网盘") {
                     NavigationLink("网盘账号（UC/迅雷/夸克/百度/阿里/115/123/天翼）") { NetdiskView() }
@@ -2660,11 +2712,6 @@ struct EmbyDetailView: View {
                     if let ep = isSeries ? selectedEpisode : item {
                         VStack(alignment: .leading, spacing: 10) {
                             Text("资源").font(.title3.bold())
-                            ResourceGroupHeader(
-                                title: server.name, strategy: "全量",
-                                shown: variantsForId == ep.Id && !sortedVariants.isEmpty ? sortedVariants.count : 1,
-                                total: variantsForId == ep.Id && !sortedVariants.isEmpty ? sortedVariants.count : 1,
-                                font: .subheadline.bold())
                             ScrollView(.horizontal, showsIndicators: false) {
                                 HStack(spacing: 10) {
                                     if variantsForId == ep.Id && !sortedVariants.isEmpty {
@@ -4070,6 +4117,7 @@ struct GlobalSearchView: View {
     @State private var searched = 0
     @State private var searchGen = 0
     @State private var showSearchScope = false
+    @FocusState private var searchFocused: Bool
     private var scopedModules: [JSModule] {
         store.enabledModules.filter { MatchScope.includes(moduleId: $0.id) }
     }
@@ -4079,6 +4127,24 @@ struct GlobalSearchView: View {
                 Theme.bg.ignoresSafeArea()
                 ScrollView {
                     VStack(alignment: .leading, spacing: 18) {
+                        HStack(spacing: 8) {
+                            Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                            TextField("在搜索范围内搜模块和 Emby", text: $keyword)
+                                .focused($searchFocused)
+                                .submitLabel(.search)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                                .onSubmit { Task { await search() } }
+                            if !keyword.isEmpty {
+                                Button { keyword = "" } label: {
+                                    Image(systemName: "xmark.circle.fill")
+                                        .foregroundStyle(.secondary)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(12)
+                        .background(Theme.card, in: RoundedRectangle(cornerRadius: Theme.Radius.m))
                         if searching {
                             HStack { ProgressView(); Text("已搜 \(searched)/\(scopedModules.count) 个模块")
                                 .font(.caption).foregroundStyle(.secondary) }
@@ -4123,8 +4189,8 @@ struct GlobalSearchView: View {
             }
             .navigationTitle("全局搜索")
             .navigationBarTitleDisplayMode(.inline)
-            .searchable(text: $keyword, prompt: "在搜索范围内搜模块和 Emby")
-            .onSubmit(of: .search) { Task { await search() } }
+            .navigationBarBackButtonHidden(true)
+            .onAppear { searchFocused = true }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("关闭") { dismiss() }

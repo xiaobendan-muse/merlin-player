@@ -410,6 +410,15 @@ struct ImportView: View {
                         .foregroundStyle(.white)
                     }
                     .disabled(busy || urlText.isEmpty)
+                    Button {
+                        Task { await importClipboard() }
+                    } label: {
+                        Label("识别剪贴板里的订阅链接并导入", systemImage: "doc.on.clipboard")
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 14)
+                            .background(Theme.card, in: RoundedRectangle(cornerRadius: Theme.Radius.l))
+                    }
+                    .disabled(busy)
                     Button { showFile = true } label: {
                         Label("从文件导入（.js / .hawk）", systemImage: "doc.badge.plus")
                             .frame(maxWidth: .infinity)
@@ -441,7 +450,7 @@ struct ImportView: View {
                 }
                 .padding(20)
             }
-            .navigationTitle("导入模块 / 订阅")
+            .navigationTitle("添加订阅")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -463,6 +472,16 @@ struct ImportView: View {
             if r.isSubscription || !r.failures.isEmpty || !r.skipped.isEmpty { result = r.summary } else { dismiss() }
         } catch { self.error = error.localizedDescription }
         busy = false
+    }
+    private func importClipboard() async {
+        guard let text = UIPasteboard.general.string,
+              let range = text.range(of: #"https?://[^\s"'<>]+"#,
+                                     options: .regularExpression) else {
+            error = "剪贴板里没有 http(s) 链接"
+            return
+        }
+        urlText = String(text[range])
+        await importURL()
     }
     private func importPaste() async {
         busy = true; error = nil; result = nil
@@ -1443,66 +1462,49 @@ struct DetailView: View {
                         size: { QualityBucket.parseSize($0.3.name) },
                         formatRank: { QualityBucket.formatRank($0.2.name + " " + $0.3.name) })
                 }()
-                ForEach(driveGroups, id: \.major) { drive in
-                    let driveTotal = drive.subs.reduce(0) { $0 + $1.entries.count }
-                    let driveShown = drive.subs.reduce(0) { sum, subGroup in
-                        sum + (expandedResourceGroups.contains("\(drive.major)|\(subGroup.sub)")
-                               ? subGroup.entries.count : min(3, subGroup.entries.count))
+                // 资源横排卡片左右滑（Rex 形态），去分组标题；精选逻辑不变
+                let shownResourceEntries: [(String, Int, DetailResult.Source, DetailResult.Episode)] =
+                    driveGroups.flatMap { drive in
+                        drive.subs.flatMap { subGroup -> [(String, Int, DetailResult.Source, DetailResult.Episode)] in
+                            let groupKey = "\(drive.major)|\(subGroup.sub)"
+                            if expandedResourceGroups.contains(groupKey) {
+                                return subGroup.entries
+                            }
+                            return QualityBucket.pickTop3(subGroup.entries,
+                                  bucket: { QualityBucket.bucket($0.2.name + " " + $0.3.name) },
+                                  size: { QualityBucket.parseSize($0.3.name) },
+                                  formatRank: { QualityBucket.formatRank($0.2.name + " " + $0.3.name) })
+                        }
                     }
-                    VStack(alignment: .leading, spacing: 10) {
-                        ResourceGroupHeader(
-                            title: drive.major, strategy: "精选",
-                            shown: driveShown, total: driveTotal,
-                            font: .subheadline.bold())
-                        ForEach(drive.subs, id: \.sub) { subGroup in
-                            if !subGroup.entries.isEmpty {
-                                let groupKey = "\(drive.major)|\(subGroup.sub)"
-                                let expanded = expandedResourceGroups.contains(groupKey)
-                                let shownEntries = expanded
-                                    ? subGroup.entries
-                                    : QualityBucket.pickTop3(subGroup.entries,
-                                          bucket: { QualityBucket.bucket($0.2.name + " " + $0.3.name) },
-                                          size: { QualityBucket.parseSize($0.3.name) },
-                                          formatRank: { QualityBucket.formatRank($0.2.name + " " + $0.3.name) })
-                                VStack(alignment: .leading, spacing: 8) {
-                                    HStack(spacing: 8) {
-                                        ResourceGroupHeader(
-                                            title: subGroup.sub, strategy: "精选",
-                                            shown: shownEntries.count,
-                                            total: subGroup.entries.count,
-                                            font: .caption.bold())
-                                        if subGroup.entries.count > 3 {
-                                            ShowAllResourcesButton(
-                                                total: subGroup.entries.count,
-                                                expanded: expanded) {
-                                                if expanded {
-                                                    expandedResourceGroups.remove(groupKey)
-                                                } else {
-                                                    expandedResourceGroups.insert(groupKey)
-                                                }
-                                            }
-                                        }
-                                    }
-                                    VStack(spacing: 8) {
-                                        ForEach(shownEntries, id: \.0) { _, idx, source, ep in
-                                            NavigationLink {
-                                                PlayerPage(module: module, detail: d, source: source,
-                                                           episode: ep, sourceItem: item)
-                                                    .onAppear { sourceIndex = idx }
-                                            } label: {
-                                                CompactResourceRow(
-                                                    title: [module.name, source.name,
-                                                            QualityBucket.bucket(source.name + " " + ep.name),
-                                                            ep.name]
-                                                        .filter { !$0.isEmpty }
-                                                        .reduce(into: [String]()) { acc, part in
-                                                            if !acc.contains(part) { acc.append(part) }
-                                                        }
-                                                        .joined(separator: " · "))
-                                            }
-                                            .buttonStyle(PressableButtonStyle())
-                                        }
-                                    }
+                let totalResourceEntries = driveGroups.reduce(0) {
+                    $0 + $1.subs.reduce(0) { $0 + $1.entries.count }
+                }
+                if !shownResourceEntries.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(alignment: .top, spacing: 10) {
+                            ForEach(shownResourceEntries, id: \.0) { _, idx, source, ep in
+                                NavigationLink {
+                                    PlayerPage(module: module, detail: d, source: source,
+                                               episode: ep, sourceItem: item)
+                                        .onAppear { sourceIndex = idx }
+                                } label: {
+                                    HorizontalResourceCard(
+                                        bucket: QualityBucket.bucket(source.name + " " + ep.name),
+                                        title: module.name,
+                                        subtitle: [source.name, ep.name]
+                                            .filter { !$0.isEmpty && $0 != module.name }
+                                            .joined(separator: " · "))
+                                }
+                                .buttonStyle(PressableButtonStyle())
+                            }
+                        }
+                        .padding(.trailing, 4)
+                    }
+                    if totalResourceEntries > shownResourceEntries.count {
+                        ShowAllResourcesButton(total: totalResourceEntries, expanded: false) {
+                            for drive in driveGroups {
+                                for subGroup in drive.subs {
+                                    expandedResourceGroups.insert("\(drive.major)|\(subGroup.sub)")
                                 }
                             }
                         }

@@ -348,7 +348,7 @@ final class ModuleStore: ObservableObject {
         return result
     }
 
-    private func download(_ urlString: String, maxBytes: Int) async throws -> Data {
+    nonisolated private func download(_ urlString: String, maxBytes: Int) async throws -> Data {
         let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let url = URL(string: trimmed),
               let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
@@ -464,9 +464,10 @@ final class ModuleStore: ObservableObject {
         }
 
         var result = ModuleImportResult(title: subName, isSubscription: true)
-        var fetched: [(module: JSModule, manifestVersion: String)] = []
+        // 增量跳过：现行版已 >= 清单版且归属本订阅的条目不下载不探测
+        // （同版重导本就不换代码，跳过下载结果一致，只省时间）
+        var toFetch: [(index: Int, entry: SubscriptionManifest.Entry)] = []
         for (index, entry) in manifest.modules.enumerated() {
-            importProgress = "导入订阅 \(index + 1)/\(manifest.modules.count)：\(entry.name)"
             let eid = entry.id.trimmingCharacters(in: .whitespacesAndNewlines)
             if entry.type != "source" {
                 result.failures.append("\(entry.name)：不支持的类型 \(entry.type)，已跳过")
@@ -480,20 +481,68 @@ final class ModuleStore: ObservableObject {
                 result.failures.append("\(entry.name)：category \(cat) 不合法，已跳过")
                 continue
             }
+            if let existing = modules.first(where: { $0.id == eid }),
+               existing.subscriptionId == subId,
+               Self.compareVersions(existing.version, entry.version) >= 0 {
+                result.skipped.append("\(entry.name)（\(eid)）：现行 v\(existing.version) ≥ 清单 v\(entry.version)，增量跳过未下载")
+                continue
+            }
+            toFetch.append((index, entry))
+        }
+        // 并行下载（窗口 8）：113 个模块串行太慢；探测 meta 本地快，下载后串行做
+        var downloaded: [Int: Result<Data, Error>] = [:]
+        var doneCount = 0
+        importProgress = "导入订阅 0/\(toFetch.count)（并行下载，增量跳过 \(result.skipped.count) 个）"
+        await withTaskGroup(of: (Int, Result<Data, Error>).self) { group in
+            var iterator = toFetch.makeIterator()
+            func enqueue() {
+                guard let item = iterator.next() else { return }
+                let entry = item.entry
+                group.addTask {
+                    do {
+                        let entryURL: String
+                        if let u = URL(string: entry.url), u.scheme != nil {
+                            entryURL = entry.url
+                        } else if let sourceURL, let base = URL(string: sourceURL),
+                                  let resolved = URL(string: entry.url, relativeTo: base)?.absoluteURL {
+                            entryURL = resolved.absoluteString
+                        } else {
+                            throw JSError.message("条目 URL 是相对地址且订阅无直链基准：\(entry.url)")
+                        }
+                        return (item.index, .success(try await self.download(entryURL, maxBytes: 1_500_000)))
+                    } catch {
+                        return (item.index, .failure(error))
+                    }
+                }
+            }
+            for _ in 0..<min(8, toFetch.count) { enqueue() }
+            for await (index, outcome) in group {
+                downloaded[index] = outcome
+                doneCount += 1
+                importProgress = "导入订阅 \(doneCount)/\(toFetch.count)（并行下载，增量跳过 \(result.skipped.count) 个）"
+                enqueue()
+            }
+        }
+        var fetched: [(module: JSModule, manifestVersion: String)] = []
+        for item in toFetch {
+            let entry = item.entry
+            let eid = entry.id.trimmingCharacters(in: .whitespacesAndNewlines)
             do {
-                // 条目相对 URL 按订阅直链解析；粘贴/文件订阅无基准则逐项报错不猜
+                guard let outcome = downloaded[item.index] else {
+                    throw JSError.message("下载未完成")
+                }
+                let codeData = try outcome.get()
+                guard let code = String(data: codeData, encoding: .utf8), !code.isEmpty else {
+                    throw JSError.message("脚本不是 UTF-8 文本")
+                }
                 let entryURL: String
                 if let u = URL(string: entry.url), u.scheme != nil {
                     entryURL = entry.url
-                } else if let sourceURL, let base = URL(string: sourceURL),
+                } else if let base = sourceURL.flatMap({ URL(string: $0) }),
                           let resolved = URL(string: entry.url, relativeTo: base)?.absoluteURL {
                     entryURL = resolved.absoluteString
                 } else {
                     throw JSError.message("条目 URL 是相对地址且订阅无直链基准：\(entry.url)")
-                }
-                let codeData = try await download(entryURL, maxBytes: 1_500_000)
-                guard let code = String(data: codeData, encoding: .utf8), !code.isEmpty else {
-                    throw JSError.message("脚本不是 UTF-8 文本")
                 }
                 var m = try await probeModule(code: code, sourceURL: entryURL,
                                               subscriptionId: subId, subscriptionName: subName,
@@ -506,6 +555,11 @@ final class ModuleStore: ObservableObject {
             } catch {
                 result.failures.append("\(entry.name)：\(error.localizedDescription)")
             }
+        }
+        // 全部增量跳过（无新版）也算成功，不报空
+        if fetched.isEmpty && !result.skipped.isEmpty && result.failures.isEmpty {
+            upsertSubscriptionRecord(id: subId, name: subName, url: sourceURL, error: nil)
+            return result
         }
         guard !fetched.isEmpty else {
             throw JSError.message(result.summary)

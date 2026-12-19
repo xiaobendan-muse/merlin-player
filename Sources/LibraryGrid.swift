@@ -657,7 +657,7 @@ struct LibraryView: View {
                             }
                         } label: { Label(updatingAll ? "更新中…" : "全部更新订阅", systemImage: "arrow.triangle.2.circlepath") }
                             .disabled(updatingAll || store.subscriptions.isEmpty)
-                        Button { showImport = true } label: { Label("添加模块", systemImage: "puzzlepiece.extension") }
+                        Button { showImport = true } label: { Label("添加订阅", systemImage: "puzzlepiece.extension") }
                         Button { showAddEmby = true } label: { Label("添加 Emby", systemImage: "server.rack") }
                         Button { showAddCat = true } label: { Label("添加猫源", systemImage: "cat") }
                         Button { showGlobalSearch = true } label: { Label("全局搜索", systemImage: "magnifyingglass") }
@@ -840,7 +840,7 @@ struct LibraryView: View {
             mainGrid(width: width)
         case .subscriptions:
             if store.subscriptions.filter({ $0.enabled }).isEmpty {
-                Text("暂无已启用的订阅，点右上角 + 添加模块导入订阅")
+                Text("暂无已启用的订阅，点右上角 + 添加订阅导入")
                     .font(.subheadline).foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity).padding(.top, 40)
             } else {
