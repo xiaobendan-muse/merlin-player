@@ -1999,7 +1999,7 @@ struct PlayerPage: View {
                                         variantLabels: (resolved?.variants ?? []).map { $0.label },
                                         currentVariant: currentVariant,
                                         onSelectVariant: { idx in selectVariant(idx) },
-                                        onNext: nextEpisodeAction,
+                                        onNext: nextEpisodeAction, onPrev: prevEpisodeAction,
                                         onFullscreenTap: inline ? { showFullscreen = true } : nil, inline: inline)
                             .ignoresSafeArea(edges: inline ? [] : .all)
                             .id("remux" + url.absoluteString + episode.id)
@@ -2019,7 +2019,7 @@ struct PlayerPage: View {
                             variantLabels: (resolved?.variants ?? []).map { $0.label },
                             currentVariant: currentVariant,
                             onSelectVariant: { idx in selectVariant(idx) },
-                            onNext: nextEpisodeAction,
+                            onNext: nextEpisodeAction, onPrev: prevEpisodeAction,
                             isLive: isLiveStream, currentKernel: kernel == "auto" ? "auto" : "fsplayer",
                             danmakuOn: danmaku.isOn, danmakuCount: danmaku.items.count,
                             onToggleDanmaku: { danmaku.isOn = $0 },
@@ -2088,7 +2088,7 @@ struct PlayerPage: View {
                                             variantLabels: (resolved?.variants ?? []).map { $0.label },
                                             currentVariant: currentVariant,
                                             onSelectVariant: { idx in selectVariant(idx) },
-                                            onNext: nextEpisodeAction,
+                                            onNext: nextEpisodeAction, onPrev: prevEpisodeAction,
                                             isLive: isLiveStream,
                                             currentKernel: kernel,
                                             danmakuOn: danmaku.isOn,
@@ -2182,7 +2182,7 @@ struct PlayerPage: View {
                                       variantLabels: (resolved?.variants ?? []).map { $0.label },
                                       currentVariant: currentVariant,
                                       onSelectVariant: { idx in selectVariant(idx) },
-                                      onNext: nextEpisodeAction, isLive: isLiveStream,
+                                      onNext: nextEpisodeAction, onPrev: prevEpisodeAction, isLive: isLiveStream,
                                       notice: (resolved?.audio != nil && (kernel == "avplayer" || isLiveStream))
                                           ? "分离音轨未合流（无声）· 切重封装可合流" : nil,
                                       // 错误页手动出口与自动降档同路：分离音轨切重封装合流
@@ -2259,6 +2259,15 @@ struct PlayerPage: View {
                 if r.useRemux { autoFSURL = url.absoluteString }
                 probeDoneURL = url.absoluteString
             }
+    }
+
+    private var prevEpisodeAction: (() -> Void)? {
+        guard let idx = source.episodes.firstIndex(where: { $0.id == episode.id }),
+              idx > 0 else { return nil }
+        return {
+            episode = source.episodes[idx - 1]
+            Task { await resolve() }
+        }
     }
 
     private var nextEpisodeAction: (() -> Void)? {

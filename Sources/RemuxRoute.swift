@@ -1854,6 +1854,7 @@ struct RemuxPlayerView: View {
     var currentVariant: Int = 0
     var onSelectVariant: ((Int) -> Void)? = nil
     var onNext: (() -> Void)? = nil
+    var onPrev: (() -> Void)? = nil
     var onFullscreenTap: (() -> Void)? = nil
     var inline = false
 
@@ -1969,7 +1970,7 @@ struct RemuxPlayerView: View {
             variantLabels: variantLabels,
             currentVariant: currentVariant,
             onSelectVariant: onSelectVariant,
-            onNext: onNext,
+            onNext: onNext, onPrev: onPrev,
             isLive: isLive,
             remuxState: stateProvider,
             notice: noticeText,

@@ -30,6 +30,7 @@ public struct FSExternalSubtitle {
     variantLabels: [String] = [], currentVariant: Int = 0,
     onSelectVariant: ((Int) -> Void)? = nil,
     onNext: (() -> Void)? = nil,
+    onPrev: (() -> Void)? = nil,
     isLive: Bool = false, currentKernel: String = "fsplayer",
     danmakuOn: Bool = true, danmakuCount: Int = 0,
     onToggleDanmaku: ((Bool) -> Void)? = nil,
@@ -57,7 +58,7 @@ public struct FSExternalSubtitle {
     v.onSelectEpisode = onSelectEpisode
     v.variantLabels = variantLabels; v.currentVariant = currentVariant
     v.onSelectVariant = onSelectVariant
-    v.onNext = onNext; v.currentKernel = currentKernel
+    v.onNext = onNext; v.onPrev = onPrev; v.currentKernel = currentKernel
     v.danmakuOn = danmakuOn; v.danmakuCount = danmakuCount
     v.onToggleDanmaku = onToggleDanmaku; v.onOpenDanmakuPanel = onOpenDanmakuPanel
     v.externalSubtitles = externalSubtitles
@@ -126,6 +127,7 @@ private struct FSPlayerTrialView: View {
     var currentVariant: Int = 0
     var onSelectVariant: ((Int) -> Void)? = nil
     var onNext: (() -> Void)? = nil
+    var onPrev: (() -> Void)? = nil
     var currentKernel: String = "fsplayer"
     var failedKernels: [String] = []
     var danmakuOn: Bool = true
@@ -512,7 +514,11 @@ private struct FSPlayerTrialView: View {
     }
 
     private var centerControls: some View {
-        HStack(spacing: 30) {
+        HStack(spacing: 22) {
+            if let onPrev, !isLive {
+                glassButton("backward.end.fill") { pokeControls(); onPrev() }
+                    .accessibilityLabel("上一集")
+            }
             if !isLive {
                 glassButton("gobackward") {
                     pokeControls()
@@ -532,6 +538,10 @@ private struct FSPlayerTrialView: View {
                     pokeControls()
                     seek(to: dur > 0 ? min(pos + Double(seekSeconds), dur) : pos + Double(seekSeconds))
                 }
+            }
+            if let onNext, !isLive {
+                glassButton("forward.end.fill") { pokeControls(); onNext() }
+                    .accessibilityLabel("下一集")
             }
         }
         .transition(.opacity)

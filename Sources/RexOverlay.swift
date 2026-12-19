@@ -14,6 +14,7 @@ struct RexOverlay: View {
     var hasVariants = false
     var variantLabel = "清晰度"
     var onNext: (() -> Void)? = nil
+    var onPrev: (() -> Void)? = nil
     // isLive 单一口径：宿主判定传入，不再用 totalTime==0 自判（点播加载期也为 0 会误判直播）
     var isLive = false
     var inline = false
@@ -151,7 +152,11 @@ struct RexOverlay: View {
     }
 
     private var centerControls: some View {
-        HStack(spacing: 30) {
+        HStack(spacing: 22) {
+            if let onPrev, !isLive {
+                glassButton("backward.end.fill") { onInteract(); onPrev() }
+                    .accessibilityLabel("上一集")
+            }
             if !isLive {
                 glassButton("gobackward") {
                     onInteract()
@@ -175,6 +180,10 @@ struct RexOverlay: View {
                     onInteract()
                     coordinator.seek(time: TimeInterval(coordinator.currentTime + seekSeconds))
                 }
+            }
+            if let onNext, !isLive {
+                glassButton("forward.end.fill") { onInteract(); onNext() }
+                    .accessibilityLabel("下一集")
             }
         }
         .transition(.opacity)

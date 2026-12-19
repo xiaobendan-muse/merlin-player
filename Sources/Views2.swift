@@ -3765,6 +3765,7 @@ struct MerlinPlayerView: View {
     var currentVariant: Int = 0
     var onSelectVariant: ((Int) -> Void)? = nil
     var onNext: (() -> Void)? = nil
+    var onPrev: (() -> Void)? = nil
     var isLive = false
     // 重封装真实时长/产出完成态：EVENT 清单时长是产出量，不能拿它判播完/清进度
     var remuxState: (() -> (duration: Double, finished: Bool))? = nil
@@ -3993,7 +3994,7 @@ struct MerlinPlayerView: View {
                            hasVariants: variantLabels.count > 1,
                            variantLabel: variantLabels.indices.contains(currentVariant)
                                ? variantLabels[currentVariant] : "清晰度",
-                           onNext: onNext,
+                           onNext: onNext, onPrev: onPrev,
                            isLive: isLive, inline: inline,
                            onSpeedChange: { speedOpen = $0; if !$0 { scheduleHide() } })
                     .buttonStyle(PressableButtonStyle())
