@@ -128,9 +128,7 @@ final class JSModuleHost {
     /// [status, mime, base64, headers, true] 或 {status,mimeType,base64}。
     func proxyImage(params: [String: Any]) async throws -> Data {
         let json = try await run(entry: "__proxy", params: params, timeout: 20)
-        guard let obj = try JSONSerialization.jsonObject(with: Data(json.utf8)) else {
-            throw JSError.message("proxy 返回无效")
-        }
+        let obj = try JSONSerialization.jsonObject(with: Data(json.utf8))
         if let arr = obj as? [Any], arr.count >= 3 {
             let status = (arr[0] as? NSNumber)?.intValue ?? 200
             guard status < 400, let b64 = arr[2] as? String,

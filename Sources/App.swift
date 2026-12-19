@@ -1162,6 +1162,31 @@ struct PosterImage: View {
             mainBody
         }
     }
+    private func loadProxyImage(s: String, module: JSModule) async {
+        if lazyData?.url != s { lazyData = nil }
+        let cacheKey = (module.id + "|" + s) as NSString
+        if let cached = Self.lazyCache.object(forKey: cacheKey) {
+            let data = cached as Data
+            if UIImage(data: data) != nil { lazyData = (s, data) }
+            else if !Task.isCancelled, normalized == s { failedURL = s }
+            return
+        }
+        var params: [String: Any] = [:]
+        if let comps = URLComponents(string: s) {
+            for item in comps.queryItems ?? [] {
+                params[item.name] = item.value ?? ""
+            }
+        }
+        let data = try? await JSModuleHost(module: module).proxyImage(params: params)
+        if let data, UIImage(data: data) != nil {
+            Self.lazyCache.setObject(data as NSData, forKey: cacheKey, cost: data.count)
+            if !Task.isCancelled, normalized == s {
+                withAnimation(Theme.Motion.fast) { lazyData = (s, data) }
+            }
+        } else if !Task.isCancelled, normalized == s {
+            failedURL = s
+        }
+    }
     @ViewBuilder private var mainBody: some View {
         if let s = normalized, s.hasPrefix("fengproxy://"), let module {
             // 映匣 getProxy 封面：回调模块 proxy(params) 拿图，与 lazyImage 同缓存/兜底
@@ -1173,29 +1198,7 @@ struct PosterImage: View {
                         .transition(.opacity)
                 } else { placeholder }
             }
-            .task(id: module.id + "|" + s) {
-                if lazyData?.url != s { lazyData = nil }
-                if let cached = Self.lazyCache.object(forKey: (module.id + "|" + s) as NSString) {
-                    if UIImage(data: cached as Data) != nil { lazyData = (s, cached as Data) }
-                    else if !Task.isCancelled, normalized == s { failedURL = s }
-                    return
-                }
-                var params: [String: Any] = [:]
-                if let comps = URLComponents(string: s) {
-                    for item in comps.queryItems ?? [] {
-                        params[item.name] = item.value ?? ""
-                    }
-                }
-                if let data = try? await JSModuleHost(module: module).proxyImage(params: params),
-                   UIImage(data: data) != nil {
-                    Self.lazyCache.setObject(data as NSData, forKey: (module.id + "|" + s) as NSString)
-                    if !Task.isCancelled, normalized == s {
-                        withAnimation(Theme.Motion.fast) { lazyData = (s, data) }
-                    }
-                } else if !Task.isCancelled, normalized == s {
-                    failedURL = s
-                }
-            }
+            .task(id: module.id + "|" + s) { await loadProxyImage(s: s, module: module) }
         } else if let s = normalized, s.hasPrefix("image://"), let module {
             Group {
                 if let lazyData, lazyData.url == s, let ui = UIImage(data: lazyData.data) {
