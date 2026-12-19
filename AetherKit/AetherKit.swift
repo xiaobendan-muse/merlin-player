@@ -1422,7 +1422,16 @@ struct AetherTrialView: View {
                 if delay > 0 { try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000)) }
                 if Task.isCancelled || !wantsPlayback { return }
                 guard let engine else { return }
-                if engine.playbackPhase == .playing { playing = true; return }
+                if engine.playbackPhase == .playing {
+                    // 黑屏假阳性：phase=playing 但进度不推进（切后台 Metal 层失效），
+                    // 验 2.5 秒推进，不推进走下面 seek+play/重建，不直接 return
+                    let before = engine.currentTime
+                    try? await Task.sleep(nanoseconds: 2_500_000_000)
+                    if Task.isCancelled || !wantsPlayback { return }
+                    if engine.playbackPhase == .playing && abs(engine.currentTime - before) > 0.5 {
+                        playing = true; return
+                    }
+                }
                 try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
                 try? AVAudioSession.sharedInstance().setActive(true)
                 var isError = false
@@ -1439,10 +1448,18 @@ struct AetherTrialView: View {
                     engine.play()
                     playing = true
                 }
+                let beforePlay = engine.currentTime
                 try? await Task.sleep(nanoseconds: 2_500_000_000)
                 if Task.isCancelled { return }
-                // loading/rebuffering/stalled 不算恢复成功，继续退避到落错误页
-                if engine.playbackPhase == .playing { return }
+                // loading/rebuffering/stalled/黑屏假 playing 不算恢复成功，继续退避
+                if engine.playbackPhase == .playing && abs(engine.currentTime - beforePlay) > 0.5 { return }
+                if engine.playbackPhase == .playing {
+                    // 仍黑屏冻结：真重建续快照位
+                    resumeStartAt = isLive ? 0 : snapshot.position
+                    resumeURL = url
+                    loadAttempt += 1
+                    return
+                }
             }
             if wantsPlayback && engine?.playbackPhase != .playing {
                 failed = true

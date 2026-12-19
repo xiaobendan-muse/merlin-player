@@ -145,6 +145,9 @@ private struct FSPlayerTrialView: View {
     @State private var holder = FSPlayerHolder()
     @State private var playing = true
     @State private var wantsPlayback = true
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var resumeSnapshot: Double? = nil
+    @State private var resumeTask: Task<Void, Never>? = nil
     @State private var pos: Double = 0
     @State private var dur: Double = 0
     @State private var showControls = true
@@ -218,6 +221,15 @@ private struct FSPlayerTrialView: View {
             .ignoresSafeArea(edges: inline ? [] : .all)
         }
         .onAppear { scheduleHide() }
+        .onChange(of: scenePhase) { phase in
+            switch phase {
+            case .background, .inactive:
+                if resumeSnapshot == nil { resumeSnapshot = pos }
+            case .active:
+                attemptResume()
+            @unknown default: break
+            }
+        }
         .onDisappear {
             hideTask?.cancel()
             // PiP 活跃时保留播放器（静态持有），其余退出即停，防退页双播/后台出声
@@ -886,6 +898,32 @@ private struct FSPlayerTrialView: View {
         rate = prev
         holder.player?.playbackRate = prev
         seekHintText = nil
+    }
+
+    // 切App回来恢复：快照位置，play 后验进度真推进；黑屏/冻结（isPlaying 假阳性）真重建续位
+    private func attemptResume() {
+        lastPosAdvance = Date(); lastWatchPos = pos
+        guard wantsPlayback, let snapshot = resumeSnapshot else { resumeSnapshot = nil; return }
+        resumeSnapshot = nil
+        resumeTask?.cancel()
+        resumeTask = Task { @MainActor in
+            for delay in [0.0, 1.0, 2.0] {
+                if delay > 0 { try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000)) }
+                if Task.isCancelled || !wantsPlayback || closedExplicitly { return }
+                guard let p = holder.player else { retryFromCurrent(); return }
+                try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
+                try? AVAudioSession.sharedInstance().setActive(true)
+                let before = p.currentPlaybackTime
+                if !isLive && before < snapshot - 2 { seek(to: snapshot) }
+                p.play(); playing = true; onPlayingChange(true)
+                try? await Task.sleep(nanoseconds: 2_500_000_000)
+                if Task.isCancelled { return }
+                if let p2 = holder.player, p2.isPlaying(), abs(p2.currentPlaybackTime - before) > 0.5 {
+                    lastPosAdvance = Date(); lastWatchPos = p2.currentPlaybackTime; return
+                }
+            }
+            if wantsPlayback && !closedExplicitly { retryFromCurrent() }
+        }
     }
 
     private func togglePlay() {

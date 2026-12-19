@@ -341,7 +341,16 @@ final class NativePlayerCoordinator: NSObject, ObservableObject, AVPictureInPict
             for delay in [0.0, 1.0, 2.0, 4.0] {
                 if delay > 0 { try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000)) }
                 guard let self, !Task.isCancelled, self.wantsPlayback else { return }
-                if self.player.timeControlStatus == .playing { return }
+                if self.player.timeControlStatus == .playing {
+                    let before = self.player.currentTime().seconds
+                    try? await Task.sleep(nanoseconds: 2_500_000_000)
+                    if Task.isCancelled || !self.wantsPlayback { return }
+                    let after = self.player.currentTime().seconds
+                    if self.player.timeControlStatus == .playing && after.isFinite && before.isFinite && abs(after - before) > 0.5 { return }
+                    // 黑屏假 playing：重建续快照位
+                    self.rebuildCurrentItem(startAt: self.isLivePlayback ? 0 : snapshot.position)
+                    return
+                }
                 self.resumeAttempts += 1
                 self.performResume(snapshot: snapshot)
                 try? await Task.sleep(nanoseconds: 2_500_000_000)
