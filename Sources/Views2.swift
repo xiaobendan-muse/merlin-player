@@ -1924,7 +1924,7 @@ struct SearchScopeView: View {
         NavigationStack {
             Form {
                 Section {
-                    Text("勾选的源参与首页 TMDB 详情页的自动匹配搜索，未勾选的不参与。点播源里手动进模块、全局搜索不受影响。")
+                    Text("勾选的源参与首页 TMDB 详情页自动匹配与全局搜索，未勾选的不参与；两处共用同一份勾选。点播源里手动进模块不受影响。")
                         .font(.footnote).foregroundStyle(.secondary)
                     Picker("模式", selection: $matchMode) {
                         Text("排除未勾选").tag("exclude")
@@ -3981,7 +3981,15 @@ struct AddCatView: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("关闭") { dismiss() }
                 }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        showSearchScope = true
+                    } label: {
+                        Label("搜索范围", systemImage: "slider.horizontal.3")
+                    }
+                }
             }
+            .sheet(isPresented: $showSearchScope) { SearchScopeView() }
             .sheet(isPresented: $showConfig) {
                 NavigationStack {
                     CatConfigWebView()
@@ -4020,6 +4028,10 @@ struct GlobalSearchView: View {
     @State private var searching = false
     @State private var searched = 0
     @State private var searchGen = 0
+    @State private var showSearchScope = false
+    private var scopedModules: [JSModule] {
+        store.enabledModules.filter { MatchScope.includes(moduleId: $0.id) }
+    }
     var body: some View {
         NavigationStack {
             ZStack {
@@ -4027,7 +4039,7 @@ struct GlobalSearchView: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 18) {
                         if searching {
-                            HStack { ProgressView(); Text("已搜 \(searched)/\(store.modules.count) 个模块")
+                            HStack { ProgressView(); Text("已搜 \(searched)/\(scopedModules.count) 个模块")
                                 .font(.caption).foregroundStyle(.secondary) }
                         }
                         ForEach(embyResults, id: \.0.id) { pair in
@@ -4070,7 +4082,7 @@ struct GlobalSearchView: View {
             }
             .navigationTitle("全局搜索")
             .navigationBarTitleDisplayMode(.inline)
-            .searchable(text: $keyword, prompt: "搜全部模块和 Emby")
+            .searchable(text: $keyword, prompt: "在搜索范围内搜模块和 Emby")
             .onSubmit(of: .search) { Task { await search() } }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -4086,8 +4098,8 @@ struct GlobalSearchView: View {
             searching = false; results = []; embyResults = []; searched = 0
             return
         }
-        let servers = embyStore.servers
-        let modules = store.enabledModules
+        let servers = MatchScope.includesEmby() ? embyStore.servers : []
+        let modules = scopedModules
         searching = true; results = []; embyResults = []; searched = 0
         for server in servers {
             if let items = try? await EmbyClient(server: server).search(kw), !items.isEmpty,
