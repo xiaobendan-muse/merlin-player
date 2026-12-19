@@ -1482,7 +1482,16 @@ struct DetailView: View {
                     HStack(spacing: 12) {
                         ForEach(episodeReversed ? Array((0..<epCount).reversed()) : Array(0..<epCount), id: \.self) { i in
                             let name = d.sources.first { $0.episodes.indices.contains(i) }?.episodes[i].name ?? "第\(i + 1)集"
-                            Button { episodeIndex = i; expandedResourceGroups = [] } label: {
+                            Button {
+                                // 点选集直接在详情窗换集播（旧版只换选中态、窗里还是旧集）
+                                if !d.sources[sourceIndex].episodes.indices.contains(i),
+                                   let si = d.sources.firstIndex(where: { $0.episodes.indices.contains(i) }) {
+                                    sourceIndex = si
+                                }
+                                episodeIndex = i
+                                expandedResourceGroups = []
+                                forceInlinePlay = true
+                            } label: {
                                 VStack(alignment: .leading, spacing: 8) {
                                     Color.clear.aspectRatio(16 / 9, contentMode: .fit)
                                         .frame(width: 168)

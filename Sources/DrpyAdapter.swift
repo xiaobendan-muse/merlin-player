@@ -142,4 +142,130 @@ enum DrpyAdapter {
               let text = String(data: data, encoding: .utf8) else { return "\"\"" }
         return text
     }
+
+    /// TVBox type 0/1 MacCMS 采集站：api 是接口地址不是 JS，生成通用模块。
+    /// 旧版把接口当脚本下载，XML/JSON 进 probe 全灭（tvbox-sub 很多打不开根因）。
+    static func wrapMaccms(api: String, id: String, name: String) -> String {
+        let apiJSON = jsonString(api)
+        let idJSON = jsonString(id)
+        let nameJSON = jsonString(name)
+        return """
+        ;(function(){
+          var API = \(apiJSON);
+          async function get(params){
+            var sep = API.indexOf('?') >= 0 ? '&' : '?';
+            var qs = Object.keys(params).map(function(k){
+              return k + '=' + encodeURIComponent(params[k]);
+            }).join('&');
+            var r = await $http({url: API + sep + qs, timeout: 20000});
+            var d = r && r.data;
+            if (typeof d === 'string') {
+              try { return JSON.parse(d); } catch (e) { return parseXML(d); }
+            }
+            return d || {};
+          }
+          function parseXML(xml){
+            function tag(block, name){
+              var m = block.match(new RegExp('<' + name + '>(?:<!\\\\[CDATA\\\\[)?([\\\\s\\\\S]*?)(?:\\\\]\\\\]>)?</' + name + '>'));
+              return m ? m[1].trim() : '';
+            }
+            var classes = [];
+            var cm = xml.match(/<ty id="(\\d+)"[^>]*>([^<]+)<\\/ty>/g) || [];
+            cm.forEach(function(c){
+              var m = c.match(/<ty id="(\\d+)"[^>]*>([^<]+)<\\/ty>/);
+              if (m) classes.push({type_id: m[1], type_name: m[2]});
+            });
+            var list = [];
+            var vm = xml.match(/<video>[\\s\\S]*?<\\/video>/g) || [];
+            vm.forEach(function(v){
+              var froms = [], urls = [];
+              var dm = v.match(/<dd flag="([^"]*)">([\\s\\S]*?)<\\/dd>/g) || [];
+              dm.forEach(function(dd){
+                var m = dd.match(/<dd flag="([^"]*)">([\\s\\S]*?)<\\/dd>/);
+                if (m) { froms.push(m[1]); urls.push(m[2].replace(/<!\\[CDATA\\[|\\]\\]>/g, '')); }
+              });
+              list.push({
+                vod_id: tag(v, 'id'), vod_name: tag(v, 'name'),
+                vod_pic: tag(v, 'pic'), vod_remarks: tag(v, 'note'),
+                vod_content: tag(v, 'des'), vod_year: tag(v, 'year'),
+                vod_play_from: froms.join('$$$'), vod_play_url: urls.join('$$$')
+              });
+            });
+            return {class: classes, list: list};
+          }
+          function toItems(list){
+            return (Array.isArray(list) ? list : []).map(function(v){
+              return {
+                id: String(v.vod_id !== undefined ? v.vod_id : (v.id || '')),
+                title: String(v.vod_name || v.name || ''),
+                poster: v.vod_pic || v.pic || null,
+                status: v.vod_remarks || v.remarks || null,
+                summary: v.vod_content || null
+              };
+            }).filter(function(i){ return i.id && i.title; });
+          }
+          globalThis.hawk = {
+            apiVersion: 3,
+            type: 'source',
+            meta: { id: \(idJSON), name: \(nameJSON), version: '1.0.0' },
+            capabilities: ['home','category','search','detail','resolve'],
+            home: async function(params){
+              var r = await get({ac: 'list'});
+              var categories = (r.class || []).map(function(c){
+                return { id: String(c.type_id), name: String(c.type_name || c.type_id) };
+              });
+              var items = toItems(r.list);
+              if (!items.length) {
+                var r2 = await get({ac: 'videolist', pg: 1});
+                items = toItems(r2.list);
+              }
+              return { items: items, page: 1, categories: categories };
+            },
+            category: async function(params){
+              var r = await get({ac: 'videolist', t: params.categoryId || '', pg: params.page || 1});
+              return { items: toItems(r.list), page: params.page || 1 };
+            },
+            search: async function(params){
+              var r = await get({ac: 'videolist', wd: params.keyword || '', pg: params.page || 1});
+              return { items: toItems(r.list), page: params.page || 1 };
+            },
+            detail: async function(params){
+              var r = await get({ac: 'detail', ids: params.itemId || ''});
+              var vod = (r.list || [])[0];
+              if (!vod) throw new Error('详情为空（站方未返回）');
+              var froms = String(vod.vod_play_from || '').split('$$$');
+              var urls = String(vod.vod_play_url || '').split('$$$');
+              var sources = urls.map(function(group, gi){
+                var flag = froms[gi] || ('线路' + (gi + 1));
+                var episodes = group.split('#').filter(Boolean).map(function(part, ei){
+                  var i = part.indexOf('$');
+                  var epName = i >= 0 ? part.slice(0, i) : ('第' + (ei + 1) + '集');
+                  var epId = i >= 0 ? part.slice(i + 1) : part;
+                  return { id: flag + '\\u0001' + epId, name: epName };
+                });
+                return { id: 'src' + gi, name: flag, episodes: episodes };
+              }).filter(function(s){ return s.episodes.length > 0; });
+              return {
+                id: String(vod.vod_id || params.itemId || ''),
+                title: String(vod.vod_name || ''),
+                poster: vod.vod_pic || null,
+                summary: vod.vod_content || null,
+                year: vod.vod_year ? String(vod.vod_year) : null,
+                status: vod.vod_remarks || null,
+                sources: sources
+              };
+            },
+            resolve: async function(params){
+              var raw = String(params.episodeId || '');
+              var i = raw.indexOf('\\u0001');
+              var url = i >= 0 ? raw.slice(i + 1) : raw;
+              if (!url) throw new Error('取链失败：空地址');
+              return { url: url, headers: {},
+                       format: /\\.m3u8(\\?|$)/i.test(url) ? 'hls' : 'auto' };
+            }
+          };
+        })();
+        """
+    }
 }
+

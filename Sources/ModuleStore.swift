@@ -468,13 +468,36 @@ final class ModuleStore: ObservableObject {
         let subId = "yingxia." + (sourceURL.flatMap { URL(string: $0)?.host } ?? "local")
         let subName = "映匣订阅"
         var result = ModuleImportResult(title: subName, isSubscription: true)
-        let entries: [(key: String, name: String, api: String, ext: String)] = sites.compactMap { site in
-            guard let api = site["api"] as? String, !api.isEmpty else { return nil }
+        // TVBox 形态分类：type0/1=MacCMS 接口、type3+http=drpy JS、type3+csp_=jar 蜘蛛不支持；
+        // ext 可能是对象/数组须序列化，api 相对路径按订阅地址解析，hide=1 跳过
+        var unsupported: [String] = []
+        let entries: [(key: String, name: String, api: String, ext: String, kind: String)] =
+            sites.compactMap { site in
+            guard var api = site["api"] as? String, !api.isEmpty else { return nil }
+            if (site["hide"] as? NSNumber)?.intValue == 1 { return nil }
             let key = (site["key"] as? String) ?? (site["name"] as? String) ?? api
             let name = (site["name"] as? String) ?? key
-            let ext = (site["ext"] as? String) ?? ""
-            return (key, name, api, ext)
+            let type = (site["type"] as? NSNumber)?.intValue ?? 3
+            if !api.hasPrefix("http://") && !api.hasPrefix("https://") {
+                if api.hasPrefix("csp_") {
+                    unsupported.append("\(name)：jar 蜘蛛（\(api)）暂不支持")
+                    return nil
+                }
+                if let base = sourceURL, let resolved = URL(string: api, relativeTo: URL(string: base)) {
+                    api = resolved.absoluteString
+                } else {
+                    unsupported.append("\(name)：api 不是可访问地址（\(api)）")
+                    return nil
+                }
+            }
+            var ext = ""
+            if let e = site["ext"] as? String { ext = e }
+            else if let e = site["ext"],
+                    let d = try? JSONSerialization.data(withJSONObject: e),
+                    let str = String(data: d, encoding: .utf8) { ext = str }
+            return (key, name, api, ext, type == 3 ? "js" : "maccms")
         }
+        result.failures.append(contentsOf: unsupported)
         guard !entries.isEmpty else {
             throw JSError.message("映匣订阅里没有可导入的站点（sites 缺 api）")
         }
@@ -507,13 +530,20 @@ final class ModuleStore: ObservableObject {
                 guard let outcome = downloaded[index] else {
                     throw JSError.message("下载未完成")
                 }
-                let codeData = try outcome.get()
-                guard var code = String(data: codeData, encoding: .utf8), !code.isEmpty else {
-                    throw JSError.message("脚本不是 UTF-8 文本（可能是加密模块）")
-                }
-                if DrpyAdapter.isDrpy(code) {
-                    code = DrpyAdapter.wrap(code: code, id: "drpy." + entry.key,
-                                            name: entry.name, ext: entry.ext)
+                var code: String
+                if entry.kind == "maccms" {
+                    code = DrpyAdapter.wrapMaccms(api: entry.api, id: "maccms." + entry.key,
+                                                  name: entry.name)
+                } else {
+                    let codeData = try outcome.get()
+                    guard let raw = String(data: codeData, encoding: .utf8), !raw.isEmpty else {
+                        throw JSError.message("脚本不是 UTF-8 文本（可能是加密模块）")
+                    }
+                    code = raw
+                    if DrpyAdapter.isDrpy(code) {
+                        code = DrpyAdapter.wrap(code: code, id: "drpy." + entry.key,
+                                                name: entry.name, ext: entry.ext)
+                    }
                 }
                 let m = try await probeModule(
                     code: code, sourceURL: entry.api,
