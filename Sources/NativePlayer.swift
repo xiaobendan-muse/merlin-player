@@ -57,7 +57,12 @@ final class NativePlayerCoordinator: NSObject, ObservableObject, AVPictureInPict
         didSet { player.volume = volume }
     }
 
-    let player = AVPlayer()
+    let player: AVPlayer = {
+        let p = AVPlayer()
+        p.allowsExternalPlayback = true
+        p.usesExternalPlaybackWhileExternalScreenIsActive = true
+        return p
+    }()
     private(set) var playerLayer: AVPlayerLayer?
     private var timeObserver: Any?
     private var statusObservation: NSKeyValueObservation?

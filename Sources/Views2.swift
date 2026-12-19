@@ -3387,10 +3387,7 @@ struct DirectPlayerPage: View {
                                     onSelectEpisode: episodeTitles.isEmpty ? nil : { idx in selectEpisode(idx) },
                                     variantLabels: activeVariantLabels,
                                     currentVariant: variantIndex ?? startVariant,
-                                    onSelectVariant: activeVariantURLs.count > 1 ? { idx in
-                                        variantIndex = idx
-                                        if activeVariantURLs.indices.contains(idx) { currentURL = activeVariantURLs[idx] }
-                                    } : nil,
+                                    onSelectVariant: activeVariantURLs.count > 1 ? { idx in selectVariant(idx) } : nil,
                                     onNext: (autoNextEpisodeEnabled && curEp + 1 < episodeTitles.count) ? { selectEpisode(curEp + 1) } : nil)
                         .id(activeURL + "|remux|\(curEp)")
                         .ignoresSafeArea()
@@ -3402,10 +3399,7 @@ struct DirectPlayerPage: View {
                         title: activeTitle, episodeNames: episodeTitles, currentEpisode: curEp,
                         onSelectEpisode: episodeTitles.isEmpty ? nil : { idx in selectEpisode(idx) },
                         variantLabels: activeVariantLabels, currentVariant: variantIndex ?? startVariant,
-                        onSelectVariant: activeVariantURLs.count > 1 ? { idx in
-                            variantIndex = idx
-                            if activeVariantURLs.indices.contains(idx) { currentURL = activeVariantURLs[idx] }
-                        } : nil,
+                        onSelectVariant: activeVariantURLs.count > 1 ? { idx in selectVariant(idx) } : nil,
                         onNext: (autoNextEpisodeEnabled && curEp + 1 < episodeTitles.count) ? { selectEpisode(curEp + 1) } : nil,
                         isLive: isLive, currentKernel: displayKernel == "auto" ? "auto" : "fsplayer",
                         danmakuOn: danmaku.isOn, danmakuCount: danmaku.items.count,
@@ -3466,10 +3460,7 @@ struct DirectPlayerPage: View {
                         title: activeTitle, episodeNames: episodeTitles, currentEpisode: curEp,
                         onSelectEpisode: episodeTitles.isEmpty ? nil : { idx in selectEpisode(idx) },
                         variantLabels: activeVariantLabels, currentVariant: variantIndex ?? startVariant,
-                        onSelectVariant: activeVariantURLs.count > 1 ? { idx in
-                            variantIndex = idx
-                            if activeVariantURLs.indices.contains(idx) { currentURL = activeVariantURLs[idx] }
-                        } : nil,
+                        onSelectVariant: activeVariantURLs.count > 1 ? { idx in selectVariant(idx) } : nil,
                         onNext: (autoNextEpisodeEnabled && curEp + 1 < episodeTitles.count) ? { selectEpisode(curEp + 1) } : nil,
                         isLive: isLive, currentKernel: displayKernel,
                         danmakuOn: danmaku.isOn, danmakuCount: danmaku.items.count,
@@ -3539,10 +3530,7 @@ struct DirectPlayerPage: View {
                                  onSelectEpisode: episodeTitles.isEmpty ? nil : { idx in selectEpisode(idx) },
                                  variantLabels: activeVariantLabels,
                                  currentVariant: variantIndex ?? startVariant,
-                                 onSelectVariant: activeVariantURLs.count > 1 ? { idx in
-                                     variantIndex = idx
-                                     if activeVariantURLs.indices.contains(idx) { currentURL = activeVariantURLs[idx] }
-                                 } : nil,
+                                 onSelectVariant: activeVariantURLs.count > 1 ? { idx in selectVariant(idx) } : nil,
                                  onNext: (autoNextEpisodeEnabled && curEp + 1 < episodeTitles.count) ? { selectEpisode(curEp + 1) } : nil,
                                  isLive: isLive,
                                  // 直连页无分离音轨，AV 失败手动出口与自动降档同路：切 Aether
@@ -3598,6 +3586,16 @@ struct DirectPlayerPage: View {
                 try? await Task.sleep(nanoseconds: 1_200_000_000)
             }
             initialResolved = true
+        }
+        .task {
+            // 初始档与切档同口径清洗：只有带清晰度档位的外部直连（猫源）走，
+            // Emby 无档位不进、原链路零影响。切集后 selectGen 变，迟到结果作废。
+            guard variantURLs.count > 1, currentURL == nil,
+                  let u = URL(string: urlString), u.host != nil else { return }
+            let gen = selectGen
+            let cleaned = await Self.applyAdSkipDirect(url: u, headers: effectiveHeaders, isLive: isLive)
+            guard gen == selectGen, currentURL == nil, variantIndex == nil else { return }
+            if cleaned.absoluteString != urlString { currentURL = cleaned.absoluteString }
         }
         .task(id: danmakuKey) {
             // 自带弹幕只认首集那份：切集 resolveEpisodeURL 不回弹幕，旧 URL 是上一集的，
@@ -3708,6 +3706,33 @@ final class WebSniffer: NSObject, WKNavigationDelegate {
 
 
 extension DirectPlayerPage {
+    /// 直连页切清晰度统一走 AdSkip 清洗（与 PlayerPage.selectVariant 同口径）：
+    /// 旧版四内核直赋裸 URL，猫源 HLS 广告永不清洗、切档广告回来。
+    /// 代次+档位双守卫防连点/切集串档；清洗失败回原地址不挡播放。
+    func selectVariant(_ idx: Int) {
+        guard activeVariantURLs.indices.contains(idx),
+              let u = URL(string: activeVariantURLs[idx]), u.host != nil else { return }
+        variantIndex = idx
+        let gen = selectGen
+        let hdrs = effectiveHeaders
+        Task { @MainActor in
+            let cleaned = await Self.applyAdSkipDirect(url: u, headers: hdrs, isLive: isLive)
+            guard gen == selectGen, variantIndex == idx else { return }
+            currentURL = cleaned.absoluteString
+        }
+    }
+
+    /// HLS 经本地代理清洗；直播只重写给 .m3u8 形态不删段；非 HLS/本地回原址。
+    static func applyAdSkipDirect(url: URL, headers: [String: String], isLive: Bool) async -> URL {
+        guard url.scheme == "http" || url.scheme == "https" else { return url }
+        guard url.pathExtension.lowercased() == "m3u8" else { return url }
+        if isLive {
+            return await AdSkipProxy.shared.playlistURL(for: url, headers: headers, clean: false) ?? url
+        }
+        guard AdSkip.enabled else { return url }
+        return await AdSkipProxy.shared.playlistURL(for: url, headers: headers, clean: true) ?? url
+    }
+
     func selectEpisode(_ idx: Int) {
         guard episodeTitles.indices.contains(idx) else { return }
         selectGen += 1

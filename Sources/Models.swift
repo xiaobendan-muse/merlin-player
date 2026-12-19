@@ -59,6 +59,22 @@ struct SubscriptionRecord: Codable, Identifiable, Hashable {
     var updatedAt: Date?
     var lastError: String?
     var sortOrder: Int = 0
+    // 健康检查（旧数据无此三字段，optional 解码回 nil 不炸存量）
+    var lastAttemptAt: Date? = nil      // 上次更新尝试（成败都记）
+    var lastModuleCount: Int? = nil     // 上次更新后模块数
+    var prevModuleCount: Int? = nil     // 再上一次模块数，算增减
+    /// 模块数变化（无历史回 nil 不编数）
+    var moduleCountDelta: Int? {
+        guard let last = lastModuleCount, let prev = prevModuleCount else { return nil }
+        return last - prev
+    }
+    /// 失效判定：上次更新报错 / 启用却 0 模块 / 超 30 天没更新成功
+    func isStale(moduleCount: Int, now: Date = Date()) -> Bool {
+        if lastError?.isEmpty == false { return true }
+        if enabled && moduleCount == 0 && updatedAt != nil { return true }
+        if let updatedAt, now.timeIntervalSince(updatedAt) > 30 * 86400 { return true }
+        return false
+    }
 }
 
 struct Category: Codable, Identifiable, Hashable {

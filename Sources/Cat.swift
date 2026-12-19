@@ -413,6 +413,10 @@ final class CatClient {
         var danmaku: String?
         var variants: [(String, String)] = []
         var subtitles: [AetherExternalSubtitle] = []
+        // TVBox parse:1 = url 是播放页不是直链，须网页嗅探（与 drpy/Hamo 同路）。
+        // 旧版不读 parse，HTML 当流喂内核全灭。
+        var parse: String? = nil
+        var needsParse: Bool { ["1", "true"].contains(parse?.lowercased() ?? "") }
     }
     func play(site: CatSite, flag: String, id: String) async throws -> PlayResult {
         let data = try await post(site, "play", ["flag": flag, "id": id])
@@ -475,6 +479,14 @@ final class CatClient {
         }
         result.subtitles = parseSubs((obj["extra"] as? [String: Any])?["subtitles"])
         if result.subtitles.isEmpty { result.subtitles = parseSubs(obj["subtitles"]) }
+        // parse 形态：数字 1 / 字符串 "1" / 布尔，extra 与顶层同认
+        func parseFlag(_ v: Any?) -> String? {
+            if let n = v as? NSNumber { return n.boolValue ? "1" : "0" }
+            if let s = v as? String { return s }
+            return nil
+        }
+        result.parse = parseFlag(obj["parse"])
+            ?? parseFlag((obj["extra"] as? [String: Any])?["parse"])
         if result.url.hasPrefix("push://") {
             result.url = String(result.url.dropFirst(7))
         }
@@ -969,8 +981,12 @@ struct CatDetailView: View {
                                  resolveEpisodeURL: { idx in
                                      let eps = groups.indices.contains(groupIndex) ? groups[groupIndex].1 : episodes
                                      guard eps.indices.contains(idx) else { return nil }
-                                     let u = (try? await CatClient(base: base).play(site: effSite, flag: eps[idx].1, id: eps[idx].2))?.url ?? eps[idx].2
-                                     return (url: u, headers: [:])
+                                     let r = try? await CatClient(base: base).play(site: effSite, flag: eps[idx].1, id: eps[idx].2)
+                                     // parse:1 同路嗅探；headers 带新集的（旧版回 [:] 用首集旧头）
+                                     if let s = await CatDetailView.sniffIfNeeded(r) {
+                                         return (url: s.url, headers: s.headers)
+                                     }
+                                     return (url: eps[idx].2, headers: [:])
                                  })
             }
             }
@@ -1320,6 +1336,26 @@ struct CatDetailView: View {
         return false
     }
     private struct PlayItem: Identifiable { let url: String; let title: String; var id: String { title } }
+    /// parse:1 嗅探：url 是播放页时走 WebSniffer（与 Hamo parse:1 同路），
+    /// 直链后缀标错的跳过嗅探；嗅不到回原 url 让播放器报错显形，不吞。
+    /// 合成 Referer=播放页（CDN 校验播放页 Referer 时分片才不 403）。
+    static func sniffIfNeeded(_ r: CatClient.PlayResult?) async -> (url: String, headers: [String: String], variants: [(String, String)])? {
+        guard let r else { return nil }
+        var headers = r.headers
+        let ext = URL(string: r.url)?.pathExtension.lowercased() ?? ""
+        guard r.needsParse, !["m3u8", "mp4", "flv", "mpd"].contains(ext),
+              let page = URL(string: r.url), page.host != nil else {
+            return (r.url, headers, r.variants)
+        }
+        if headers.keys.allSatisfy({ $0.lowercased() != "referer" }) {
+            headers["Referer"] = r.url
+        }
+        if let found = await WebSniffer().sniff(url: page, headers: headers) {
+            // 嗅探只救主链；variants 里多半也是播放页，切档会再把 HTML 当流，清掉
+            return (found, headers, [])
+        }
+        return (r.url, headers, [])
+    }
     // vod_play_url: 线路$$$线路，集#集，名$地址
     private var groups: [(String, [(String, String, String)])] {
         let d = detail ?? item
@@ -1368,13 +1404,15 @@ struct CatDetailView: View {
                                    poster: effectivePic, progressKey: "cat|\(site.key)|\(item.vod_id)|\(flag)|\(epIdx)",
                                    moduleId: effSite.historyModuleId(base: base), itemId: effItemId)
         let r = try? await CatClient(base: base).play(site: effSite, flag: ep.1, id: ep.2)
+        // parse:1 先嗅探再上屏，期间取消/连点迟到结果作废（gen 守卫在嗅探后复查）
+        let sniffed = await Self.sniffIfNeeded(r)
         guard gen == resolveGen, resolvingTitle != nil else { return }
-        playHeaders = r?.headers ?? [:]
+        playHeaders = sniffed?.headers ?? r?.headers ?? [:]
         playDanmaku = r?.danmaku
         playSubtitles = r?.subtitles ?? []
-        playVariants = r?.variants ?? []
+        playVariants = sniffed?.variants ?? r?.variants ?? []
         playTitle = "\(item.vod_name) · \(ep.0)"
-        playURL = r?.url ?? ep.2
+        playURL = sniffed?.url ?? r?.url ?? ep.2
         resolvingTitle = nil
     }
 }

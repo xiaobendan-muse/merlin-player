@@ -1,4 +1,19 @@
 import SwiftUI
+import AVKit
+
+/// AirPlay 路由钮：系统 AVRoutePickerView，小尺寸无底框与顶栏现行风格一致。
+/// 原生 AVPlayer 直达投屏；重封装是 127.0.0.1 本地流电视拉不到，顶栏改切原生再投。
+struct AirPlayRouteButton: UIViewRepresentable {
+    func makeUIView(context: Context) -> AVRoutePickerView {
+        let v = AVRoutePickerView()
+        v.tintColor = .white
+        v.activeTintColor = .systemBlue
+        v.prioritizesVideoDevices = true
+        v.backgroundColor = .clear
+        return v
+    }
+    func updateUIView(_ v: AVRoutePickerView, context: Context) {}
+}
 
 struct RexOverlay: View {
     @ObservedObject var coordinator: NativePlayerCoordinator
@@ -82,6 +97,27 @@ struct RexOverlay: View {
                     }
                     Text(clockText).font(.subheadline.monospacedDigit())
                         .foregroundStyle(.white).lineLimit(1).fixedSize()
+                }
+                if kernel == "remux" {
+                    // 重封装本地流投不了：点 AirPlay 切原生（分离音轨切原生无声，toast 明说）
+                    Button {
+                        onInteract()
+                        NotificationCenter.default.post(
+                            name: Notification.Name("MerlinToast"),
+                            object: "重封装本地流不能投屏，已切系统原生，再点 AirPlay 选电视")
+                        kernel = "avplayer"
+                    } label: {
+                        Image(systemName: "airplayvideo").font(.headline.bold()).foregroundStyle(.white)
+                            .frame(width: 30, height: 30)
+                            .background(Color.black.opacity(0.10), in: Circle())
+                            .overlay(Circle().stroke(.white.opacity(0.12), lineWidth: 0.5))
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("AirPlay 投屏（切原生）")
+                } else {
+                    AirPlayRouteButton()
+                        .frame(width: 30, height: 30)
+                        .accessibilityLabel("AirPlay 投屏")
                 }
                 Button { onInteract(); onPanel("danmaku") } label: {
                     Text("弹").font(.headline.bold()).foregroundStyle(.white)

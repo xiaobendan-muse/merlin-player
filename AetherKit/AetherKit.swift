@@ -702,6 +702,9 @@ struct AetherTrialView: View {
                 Text(clockText).font(.subheadline.monospacedDigit())
                     .foregroundStyle(.white).lineLimit(1).fixedSize()
             }
+            AetherAirPlayButton()
+                .frame(width: 30, height: 30)
+                .accessibilityLabel("AirPlay 投屏")
             if onOpenDanmakuPanel != nil || onToggleDanmaku != nil {
                 Button {
                     pokeControls()
@@ -1651,4 +1654,18 @@ public func stopAetherPiPSession() {
                 apply()
             }
     }
+}
+
+/// AirPlay 路由钮（Aether 独立 framework，自带一份）：小尺寸无底框。
+/// Aether remoteBypass 路是 AVPlayer 可投；软解渲染路只有音频路由，真机验。
+struct AetherAirPlayButton: UIViewRepresentable {
+    func makeUIView(context: Context) -> AVRoutePickerView {
+        let v = AVRoutePickerView()
+        v.tintColor = .white
+        v.activeTintColor = .systemBlue
+        v.prioritizesVideoDevices = true
+        v.backgroundColor = .clear
+        return v
+    }
+    func updateUIView(_ v: AVRoutePickerView, context: Context) {}
 }

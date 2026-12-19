@@ -442,6 +442,21 @@ private struct FSPlayerTrialView: View {
                     Text(clockText).font(.subheadline.monospacedDigit())
                         .foregroundStyle(.white).lineLimit(1).fixedSize()
                 }
+                Button {
+                    // FS 是 FFmpeg 本地渲染，无外部播放：点 AirPlay 切原生再投，不假装能投
+                    pokeControls()
+                    NotificationCenter.default.post(
+                        name: Notification.Name("MerlinToast"),
+                        object: "FS 内核不能投屏，已切系统原生，再点 AirPlay 选电视")
+                    onKernel("avplayer")
+                } label: {
+                    Image(systemName: "airplayvideo").font(.headline.bold()).foregroundStyle(.white)
+                        .frame(width: 30, height: 30)
+                        .background(Color.black.opacity(0.10), in: Circle())
+                        .overlay(Circle().stroke(.white.opacity(0.12), lineWidth: 0.5))
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel("AirPlay 投屏（切原生）")
                 if onOpenDanmakuPanel != nil || onToggleDanmaku != nil {
                     Button {
                         pokeControls()

@@ -77,6 +77,20 @@ struct SubscriptionCardView: View {
         return "更新于 \(formatter.localizedString(for: updatedAt, relativeTo: Date()))"
     }
 
+    /// 上次更新成败：失败显尝试时间+失败，成功显更新时间（旧数据无尝试时间回落更新时间）
+    private var attemptText: String {
+        let formatter = RelativeDateTimeFormatter()
+        formatter.locale = Locale(identifier: "zh_CN")
+        formatter.unitsStyle = .full
+        if record.lastError?.isEmpty == false {
+            if let at = record.lastAttemptAt {
+                return "上次更新失败（\(formatter.localizedString(for: at, relativeTo: Date()))）"
+            }
+            return "上次更新失败"
+        }
+        return updatedText
+    }
+
     var body: some View {
         HStack(spacing: Theme.Space.m) {
             Button(action: onTap) {
@@ -98,6 +112,21 @@ struct SubscriptionCardView: View {
                                 .font(.caption2)
                             Text("\(moduleCount) 个来源")
                                 .font(.caption)
+                            if let delta = record.moduleCountDelta, delta != 0 {
+                                Text(delta > 0 ? "+\(delta)" : "\(delta)")
+                                    .font(.caption.bold())
+                                    .foregroundStyle(delta > 0 ? Color.green : Theme.live)
+                            }
+                            // 健康徽标：失效标红（报错/0模块/30天未更新），正常绿，未更新灰
+                            if record.isStale(moduleCount: moduleCount) {
+                                Text("失效").font(.caption2.bold()).foregroundStyle(.white)
+                                    .padding(.horizontal, 6).padding(.vertical, 1)
+                                    .background(Theme.live, in: Capsule())
+                            } else if record.updatedAt != nil {
+                                Text("正常").font(.caption2.bold()).foregroundStyle(.white)
+                                    .padding(.horizontal, 6).padding(.vertical, 1)
+                                    .background(Color.green, in: Capsule())
+                            }
                         }
                         .foregroundStyle(.secondary)
                         HStack(spacing: 6) {
@@ -105,10 +134,11 @@ struct SubscriptionCardView: View {
                             Circle().fill((record.lastError?.isEmpty == false)
                                           ? Theme.live : Color.green)
                                 .frame(width: 7, height: 7)
-                            Text(updatedText)
+                            Text(attemptText)
                                 .font(.caption)
                         }
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle((record.lastError?.isEmpty == false)
+                                         ? Theme.live : Color.secondary)
                         if let lastError = record.lastError, !lastError.isEmpty {
                             Text(lastError)
                                 .font(.caption)
@@ -335,8 +365,14 @@ struct SubscriptionDetailView: View {
             }
         }
 
-        LabeledContent("模块", value: "\(moduleCount) 个")
+        LabeledContent("模块", value: moduleCountText(record, moduleCount: moduleCount))
+        LabeledContent("健康", value: record.isStale(moduleCount: moduleCount)
+                       ? "失效（报错 / 无模块 / 超30天未更新）"
+                       : (record.updatedAt == nil ? "未更新过" : "正常"))
         LabeledContent("更新", value: updatedText(record))
+        if let at = record.lastAttemptAt {
+            LabeledContent("上次尝试", value: attemptText(record, at: at))
+        }
 
         if let lastError = record.lastError, !lastError.isEmpty {
             HStack(alignment: .firstTextBaseline, spacing: Theme.Space.s) {
@@ -357,6 +393,21 @@ struct SubscriptionDetailView: View {
             )
         )
         .tint(Theme.accent)
+    }
+
+    private func moduleCountText(_ record: SubscriptionRecord, moduleCount: Int) -> String {
+        if let delta = record.moduleCountDelta, delta != 0 {
+            return "\(moduleCount) 个（上次更新 \(delta > 0 ? "+" : "")\(delta)）"
+        }
+        return "\(moduleCount) 个"
+    }
+
+    private func attemptText(_ record: SubscriptionRecord, at: Date) -> String {
+        let formatter = RelativeDateTimeFormatter()
+        formatter.locale = Locale(identifier: "zh_CN")
+        formatter.unitsStyle = .full
+        let when = formatter.localizedString(for: at, relativeTo: Date())
+        return record.lastError?.isEmpty == false ? "\(when) · 失败" : "\(when) · 成功"
     }
 
     private func updatedText(_ record: SubscriptionRecord) -> String {

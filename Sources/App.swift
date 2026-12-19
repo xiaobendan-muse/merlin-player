@@ -1135,6 +1135,32 @@ struct PosterImage: View {
 }
 
 // MARK: - 详情（Hamo 形态）
+/// 换源续播交接：详情页点换源时记下剧名/集号/进度秒数，用户在其他模块
+/// 打开同剧详情时消费一次（选同集、种子进度、自动开播）。10 分钟过期，
+/// 只认不同模块、标题归一后相等或互含，避免串到别的剧。
+enum SwitchSourceHandoff {
+    struct Pending {
+        var title: String
+        var episodeNumber: Int
+        var progressSeconds: Int
+        var fromModuleId: String
+        var createdAt: Date
+    }
+    static var pending: Pending?
+    static func normalize(_ s: String) -> String {
+        s.lowercased().filter { $0.isLetter || $0.isNumber }
+    }
+    static func consume(moduleId: String, detailTitle: String) -> Pending? {
+        guard let p = pending else { return nil }
+        if Date().timeIntervalSince(p.createdAt) > 600 { pending = nil; return nil }
+        guard p.fromModuleId != moduleId else { return nil }
+        let a = normalize(p.title), b = normalize(detailTitle)
+        guard !a.isEmpty, a == b || a.contains(b) || b.contains(a) else { return nil }
+        pending = nil
+        return p
+    }
+}
+
 struct DetailView: View {
     let module: JSModule
     let item: Item
@@ -1325,6 +1351,19 @@ struct DetailView: View {
                 watchlist.toggleModule(moduleId: module.id, item: item)
             }
             circleAction(icon: "arrow.triangle.2.circlepath", title: "换源") {
+                // 记下当前集号与已落盘进度（播放器每约5秒落一次），换过去同集续播
+                let epNum = selectedEpisodeNumber(d)
+                let dict = UserDefaults.standard.dictionary(forKey: SettingsKey.progress) as? [String: Int] ?? [:]
+                var best = 0
+                for src in d.sources {
+                    for ep in src.episodes
+                    where (DanmakuTitle.episodeNumber(in: ep.name) ?? -1) == epNum {
+                        best = max(best, dict["\(module.id)|\(d.id)|\(src.id)|\(ep.id)|\(ep.name)"] ?? 0)
+                    }
+                }
+                SwitchSourceHandoff.pending = .init(
+                    title: d.title, episodeNumber: epNum, progressSeconds: best,
+                    fromModuleId: module.id, createdAt: Date())
                 showSwitchSource = true
             }
             Spacer()
@@ -1333,6 +1372,10 @@ struct DetailView: View {
             NavigationStack {
                 List {
                     Section("在其他模块搜「\(d.title)」") {
+                        if let p = SwitchSourceHandoff.pending {
+                            Text("打开同剧将带第 \(p.episodeNumber) 集\(p.progressSeconds > 0 ? " · 进度 \(p.progressSeconds / 60):\(String(format: "%02d", p.progressSeconds % 60))" : "") 续播")
+                                .font(.footnote).foregroundStyle(.secondary)
+                        }
                         ForEach(store.modules.filter { $0.isEnabled && $0.id != module.id }) { other in
                             NavigationLink {
                                 ModuleHomeView(module: other, initialKeyword: d.title)
@@ -1660,9 +1703,46 @@ struct DetailView: View {
         } catch { self.error = error.localizedDescription }
         if let detail {
             restoreSelection(detail)
+            applySwitchSourceHandoff(detail)
             // 进入详情自动播放：详情顶部内嵌小窗播（header 内嵌 PlayerPage），不推全屏
         }
         loading = false
+    }
+
+    // 换源续播落地：同集号选集（集号解析优先、无集号按集序），进度只往前种子
+    // 不覆盖目标源已有更靠后进度；自动开播。找不到同集只种子集序内最近一集不乱跳。
+    private func applySwitchSourceHandoff(_ d: DetailResult) {
+        guard let p = SwitchSourceHandoff.consume(moduleId: module.id, detailTitle: d.title)
+        else { return }
+        var picked: (Int, Int)? = nil
+        for (si, src) in d.sources.enumerated() {
+            if let ei = src.episodes.firstIndex(where: {
+                DanmakuTitle.episodeNumber(in: $0.name) == p.episodeNumber
+            }) { picked = (si, ei); break }
+        }
+        if picked == nil {
+            // 全无集号：按集序对位（第 N 集 = 下标 N-1），越界钳到末集
+            for (si, src) in d.sources.enumerated() where !src.episodes.isEmpty {
+                picked = (si, min(max(p.episodeNumber - 1, 0), src.episodes.count - 1))
+                break
+            }
+        }
+        guard let (si, ei) = picked else { return }
+        sourceIndex = si
+        episodeIndex = ei
+        if p.progressSeconds > 5 {
+            let src = d.sources[si], ep = src.episodes[ei]
+            let key = "\(module.id)|\(d.id)|\(src.id)|\(ep.id)|\(ep.name)"
+            var dict = UserDefaults.standard.dictionary(forKey: SettingsKey.progress) as? [String: Int] ?? [:]
+            if (dict[key] ?? 0) < p.progressSeconds {
+                dict[key] = p.progressSeconds
+                UserDefaults.standard.set(dict, forKey: SettingsKey.progress)
+            }
+        }
+        forceInlinePlay = true
+        NotificationCenter.default.post(
+            name: Notification.Name("MerlinToast"),
+            object: "已换源：第 \(p.episodeNumber) 集\(p.progressSeconds > 5 ? "从 \(p.progressSeconds / 60):\(String(format: "%02d", p.progressSeconds % 60)) 续播" : "开始播放")")
     }
 
     // 恢复上次看到的线路/集，大播放键与选集高亮都对准它

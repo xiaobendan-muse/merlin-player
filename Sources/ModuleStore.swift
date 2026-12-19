@@ -173,16 +173,22 @@ final class ModuleStore: ObservableObject {
 
     private func upsertSubscriptionRecord(id: String, name: String, url: String?,
                                           error: String?) {
+        // 健康检查：调用时模块已落表，现数即更新后模块数；旧数挪 prev 算增减
+        let count = modules.filter { $0.subscriptionId == id }.count
         if let i = subscriptions.firstIndex(where: { $0.id == id }) {
             subscriptions[i].name = name
             if let url { subscriptions[i].url = url }
             subscriptions[i].updatedAt = Date()
+            subscriptions[i].lastAttemptAt = Date()
+            subscriptions[i].prevModuleCount = subscriptions[i].lastModuleCount
+            subscriptions[i].lastModuleCount = count
             subscriptions[i].lastError = error.map { Self.humanImportError(JSError.message($0)) }
         } else {
             let order = (subscriptions.map { $0.sortOrder }.max() ?? -1) + 1
             subscriptions.append(SubscriptionRecord(
                 id: id, name: name, url: url, enabled: true,
-                updatedAt: Date(), lastError: error.map { Self.humanImportError(JSError.message($0)) }, sortOrder: order))
+                updatedAt: Date(), lastError: error.map { Self.humanImportError(JSError.message($0)) }, sortOrder: order,
+                lastAttemptAt: Date(), lastModuleCount: count, prevModuleCount: nil))
         }
         subscriptions.sort { $0.sortOrder < $1.sortOrder }
         saveSubscriptions()
@@ -197,6 +203,7 @@ final class ModuleStore: ObservableObject {
         } catch {
             if let i = subscriptions.firstIndex(where: { $0.id == sub.id }) {
                 subscriptions[i].lastError = Self.humanImportError(error)
+                subscriptions[i].lastAttemptAt = Date()
                 saveSubscriptions()
             }
             throw error
