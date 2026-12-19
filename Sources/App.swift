@@ -1133,6 +1133,7 @@ struct DetailView: View {
     @EnvironmentObject var store: ModuleStore
     @Environment(\.dismiss) private var dismissDetail
     @State private var showSwitchSource = false
+    @State private var showLinePicker = false
     @State private var episodeReversed = false
 
     var body: some View {
@@ -1527,34 +1528,35 @@ struct DetailView: View {
                     $0 + $1.subs.reduce(0) { $0 + $1.entries.count }
                 }
                 if !shownResourceEntries.isEmpty {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(alignment: .top, spacing: 10) {
-                            ForEach(shownResourceEntries, id: \.0) { _, idx, source, ep in
-                                NavigationLink {
-                                    PlayerPage(module: module, detail: d, source: source,
-                                               episode: ep, sourceItem: item)
-                                        .onAppear { sourceIndex = idx }
-                                } label: {
-                                    HorizontalResourceCard(
-                                        bucket: QualityBucket.bucket(source.name + " " + ep.name),
-                                        title: module.name,
-                                        subtitle: [source.name, ep.name]
-                                            .filter { !$0.isEmpty && $0 != module.name }
-                                            .joined(separator: " · "))
-                                }
-                                .buttonStyle(PressableButtonStyle())
-                            }
-                        }
-                        .padding(.trailing, 4)
+                    // 同源多线路合并一张卡，点开选线路
+                    let allEntries = driveGroups.flatMap { $0.subs.flatMap { $0.entries } }
+                    Button { showLinePicker = true } label: {
+                        HorizontalResourceCard(
+                            bucket: QualityBucket.bucket(shownResourceEntries[0].2.name + " " + shownResourceEntries[0].3.name),
+                            title: module.name,
+                            subtitle: "\(allEntries.count) 条线路 · 点开选线路")
                     }
-                    if totalResourceEntries > shownResourceEntries.count {
-                        ShowAllResourcesButton(total: totalResourceEntries, expanded: false) {
-                            for drive in driveGroups {
-                                for subGroup in drive.subs {
-                                    expandedResourceGroups.insert("\(drive.major)|\(subGroup.sub)")
+                    .buttonStyle(PressableButtonStyle())
+                    .sheet(isPresented: $showLinePicker) {
+                        NavigationStack {
+                            List {
+                                ForEach(allEntries, id: \.0) { _, idx, source, ep in
+                                    NavigationLink {
+                                        PlayerPage(module: module, detail: d, source: source,
+                                                   episode: ep, sourceItem: item)
+                                            .onAppear { sourceIndex = idx }
+                                    } label: {
+                                        VStack(alignment: .leading, spacing: 4) {
+                                            Text(source.name.isEmpty ? "线路\(idx + 1)" : source.name)
+                                            Text(ep.name).font(.caption).foregroundStyle(.secondary)
+                                        }
+                                    }
                                 }
                             }
+                            .navigationTitle(module.name)
+                            .navigationBarTitleDisplayMode(.inline)
                         }
+                        .presentationDetents([.medium, .large])
                     }
                 }
             }

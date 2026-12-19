@@ -1055,6 +1055,8 @@ struct SourceHomeView: View {
     }
 }
 
+struct LinePickerId: Identifiable { let id: String }
+
 struct TMDBDetailView: View {
     let item: TMDBItem
     @Environment(\.dismiss) private var dismissDetail
@@ -1077,6 +1079,7 @@ struct TMDBDetailView: View {
     // 模块精选展开态：key=大组|档位子组，展开后该组全量、其余仍精选 3
     @State private var expandedResourceGroups: Set<String> = []
     @State private var qualityFilter = "全部"
+    @State private var linePickerModuleId: String?
     @State private var cast: [TMDBCastMember] = []
     @State private var stills: [String] = []
     @AppStorage(SettingsKey.tmdbKey) private var tmdbKey = ""
@@ -1473,31 +1476,42 @@ struct TMDBDetailView: View {
                             }
                             .buttonStyle(PressableButtonStyle())
                         }
-                        ForEach(shownResourceEntries) { entry in
-                            NavigationLink {
-                                PlayerPage(module: entry.module, detail: entry.detail,
-                                           source: entry.source, episode: entry.episode, sourceItem: entry.item)
-                            } label: {
+                        // 同源多线路合并一张卡，点开选线路
+                        ForEach(Array(Dictionary(grouping: filteredEntries, by: { $0.module.id }).values)
+                            .sorted { ($0.first?.module.name ?? "") < ($1.first?.module.name ?? "") },
+                            id: \.first!.module.id) { entries in
+                            Button { linePickerModuleId = entries[0].module.id } label: {
                                 HorizontalResourceCard(
-                                    bucket: entry.bucket,
-                                    title: entry.module.name,
-                                    subtitle: [entry.source.name, entry.episode.name]
-                                        .filter { !$0.isEmpty && $0 != entry.module.name }
-                                        .joined(separator: " · "))
+                                    bucket: entries[0].bucket,
+                                    title: entries[0].module.name,
+                                    subtitle: "\(entries.count) 条线路 · 点开选线路")
                             }
                             .buttonStyle(PressableButtonStyle())
                         }
                     }
                     .padding(.trailing, 4)
                 }
-                if pickedStrategy && filteredEntries.count > shownResourceEntries.count {
-                    ShowAllResourcesButton(total: filteredEntries.count, expanded: false) {
-                        for drive in driveGroups {
-                            for subGroup in drive.subs {
-                                expandedResourceGroups.insert("\(drive.major)|\(subGroup.sub)")
+                .sheet(item: Binding(
+                    get: { linePickerModuleId.map { LinePickerId(id: $0) } },
+                    set: { linePickerModuleId = $0?.id })) { picker in
+                    NavigationStack {
+                        List {
+                            ForEach(filteredEntries.filter { $0.module.id == picker.id }) { entry in
+                                NavigationLink {
+                                    PlayerPage(module: entry.module, detail: entry.detail,
+                                               source: entry.source, episode: entry.episode, sourceItem: entry.item)
+                                } label: {
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text(entry.source.name.isEmpty ? entry.module.name : entry.source.name)
+                                        Text(entry.episode.name).font(.caption).foregroundStyle(.secondary)
+                                    }
+                                }
                             }
                         }
+                        .navigationTitle(filteredEntries.first { $0.module.id == picker.id }?.module.name ?? "选线路")
+                        .navigationBarTitleDisplayMode(.inline)
                     }
+                    .presentationDetents([.medium, .large])
                 }
             }
         }
