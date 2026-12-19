@@ -1058,7 +1058,11 @@ final class JSModuleHost {
         }
         return call('http', o).then(function(r){
           if (r && r.dataBase64 !== undefined) {
-            r.data = b64ToBytes(r.dataBase64);
+            // 协议 §11.1：responseType "base64" 回字符串、"binary" 回 Uint8Array。
+            // 旧版一律转字节，黄果 lazyImage 按官方示例 typeof data!=="string"
+            // 直接抛错，封面全占位（0.3.38 修）。
+            r.data = (o.responseType === 'base64') ? r.dataBase64
+                                                   : b64ToBytes(r.dataBase64);
             delete r.dataBase64;
           }
           r.config = o;
