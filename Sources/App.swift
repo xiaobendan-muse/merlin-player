@@ -1092,6 +1092,9 @@ struct DetailView: View {
     // 模块精选展开态：key=大组|档位子组，展开后该组全量、其余仍精选 3
     @State private var expandedResourceGroups: Set<String> = []
     @ObservedObject var watchlist = WatchlistStore.shared
+    @EnvironmentObject var store: ModuleStore
+    @State private var showSwitchSource = false
+    @State private var episodeReversed = false
 
     var body: some View {
         ZStack {
@@ -1106,6 +1109,7 @@ struct DetailView: View {
                         header(detail)
                         VStack(alignment: .leading, spacing: 20) {
                             playRow(detail)
+                            actionRow(detail)
                             if let summary = detail.summary, !summary.isEmpty {
                                 ExpandableText(text: summary)
                             }
@@ -1165,6 +1169,83 @@ struct DetailView: View {
         if let genres = d.genres, !genres.isEmpty { parts.append(genres.prefix(3).joined(separator: " / ")) }
         if let status = d.status, !status.isEmpty { parts.append(status) }
         return parts.joined(separator: " · ")
+    }
+
+
+    // 缓存/收藏/换源三圆钮（借映匣形态）：收藏真切换，换源跳同剧其他模块搜索，
+    // 缓存（离线下载）底板无播放链路，点了明说未做不假装
+    private func actionRow(_ d: DetailResult) -> some View {
+        HStack(spacing: 28) {
+            Spacer()
+            circleAction(icon: "arrow.down.circle", title: "缓存") {
+                NotificationCenter.default.post(
+                    name: Notification.Name("MerlinToast"),
+                    object: "离线缓存还没做，列下一版")
+            }
+            circleAction(icon: watchlist.containsModule(moduleId: module.id, item: item)
+                         ? "heart.fill" : "heart", title: "收藏") {
+                watchlist.toggleModule(moduleId: module.id, item: item)
+            }
+            circleAction(icon: "arrow.triangle.2.circlepath", title: "换源") {
+                showSwitchSource = true
+            }
+            Spacer()
+        }
+        .sheet(isPresented: $showSwitchSource) {
+            NavigationStack {
+                List {
+                    Section("在其他模块搜「\(d.title)」") {
+                        ForEach(store.modules.filter { $0.isEnabled && $0.id != module.id }) { other in
+                            NavigationLink {
+                                ModuleHomeView(module: other, initialKeyword: d.title)
+                            } label: {
+                                Text(other.name)
+                            }
+                        }
+                    }
+                }
+                .navigationTitle("换源")
+                .navigationBarTitleDisplayMode(.inline)
+            }
+            .presentationDetents([.medium, .large])
+        }
+    }
+
+    private func circleAction(icon: String, title: String,
+                              action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 6) {
+                Image(systemName: icon)
+                    .font(.title3)
+                    .frame(width: 52, height: 52)
+                    .background(Theme.card, in: Circle())
+                Text(title).font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .buttonStyle(PressableButtonStyle())
+    }
+
+    // 线路胶囊 chip：选中黑底，替代重复名列表的第一眼选择
+    private func sourceChips(_ d: DetailResult) -> some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(Array(d.sources.enumerated()), id: \.offset) { idx, source in
+                    Button {
+                        sourceIndex = idx
+                        expandedResourceGroups = []
+                    } label: {
+                        Text(source.name.isEmpty ? "线路\(idx + 1)" : source.name)
+                            .font(.subheadline.weight(idx == sourceIndex ? .bold : .regular))
+                            .padding(.horizontal, 14).padding(.vertical, 8)
+                            .background(idx == sourceIndex ? Color.black : Theme.card,
+                                        in: Capsule())
+                            .foregroundStyle(idx == sourceIndex ? .white : .primary)
+                    }
+                    .buttonStyle(PressableButtonStyle())
+                }
+            }
+            .padding(.trailing, 4)
+        }
     }
 
     private func playRow(_ d: DetailResult) -> some View {
@@ -1261,14 +1342,24 @@ struct DetailView: View {
         return VStack(alignment: .leading, spacing: 16) {
             HStack {
                 Text("选集").font(.title3.bold())
+                Text("共 \(epCount) 集").font(.subheadline).foregroundStyle(.secondary)
                 Spacer()
-                Text("\(d.sources.count) 条线路").font(.subheadline).foregroundStyle(.secondary)
+                Button {
+                    episodeReversed.toggle()
+                } label: {
+                    Label(episodeReversed ? "倒序" : "正序",
+                          systemImage: "arrow.up.arrow.down")
+                        .font(.subheadline)
+                }
+            }
+            if d.sources.count > 1 {
+                sourceChips(d)
             }
             if epCount > 0 {
                 ScrollViewReader { proxy in
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 12) {
-                        ForEach(0..<epCount, id: \.self) { i in
+                        ForEach(episodeReversed ? Array((0..<epCount).reversed()) : Array(0..<epCount), id: \.self) { i in
                             let name = d.sources.first { $0.episodes.indices.contains(i) }?.episodes[i].name ?? "第\(i + 1)集"
                             Button { episodeIndex = i; expandedResourceGroups = [] } label: {
                                 VStack(alignment: .leading, spacing: 8) {
