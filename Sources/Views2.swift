@@ -2879,8 +2879,10 @@ struct EmbyDirectPlayView: View {
                                  historyItemId: item.SeriesId ?? item.Id,
                                  historyItemRef: .string(isSeries ? "Series" : (item.type ?? "Movie")),
                                  resolveEpisodeURL: isSeries ? { idx in
-                                     guard episodes.indices.contains(idx) else { return nil }
-                                     return try? await client.playbackURL(itemId: episodes[idx].Id)
+                                     guard episodes.indices.contains(idx),
+                                           let r = try? await client.playbackURL(itemId: episodes[idx].Id)
+                                     else { return nil }
+                                     return EpisodeResolution(url: r.url, headers: r.headers)
                                  } : nil,
                                  resolveInitialURL: { try await client.playbackURL(itemId: ep.Id) })
             } else {
@@ -3217,8 +3219,10 @@ struct EmbyDetailView: View {
                              historyPoster: client.imageURL(item: item), historyModuleId: "emby|\(server.id)",
                              historyItemId: item.SeriesId ?? item.Id, historyItemRef: .string("Series"),
                              resolveEpisodeURL: { idx in
-                                 guard episodes.indices.contains(idx) else { return nil }
-                                 return try? await client.playbackURL(itemId: episodes[idx].Id)
+                                 guard episodes.indices.contains(idx),
+                                       let r = try? await client.playbackURL(itemId: episodes[idx].Id)
+                                 else { return nil }
+                                 return EpisodeResolution(url: r.url, headers: r.headers)
                              },
                              resolveInitialURL: { try await client.playbackURL(itemId: ep.Id, mediaSourceId: mediaSourceId) })
         } else {
@@ -3273,6 +3277,17 @@ struct EmbyDetailView: View {
 }
 
 // MARK: - 直连播放页（Emby 等）
+/// 切集解析结果：url/headers 之外带新集字幕/弹幕/清晰度档，
+/// 旧版只回 url+headers，切集后字幕串上一集、档位作废。
+struct EpisodeResolution {
+    var url: String
+    var headers: [String: String] = [:]
+    var subtitles: [AetherExternalSubtitle]? = nil
+    var danmakuURL: String?? = nil
+    var variantLabels: [String] = []
+    var variantURLs: [String] = []
+}
+
 struct DirectPlayerPage: View {
     private var autoNextEpisodeEnabled: Bool {
         UserDefaults.standard.object(forKey: "settings.autoNextEpisode") as? Bool ?? true
@@ -3300,7 +3315,19 @@ struct DirectPlayerPage: View {
     var historyModuleId: String? = nil
     var historyItemId: String? = nil
     var historyItemRef: JSONValue? = nil
-    var resolveEpisodeURL: ((Int) async -> (url: String, headers: [String: String])?)? = nil
+    var resolveEpisodeURL: ((Int) async -> EpisodeResolution?)? = nil
+    @State private var historyRecordedEp: Int? = nil
+    @State private var subtitleCues: [(start: Double, end: Double, text: String)] = []
+    @State private var subtitleCueKey = ""
+    @State private var currentSubtitles: [AetherExternalSubtitle]? = nil
+    @State private var currentDanmakuURL: String?? = nil
+    @State private var currentVariantLabels: [String]? = nil
+    @State private var currentVariantURLs: [String]? = nil
+    private var activeSubtitles: [AetherExternalSubtitle] { currentSubtitles ?? externalSubtitles }
+    private var activeDanmakuURL: String? {
+        if let currentDanmakuURL { return currentDanmakuURL }
+        return curEp == startEpisode ? danmakuURL : nil
+    }
     // 初始集异步取流（Emby PlaybackInfo）：解析完才进播放器，失败显诊断并兜底 urlString；
     // 回传 headers 并入播放头（Emby RequiredHttpHeaders 不丢）
     var resolveInitialURL: (() async throws -> (url: String, headers: [String: String]))? = nil
@@ -3356,7 +3383,8 @@ struct DirectPlayerPage: View {
         if userDefault == "auto" { return "aether" }
         if startKernel == "fsplayer" { return "fsplayer" }
         if userDefault != "auto", StallMemory.preferredKernel(line: stallLine) == nil {
-            return userDefault
+            // 用户默认封装遇直播改 Aether（手动切仍可进重封装）
+            return (isLive && userDefault == "remux") ? "aether" : userDefault
         }
         return StallMemory.preferredKernel(line: stallLine) ?? startKernel
     }
@@ -3386,8 +3414,14 @@ struct DirectPlayerPage: View {
         !isLive && autoRouteEligible && validURL != nil && probeDoneURL != activeURL
     }
     private var activeURL: String { currentURL ?? urlString }
-    private var activeVariantLabels: [String] { variantsStale ? [] : variantLabels }
-    private var activeVariantURLs: [String] { variantsStale ? [] : variantURLs }
+    private var activeVariantLabels: [String] {
+        if let currentVariantLabels { return currentVariantLabels }
+        return variantsStale ? [] : variantLabels
+    }
+    private var activeVariantURLs: [String] {
+        if let currentVariantURLs { return currentVariantURLs }
+        return variantsStale ? [] : variantURLs
+    }
     // 只认 http/https 绝对地址，垃圾串不进播放器黑屏
     private var validURL: URL? {
         guard let u = URL(string: activeURL.trimmingCharacters(in: .whitespacesAndNewlines)),
@@ -3443,7 +3477,7 @@ struct DirectPlayerPage: View {
                     RemuxPlayerView(url: url, headers: effectiveHeaders, title: activeTitle,
                                     danmakuInfoText: danmakuInfoText,
                                     onOpenDanmakuPanel: { showDanmakuPanel = true },
-                                    onTime: { aetherTime = $0 }, onPlayingChange: { danmakuPlaying = $0 },
+                                    onTime: { t in aetherTime = t; if t > 1, historyRecordedEp != curEp { recordHistory(ep: curEp) } }, onPlayingChange: { danmakuPlaying = $0 },
                                     autoRouted: fsFailedURL == activeURL, isLive: isLive,
                                     failedKernels: failedKernelList,
                                     onClose: { OrientationResolver.exitPlayer(); dismiss() },
@@ -3482,7 +3516,7 @@ struct DirectPlayerPage: View {
                         danmakuOn: danmaku.isOn, danmakuCount: danmaku.items.count,
                         onToggleDanmaku: { danmaku.isOn = $0 },
                         onOpenDanmakuPanel: { showDanmakuPanel = true },
-                        externalSubtitles: externalSubtitles.map {
+                        externalSubtitles: activeSubtitles.map {
                             FSExternalSubtitle(url: $0.url, label: $0.label, headers: $0.headers)
                         },
                         onKernel: { k in
@@ -3494,6 +3528,7 @@ struct DirectPlayerPage: View {
                         onTime: { t in
                             if abs(t - aetherTime) >= 1 {
                                 aetherTime = t
+                                if t > 1, historyRecordedEp != curEp { recordHistory(ep: curEp) }
                                 let key = (progressKey.isEmpty ? "direct|\(title)|\(urlString)" : progressKey) + "|\(curEp)"
                                 if !isLive && t > 5 && (UserDefaults.standard.object(forKey: SettingsKey.rememberProgress) as? Bool ?? true) {
                                     var dict = UserDefaults.standard.dictionary(forKey: SettingsKey.progress) as? [String: Int] ?? [:]
@@ -3543,7 +3578,7 @@ struct DirectPlayerPage: View {
                         danmakuOn: danmaku.isOn, danmakuCount: danmaku.items.count,
                         onToggleDanmaku: { danmaku.isOn = $0 },
                         onOpenDanmakuPanel: { showDanmakuPanel = true },
-                        externalSubtitles: externalSubtitles,
+                        externalSubtitles: activeSubtitles,
                         onKernel: { k in
                             if k == "remux" || k == "fsplayer" {
                                 StallMemory.record(line: stallLine, badKernel: "aether")
@@ -3560,6 +3595,7 @@ struct DirectPlayerPage: View {
                         onTime: { t in
                             if abs(t - aetherTime) >= 1 {
                                 aetherTime = t
+                                if t > 1, historyRecordedEp != curEp { recordHistory(ep: curEp) }
                                 let key = (progressKey.isEmpty ? "direct|\(title)|\(urlString)" : progressKey) + "|\(curEp)"
                                 if !isLive && t > 5 && (UserDefaults.standard.object(forKey: SettingsKey.rememberProgress) as? Bool ?? true) {
                                     var dict = UserDefaults.standard.dictionary(forKey: SettingsKey.progress) as? [String: Int] ?? [:]
@@ -3589,7 +3625,7 @@ struct DirectPlayerPage: View {
                                  title: activeTitle,
                                  danmakuInfoText: danmakuInfoText,
                                  onOpenDanmakuPanel: { showDanmakuPanel = true },
-                                 onTime: { aetherTime = $0 }, onPlayingChange: { danmakuPlaying = $0 },
+                                 onTime: { t in aetherTime = t; if t > 1, historyRecordedEp != curEp { recordHistory(ep: curEp) } }, onPlayingChange: { danmakuPlaying = $0 },
                                  kernel: Binding(get: { displayKernel }, set: { StallMemory.clear(line: stallLine, ifBadKernel: $0); kernel = $0 }),
                                  progressKey: (progressKey.isEmpty ? "direct|\(title)|\(urlString)" : progressKey) + "|\(curEp)",
                                  onPlaybackFailure: {
@@ -3633,6 +3669,22 @@ struct DirectPlayerPage: View {
                     .background(.ultraThinMaterial, in: Capsule())
                 }
             }
+            // 外挂字幕 overlay：原生/重封装无外挂字幕接口，宿主层按时钟渲染 SRT/VTT，
+            // 切内核不丢（Aether/FS 自带渲染时不叠加）
+            if (useRemux || (!useFS && (kernel ?? effectiveStartKernel) == "avplayer")),
+               let cue = subtitleCues.first(where: { aetherTime >= $0.start && aetherTime <= $0.end }) {
+                VStack {
+                    Spacer()
+                    Text(cue.text)
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 12).padding(.vertical, 6)
+                        .background(.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 8))
+                        .padding(.horizontal, 24).padding(.bottom, 72)
+                }
+                .allowsHitTesting(false)
+            }
             // 弹幕宿主层：三内核共用一份渲染+面板，切内核不丢不重下
             if validURL != nil {
                 DanmakuOverlay(controller: danmaku, currentTime: aetherTime, isPlaying: danmakuPlaying)
@@ -3650,7 +3702,7 @@ struct DirectPlayerPage: View {
         .onAppear {
             // Emby/猫源/网盘直达播放页先锁竖屏，点全屏钮才横屏，不自动跳横屏
             OrientationResolver.beginDirectPlayer()
-            recordHistory(ep: curEp)
+            // 历史等真播出时间再记（旧版进页就记，播不了也进历史）
         }
         .task {
             guard let resolveInitialURL, !initialResolved else { return }
@@ -3674,13 +3726,28 @@ struct DirectPlayerPage: View {
             guard gen == selectGen, currentURL == nil, variantIndex == nil else { return }
             if cleaned.absoluteString != urlString { currentURL = cleaned.absoluteString }
         }
+        .task(id: activeSubtitles.first?.url.absoluteString ?? "") {
+            guard let sub = activeSubtitles.first else { subtitleCues = []; return }
+            let key = sub.url.absoluteString
+            guard subtitleCueKey != key else { return }
+            subtitleCueKey = key
+            var req = URLRequest(url: sub.url)
+            req.timeoutInterval = 10
+            (sub.headers ?? [:]).forEach { req.setValue($0.value, forHTTPHeaderField: $0.key) }
+            guard let (data, _) = try? await URLSession.shared.data(for: req),
+                  data.count <= 4 * 1024 * 1024,
+                  let text = String(data: data, encoding: .utf8)
+                      ?? String(data: data, encoding: .isoLatin1) else { return }
+            guard subtitleCueKey == key else { return }
+            subtitleCues = Self.parseSubtitleCues(text)
+        }
         .task(id: danmakuKey) {
             // 自带弹幕只认首集那份：切集 resolveEpisodeURL 不回弹幕，旧 URL 是上一集的，
             // 切集后 provided 置 nil 走自动匹配（旧版切集串弹幕/恒 0 条）
             danmaku.prepare(title: showName,
                             episodeIndex: danmakuEpisode - 1,
                             isLive: isLive,
-                            providedURL: curEp == startEpisode ? danmakuURL : nil,
+                            providedURL: activeDanmakuURL,
                             identity: "\(progressKey)|\(curEp)")
         }
         .task(id: activeURL + (autoRouteEligible ? "|probe" : "")) {
@@ -3701,6 +3768,7 @@ struct DirectPlayerPage: View {
     // 与进度保存同 key：progressKey|集序，继续观看「看到 mm:ss」才查得到
     func recordHistory(ep: Int) {
         guard let historyId, !progressKey.isEmpty else { return }
+        historyRecordedEp = ep
         HistoryStore.shared.record(id: historyId, title: historyTitle ?? title,
                                    poster: historyPoster, progressKey: "\(progressKey)|\(ep)",
                                    moduleId: historyModuleId, itemId: historyItemId, itemRef: historyItemRef)
@@ -3714,7 +3782,8 @@ final class WebSniffer: NSObject, WKNavigationDelegate {
     private var timer: Timer?
 
     func sniff(url: URL, headers: [String: String]) async -> String? {
-        await withCheckedContinuation { cont in
+        sniffHeaders = headers
+        return await withCheckedContinuation { cont in
             continuation = cont
             DispatchQueue.main.async { [weak self] in
                 guard let self else { cont.resume(returning: nil); return }
@@ -3725,7 +3794,8 @@ final class WebSniffer: NSObject, WKNavigationDelegate {
                   function push(u){ try{
                     if(!u) return;
                     u = new URL(String(u), location.href).href;
-                    if(!/\\.(m3u8|mp4|flv|mpd)(\\?|$)/i.test(u)) return;
+                    if(!/\\.(m3u8|mp4|flv|mpd)(\\?|$)/i.test(u)
+                       && !/(playlist|manifest|hls|stream)/i.test(u)) return;
                     if(window.__found.some(function(f){return f.u===u;})) return;
                     window.__found.push({u:u, t:Date.now()});
                   }catch(e){} }
@@ -3756,8 +3826,9 @@ final class WebSniffer: NSObject, WKNavigationDelegate {
                       var f = window.__found || [];
                       if (!f.length) return '';
                       var m = f.filter(function(x){ return /\\.m3u8(\\?|$)/i.test(x.u); });
-                      if (m.length) return m[0].u;
-                      if (Date.now() - f[0].t > 1000) return f[0].u;
+                      // 候选全回 Swift 侧验时长：广告清单常先到且短，只取第一个会播广告
+                      if (m.length) return JSON.stringify(f.map(function(x){return x.u;}));
+                      if (Date.now() - f[0].t > 1000) return JSON.stringify(f.map(function(x){return x.u;}));
                       return '';
                     })()
                     """
@@ -3773,11 +3844,50 @@ final class WebSniffer: NSObject, WKNavigationDelegate {
         }
     }
 
+    private var sniffHeaders: [String: String] = [:]
     private func finish(_ result: String?) {
         timer?.invalidate(); timer = nil
         webView?.stopLoading(); webView = nil
-        continuation?.resume(returning: result)
+        let cont = continuation
         continuation = nil
+        guard let result,
+              let data = result.data(using: .utf8),
+              let candidates = try? JSONDecoder().decode([String].self, from: data),
+              !candidates.isEmpty else {
+            cont?.resume(returning: result)
+            return
+        }
+        // 候选校验：m3u8 拉清单算总时长，短广告清单（<30s）让位给长清单；
+        // 全短/拉不到回第一个 m3u8（或第一个候选），不吞结果
+        let headers = sniffHeaders
+        Task {
+            var best: (url: String, duration: Double)? = nil
+            var firstHLS: String? = nil
+            for cand in candidates.prefix(6) {
+                guard let u = URL(string: cand), u.host != nil else { continue }
+                let isHLS = u.pathExtension.lowercased() == "m3u8"
+                    || cand.lowercased().contains("m3u8")
+                if isHLS, firstHLS == nil { firstHLS = cand }
+                guard isHLS else { continue }
+                var req = URLRequest(url: u)
+                req.timeoutInterval = 6
+                headers.forEach { req.setValue($0.value, forHTTPHeaderField: $0.key) }
+                guard let (data, _) = try? await URLSession.shared.data(for: req),
+                      data.count <= 2 * 1024 * 1024,
+                      let text = String(data: data, encoding: .utf8),
+                      text.contains("#EXTM3U") else { continue }
+                var duration = 0.0
+                for line in text.components(separatedBy: .newlines)
+                where line.hasPrefix("#EXTINF:") {
+                    duration += Double(line.dropFirst(8).split(separator: ",").first ?? "") ?? 0
+                }
+                // master 清单无 EXTINF：视为长清单优先
+                if duration == 0, text.contains("#EXT-X-STREAM-INF") { duration = 99999 }
+                if best == nil || duration > best!.duration { best = (cand, duration) }
+                if duration >= 30 { break }
+            }
+            cont?.resume(returning: best?.url ?? firstHLS ?? candidates.first)
+        }
     }
 }
 
@@ -3810,6 +3920,36 @@ extension DirectPlayerPage {
         return await AdSkipProxy.shared.playlistURL(for: url, headers: headers, clean: true) ?? url
     }
 
+    static func parseSubtitleCues(_ text: String) -> [(start: Double, end: Double, text: String)] {
+        func stamp(_ s: String) -> Double? {
+            let parts = s.trimmingCharacters(in: .whitespaces)
+                .replacingOccurrences(of: ",", with: ".").split(separator: ":")
+            guard parts.count == 3 || parts.count == 2 else { return nil }
+            let nums = parts.map { Double($0) ?? -1 }
+            guard nums.allSatisfy({ $0 >= 0 }) else { return nil }
+            return nums.count == 3 ? nums[0] * 3600 + nums[1] * 60 + nums[2]
+                                   : nums[0] * 60 + nums[1]
+        }
+        var cues: [(Double, Double, String)] = []
+        for block in text.components(separatedBy: "\n\n") {
+            let lines = block.components(separatedBy: .newlines)
+                .map { $0.trimmingCharacters(in: .whitespaces) }
+                .filter { !$0.isEmpty }
+            guard let timing = lines.first(where: { $0.contains("-->") }) else { continue }
+            let sides = timing.components(separatedBy: "-->")
+            guard sides.count == 2,
+                  let start = stamp(String(sides[0].split(separator: " ").last ?? "")),
+                  let end = stamp(String(sides[1].split(separator: " ").first ?? ""))
+            else { continue }
+            let body = lines.filter { $0 != timing && Int($0) == nil }
+                .joined(separator: "\n")
+                .replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
+            if !body.isEmpty { cues.append((start, end, body)) }
+            if cues.count >= 10000 { break }
+        }
+        return cues
+    }
+
     func selectEpisode(_ idx: Int) {
         guard episodeTitles.indices.contains(idx) else { return }
         selectGen += 1
@@ -3831,6 +3971,14 @@ extension DirectPlayerPage {
                 if let r {
                     currentURL = r.url
                     resolvedHeaders = r.headers
+                    if let subs = r.subtitles { currentSubtitles = subs }
+                    if let dm = r.danmakuURL { currentDanmakuURL = dm }
+                    if !r.variantURLs.isEmpty {
+                        currentVariantLabels = r.variantLabels
+                        currentVariantURLs = r.variantURLs
+                        variantsStale = false
+                        variantIndex = r.variantURLs.firstIndex(of: r.url)
+                    }
                 } else if episodeURLs.indices.contains(idx), !episodeURLs[idx].isEmpty {
                     currentURL = episodeURLs[idx]
                 } else {
@@ -4142,6 +4290,7 @@ struct MerlinPlayerView: View {
             coordinator.rate = Float(UserDefaults.standard.object(forKey: SettingsKey.defaultRate) as? Double ?? 1.0)
             coordinator.aspectFill = UserDefaults.standard.bool(forKey: SettingsKey.aspectFill)
             coordinator.onFailure = onPlaybackFailure
+            coordinator.progressKey = progressKey
             let startAt: Double = {
                 if !isLive, resumeAt > 5 { return resumeAt }
                 guard !isLive, !progressKey.isEmpty,
@@ -4192,7 +4341,7 @@ struct MerlinPlayerView: View {
                     }
                     // 自动下一集：播到片尾触发一次；
                     // 须先真实播过中段，防续播落在片尾/时长误报一进页就跳集；直播 total=0 不触发
-                    if total > 30 && cur > 5 && cur < total - 5 { sawMidPlayback = true }
+                    if total > 10 && cur > 2 && cur < total - 2 { sawMidPlayback = true }
                     // 卡死看门狗：播放中进度不推进触发失败回退（原生档此前只有 item.failed）；
                     // 起播卡在 0 给 30 秒（慢网探测），已起播冻结 15 秒
                     // waiting（贴直播边缘/断流等数据）也算卡死：旧版只认 !isPaused，
@@ -4216,7 +4365,7 @@ struct MerlinPlayerView: View {
                         lastStallCheckTime = cur
                     }
                     if sawMidPlayback && !autoNextFired && !remuxUnfinished
-                        && effectiveTotal > 30 && cur >= effectiveTotal - 1,
+                        && effectiveTotal > 10 && cur >= effectiveTotal - 1,
                        let onNext {
                         autoNextFired = true
                         onNext()

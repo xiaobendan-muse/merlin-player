@@ -244,8 +244,12 @@ struct ModulePersonView: View {
     private func load() async {
         defer { loading = false }
         let host = JSModuleHost(module: module)
-        async let p: PersonResult? = try? await host.call("person", params: params(1))
-        async let c: PersonCreditsResult? = try? await host.call("personCredits", params: params(1))
+        // capabilities 已声明时按声明门控，未声明存量照调
+        let caps = module.capabilities
+        async let p: PersonResult? = (caps == nil || caps!.contains("person"))
+            ? try? await host.call("person", params: params(1)) : nil
+        async let c: PersonCreditsResult? = (caps == nil || caps!.contains("personCredits"))
+            ? try? await host.call("personCredits", params: params(1)) : nil
         person = await p
         if let c = await c {
             credits = c.items
@@ -253,7 +257,9 @@ struct ModulePersonView: View {
         }
     }
     private func loadCredits(_ next: Int) async {
-        guard hasMore, !loadingMore, next == page + 1 else { return }
+        guard hasMore, !loadingMore, next == page + 1,
+              module.capabilities == nil || module.capabilities!.contains("personCredits")
+        else { return }
         loadingMore = true
         defer { loadingMore = false }
         guard let c: PersonCreditsResult = try? await JSModuleHost(module: module)

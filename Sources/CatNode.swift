@@ -47,13 +47,27 @@ final class CatNode: ObservableObject {
             guard md5Addr.hasSuffix(".md5") else {
                 status = "脚本地址须以 .md5 结尾，不启动"; return
             }
-            let md5Text = try await fetchText(md5Addr)
+            // 默认源下载失败走镜像（jsdelivr 同仓同文件）；用户自定义地址不镜像
+            let usingDefault = md5Address.isEmpty
+            func fetchWithMirror(_ addr: String) async throws -> Data {
+                do { return try await fetchData(addr) } catch {
+                    guard usingDefault,
+                          addr.hasPrefix("https://raw.githubusercontent.com/fiihxrt/cat/refs/heads/main/")
+                    else { throw error }
+                    let file = String(addr.dropFirst(
+                        "https://raw.githubusercontent.com/fiihxrt/cat/refs/heads/main/".count))
+                    return try await fetchData(
+                        "https://cdn.jsdelivr.net/gh/fiihxrt/cat@main/" + file)
+                }
+            }
+            let md5Text = String(data: try await fetchWithMirror(md5Addr),
+                                 encoding: .utf8) ?? ""
             let expected = md5Text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             guard expected.count == 32, expected.allSatisfy({ $0.isHexDigit }) else {
                 status = "MD5 格式不对，不启动"; return
             }
             let jsAddr = String(md5Addr.dropLast(4))
-            let js = try await fetchData(jsAddr)
+            let js = try await fetchWithMirror(jsAddr)
             guard Self.md5(js) == expected else {
                 status = "MD5 校验失败，不启动"
                 return

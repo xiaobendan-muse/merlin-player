@@ -122,7 +122,7 @@ enum StreamProbe {
             guard let best = Self.pickVariant(variants) else { return result }
             codecs = best.codecs.lowercased()
             playlistURL = best.url
-            result.audioPlaylistURL = parseAudioRendition(text, base: url)
+            result.audioPlaylistURL = parseAudioRendition(text, base: url, group: best.audioGroup)
             guard let media = await fetchText(url: playlistURL, headers: headers) else { result.inconclusive = true; return result }
             var probed = await probeMediaPlaylist(media, playlistURL: playlistURL, headers: headers, codecs: codecs)
             probed.audioPlaylistURL = result.audioPlaylistURL
@@ -236,10 +236,10 @@ enum StreamProbe {
         return out
     }
 
-    struct MasterVariant { var url: URL; var bandwidth: Int; var codecs: String; var width = 0; var height = 0 }
+    struct MasterVariant { var url: URL; var bandwidth: Int; var codecs: String; var width = 0; var height = 0; var audioGroup: String? = nil }
     static func parseMaster(_ text: String, base: URL) -> [MasterVariant] {
         var out: [MasterVariant] = []
-        var pending: (Int, String, Int, Int)? = nil
+        var pending: (Int, String, Int, Int, String?)? = nil
         for rawLine in text.components(separatedBy: .newlines) {
             let line = rawLine.trimmingCharacters(in: .whitespaces)
             if line.hasPrefix("#EXT-X-STREAM-INF") {
@@ -247,10 +247,11 @@ enum StreamProbe {
                 let res = (attrs["RESOLUTION"] ?? "").lowercased().split(separator: "x")
                 pending = (Int(attrs["BANDWIDTH"] ?? "") ?? 0, attrs["CODECS"] ?? "",
                            res.count == 2 ? Int(res[0]) ?? 0 : 0,
-                           res.count == 2 ? Int(res[1]) ?? 0 : 0)
+                           res.count == 2 ? Int(res[1]) ?? 0 : 0,
+                           attrs["AUDIO"])
             } else if !line.isEmpty, !line.hasPrefix("#"), let p = pending,
                       let u = URL(string: line, relativeTo: base)?.absoluteURL {
-                out.append(MasterVariant(url: u, bandwidth: p.0, codecs: p.1, width: p.2, height: p.3))
+                out.append(MasterVariant(url: u, bandwidth: p.0, codecs: p.1, width: p.2, height: p.3, audioGroup: p.4))
                 pending = nil
             }
         }
@@ -260,24 +261,41 @@ enum StreamProbe {
     // 码率上限选档：settings.remuxMaxBitrate（Mbps，0=不限）；取不超上限最高档，全超取最低档
     static func pickVariant(_ variants: [MasterVariant]) -> MasterVariant? {
         guard !variants.isEmpty else { return nil }
+        // codec 兼容优先：VP9/AV1/Opus 重封装白名单过不了，最高码率档是它们
+        // 会整集失败；有兼容档先在兼容档里选
+        func compatible(_ v: MasterVariant) -> Bool {
+            let c = v.codecs.lowercased()
+            if c.isEmpty { return true }
+            return !c.contains("vp09") && !c.contains("vp9") && !c.contains("av01")
+                && !c.contains("opus")
+        }
+        let pool = variants.filter(compatible)
+        let candidates = pool.isEmpty ? variants : pool
         let capMbps = UserDefaults.standard.double(forKey: "settings.remuxMaxBitrate")
-        guard capMbps > 0 else { return variants.max(by: { $0.bandwidth < $1.bandwidth }) }
+        guard capMbps > 0 else { return candidates.max(by: { $0.bandwidth < $1.bandwidth }) }
         let cap = Int(capMbps * 1_000_000)
-        let under = variants.filter { $0.bandwidth <= cap }
+        let under = candidates.filter { $0.bandwidth <= cap }
         return under.max(by: { $0.bandwidth < $1.bandwidth })
-            ?? variants.min(by: { $0.bandwidth < $1.bandwidth })
+            ?? candidates.min(by: { $0.bandwidth < $1.bandwidth })
     }
 
-    static func parseAudioRendition(_ text: String, base: URL) -> URL? {
+    static func parseAudioRendition(_ text: String, base: URL, group: String? = nil) -> URL? {
+        var fallback: URL?
         for rawLine in text.components(separatedBy: .newlines) {
             let line = rawLine.trimmingCharacters(in: .whitespaces)
             guard line.hasPrefix("#EXT-X-MEDIA:") else { continue }
             let attrs = parseAttrs(String(line.dropFirst("#EXT-X-MEDIA:".count)))
-            if attrs["TYPE"] == "AUDIO", let uri = attrs["URI"], !uri.isEmpty {
-                return URL(string: uri, relativeTo: base)?.absoluteURL
+            guard attrs["TYPE"] == "AUDIO", let uri = attrs["URI"], !uri.isEmpty,
+                  let url = URL(string: uri, relativeTo: base)?.absoluteURL else { continue }
+            // 优先与选中 variant 的 AUDIO group 对应、且 DEFAULT=YES 的音轨
+            if let group, attrs["GROUP-ID"] == group {
+                if attrs["DEFAULT"] == "YES" { return url }
+                if fallback == nil { fallback = url }
+            } else if fallback == nil {
+                fallback = url
             }
         }
-        return nil
+        return fallback
     }
 
     static func parseAttrs(_ s: String) -> [String: String] {
@@ -611,6 +629,7 @@ struct HLSPlaylist {
     struct Segment {
         var url: URL; var duration: Double; var sequence: Int
         var keyMethod: String? = nil; var keyURI: String? = nil; var keyIV: String? = nil
+        var mapURL: URL? = nil
         var discontinuity = false
     }
     var segments: [Segment] = []
@@ -621,6 +640,7 @@ struct HLSPlaylist {
     var mediaSequence = 0
     var hasByteRange = false
     var isEndList = false
+    var isEvent = false
     var targetDuration = 6.0
 
     static func parse(_ text: String, base: URL) -> HLSPlaylist {
@@ -630,6 +650,7 @@ struct HLSPlaylist {
         var curKeyMethod: String? = nil
         var curKeyURI: String? = nil
         var curKeyIV: String? = nil
+        var curMapURL: URL? = nil
         var pendingDiscontinuity = false
         for rawLine in text.components(separatedBy: .newlines) {
             let line = rawLine.trimmingCharacters(in: .whitespaces)
@@ -638,9 +659,14 @@ struct HLSPlaylist {
                 sequence = pl.mediaSequence
             } else if line.hasPrefix("#EXT-X-TARGETDURATION:") {
                 pl.targetDuration = Double(line.dropFirst("#EXT-X-TARGETDURATION:".count)) ?? 6
+            } else if line.hasPrefix("#EXT-X-PLAYLIST-TYPE:") {
+                pl.isEvent = line.uppercased().contains("EVENT")
             } else if line.hasPrefix("#EXT-X-MAP:") {
                 let attrs = StreamProbe.parseAttrs(String(line.dropFirst("#EXT-X-MAP:".count)))
-                if let uri = attrs["URI"] { pl.mapURL = URL(string: uri, relativeTo: base)?.absoluteURL }
+                if let uri = attrs["URI"] {
+                    pl.mapURL = URL(string: uri, relativeTo: base)?.absoluteURL
+                    curMapURL = pl.mapURL
+                }
             } else if line.hasPrefix("#EXT-X-KEY:") {
                 let attrs = StreamProbe.parseAttrs(String(line.dropFirst("#EXT-X-KEY:".count)))
                 pl.keyMethod = attrs["METHOD"]
@@ -661,6 +687,7 @@ struct HLSPlaylist {
                     let seq = sequence ?? pl.mediaSequence + pl.segments.count
                     pl.segments.append(Segment(url: u, duration: pendingDuration, sequence: seq,
                                                keyMethod: curKeyMethod, keyURI: curKeyURI, keyIV: curKeyIV,
+                                               mapURL: curMapURL,
                                                discontinuity: pendingDiscontinuity))
                     pendingDiscontinuity = false
                     sequence = seq + 1
@@ -925,7 +952,7 @@ enum RemuxFeeder {
     private static func feedHLS(source: RemuxByteSource, playlistURL: URL, headers: [String: String]) async {
         var sentSequences = Set<Int>()
         var minSequence: Int? = nil
-        var sentMap = false
+        var sentMapURL: URL? = nil
         var keyCache: [String: Data] = [:]
         var firstLoad = true
         while !source.isCancelled {
@@ -946,15 +973,8 @@ enum RemuxFeeder {
             if let method = pl.keyMethod, method != "NONE", method != "AES-128" {
                 source.finish(failed: true); return
             }
-            if !sentMap, let mapURL = pl.mapURL {
-                guard let data = await fetchWithRetry(url: mapURL, headers: headers) else {
-                    source.finish(failed: true); return
-                }
-                source.append(data)
-                sentMap = true
-            }
             var segments = pl.segments
-            if firstLoad && !pl.isEndList && segments.count > 3 {
+            if firstLoad && !pl.isEndList && !pl.isEvent && segments.count > 3 {
                 // 直播从近直播边缘起；记下限防旧片下一轮补发到新片后倒序
                 segments = Array(segments.suffix(3))
                 minSequence = segments.first?.sequence
@@ -996,6 +1016,15 @@ enum RemuxFeeder {
                 }
                 inFlight[nextAppend] = nil
                 nextAppend += 1
+                // MAP 变更（中途换 init）：新 map 先喂再喂分片，旧版只喂首个
+                if let mapURL = seg.mapURL, mapURL != sentMapURL {
+                    guard let mapData = await fetchWithRetry(url: mapURL, headers: headers) else {
+                        inFlight.values.forEach { $0.cancel() }
+                        source.finish(failed: true); return
+                    }
+                    source.append(mapData)
+                    sentMapURL = mapURL
+                }
                 if seg.keyMethod == "AES-128", let keyURI = seg.keyURI,
                    let keyURL = URL(string: keyURI, relativeTo: playlistURL)?.absoluteURL {
                     var key = keyCache[keyURI]
@@ -1568,7 +1597,15 @@ final class RemuxSession {
         }
         lock.lock()
         segmentDurations.append(duration)
+        let served = highestServed
         lock.unlock()
+        // 分片淘汰：播放器已越过 20 片以上的旧片删盘，长片不囤满磁盘
+        if served > 20 {
+            for old in max(0, served - 40)..<(served - 20) {
+                try? FileManager.default.removeItem(
+                    at: tmpDir.appendingPathComponent("seg\(old).m4s"))
+            }
+        }
         // 背压：产出领先播放器请求太多就停泵，防整集先下完占磁盘/带宽
         while !isStopped {
             lock.lock()
@@ -1748,10 +1785,15 @@ final class RemuxSession {
             let firstLine = text.components(separatedBy: "\r\n").first ?? ""
             let parts = firstLine.split(separator: " ")
             let path = parts.count >= 2 ? String(parts[1]) : "/"
-            let (status, contentType, body) = self.response(for: path)
+            let range = text.components(separatedBy: "\r\n")
+                .first { $0.lowercased().hasPrefix("range:") }
+                .map { String($0.dropFirst(6)).trimmingCharacters(in: .whitespaces) }
+            let (status, contentType, body, extra) = self.response(for: path, range: range)
             var head = "HTTP/1.1 \(status)\r\n"
             head += "Content-Type: \(contentType)\r\n"
             head += "Content-Length: \(body.count)\r\n"
+            head += "Accept-Ranges: bytes\r\n"
+            for (k, v) in extra { head += "\(k): \(v)\r\n" }
             head += "Cache-Control: no-cache\r\nConnection: close\r\n\r\n"
             var payload = Data(head.utf8)
             payload.append(body)
@@ -1759,7 +1801,16 @@ final class RemuxSession {
         }
     }
 
-    private func response(for path: String) -> (String, String, Data) {
+    private func response(for path: String, range: String?) -> (String, String, Data, [String: String]) {
+        func ranged(_ data: Data, _ type: String) -> (String, String, Data, [String: String]) {
+            guard let range else { return ("200 OK", type, data, [:]) }
+            guard let sliced = AdSkipProxy.slice(data, rangeHeader: range) else {
+                return ("416 Range Not Satisfiable", "text/plain", Data(),
+                        ["Content-Range": "bytes */\(data.count)"])
+            }
+            return ("206 Partial Content", type, sliced.0,
+                    ["Content-Range": "bytes \(sliced.1)-\(sliced.2)/\(data.count)"])
+        }
         let clean = path.split(separator: "?").first.map(String.init) ?? path
         if clean.hasSuffix("live.m3u8") {
             lock.lock()
@@ -1776,14 +1827,18 @@ final class RemuxSession {
                 text += String(format: "#EXTINF:%.3f,\nseg%d.m4s\n", d, i)
             }
             if done { text += "#EXT-X-ENDLIST\n" }
-            return ("200 OK", "application/vnd.apple.mpegurl", Data(text.utf8))
+            // 清单文本上限 1MB：超长片分片数极端时截断保护（正常片远达不到）
+            if text.utf8.count > 1_048_576 {
+                text = String(text.prefix(1_048_576))
+            }
+            return ("200 OK", "application/vnd.apple.mpegurl", Data(text.utf8), [:])
         }
         if clean.hasSuffix("init.mp4") {
             lock.lock()
             let data = initData
             lock.unlock()
-            if let data { return ("200 OK", "video/mp4", data) }
-            return ("404 Not Found", "text/plain", Data())
+            if let data { return ranged(data, "video/mp4") }
+            return ("404 Not Found", "text/plain", Data(), [:])
         }
         if clean.hasSuffix(".m4s") {
             let name = (clean as NSString).lastPathComponent
@@ -1794,11 +1849,11 @@ final class RemuxSession {
             }
             let file = tmpDir.appendingPathComponent(name)
             if let data = try? Data(contentsOf: file) {
-                return ("200 OK", "video/iso.segment", data)
+                return ranged(data, "video/iso.segment")
             }
-            return ("404 Not Found", "text/plain", Data())
+            return ("404 Not Found", "text/plain", Data(), [:])
         }
-        return ("404 Not Found", "text/plain", Data())
+        return ("404 Not Found", "text/plain", Data(), [:])
     }
 }
 

@@ -376,6 +376,38 @@ final class ModuleStore: ObservableObject {
                         subscriptionURL: subscriptionURL)
     }
 
+    /// 并行 probe（窗口 4）：单模块 meta 可堵 ~90s，串行整订阅会被一个慢模块拖死；
+    /// probe 已 nonisolated 且一次性 id 隔离，upsert 仍串行保序。
+    private func probeAll(
+        _ jobs: [(index: Int, code: String, sourceURL: String?)],
+        subscriptionId: String?, subscriptionName: String?, subscriptionURL: String?
+    ) async -> [Int: Result<JSModule, Error>] {
+        var out: [Int: Result<JSModule, Error>] = [:]
+        await withTaskGroup(of: (Int, Result<JSModule, Error>).self) { group in
+            var iterator = jobs.makeIterator()
+            func enqueue() {
+                guard let job = iterator.next() else { return }
+                group.addTask {
+                    do {
+                        return (job.index, .success(try await self.probeModule(
+                            code: job.code, sourceURL: job.sourceURL,
+                            subscriptionId: subscriptionId,
+                            subscriptionName: subscriptionName,
+                            subscriptionURL: subscriptionURL)))
+                    } catch {
+                        return (job.index, .failure(error))
+                    }
+                }
+            }
+            for _ in 0..<min(4, jobs.count) { enqueue() }
+            for await (index, outcome) in group {
+                out[index] = outcome
+                enqueue()
+            }
+        }
+        return out
+    }
+
     /// 手动单导入与订阅同口径版本择优：旧版/同版不覆盖现行版，明细报跳过。
     func importCode(_ code: String, sourceURL: String?) async throws -> ModuleImportResult {
         var code = code
@@ -582,6 +614,7 @@ final class ModuleStore: ObservableObject {
                 enqueue()
             }
         }
+        var probeJobs: [(index: Int, code: String, sourceURL: String?)] = []
         for (index, entry) in entries.enumerated() {
             do {
                 guard let outcome = downloaded[index] else {
@@ -602,10 +635,17 @@ final class ModuleStore: ObservableObject {
                                                 name: entry.name, ext: entry.ext)
                     }
                 }
-                let m = try await probeModule(
-                    code: code, sourceURL: entry.api,
-                    subscriptionId: subId, subscriptionName: subName,
-                    subscriptionURL: sourceURL)
+                probeJobs.append((index: index, code: code, sourceURL: entry.api))
+            } catch {
+                result.failures.append(
+                    "\(entry.name)：映匣模块暂跑不了（\(Self.humanImportError(error))）")
+            }
+        }
+        let probed = await probeAll(probeJobs, subscriptionId: subId,
+                                     subscriptionName: subName, subscriptionURL: sourceURL)
+        for (index, entry) in entries.enumerated() where probed[index] != nil {
+            do {
+                let m = try probed[index]!.get()
                 switch upsertVersioned(m) {
                 case .installed: result.installed += 1
                 case .updated: result.updated += 1
@@ -730,10 +770,9 @@ final class ModuleStore: ObservableObject {
                 enqueue()
             }
         }
-        var fetched: [(module: JSModule, manifestVersion: String)] = []
+        var probeJobs: [(index: Int, code: String, sourceURL: String?)] = []
         for item in toFetch {
             let entry = item.entry
-            let eid = entry.id.trimmingCharacters(in: .whitespacesAndNewlines)
             do {
                 guard let outcome = downloaded[item.index] else {
                     throw JSError.message("下载未完成")
@@ -751,9 +790,19 @@ final class ModuleStore: ObservableObject {
                 } else {
                     throw JSError.message("条目 URL 是相对地址且订阅无直链基准：\(entry.url)")
                 }
-                var m = try await probeModule(code: code, sourceURL: entryURL,
-                                              subscriptionId: subId, subscriptionName: subName,
-                                              subscriptionURL: sourceURL)
+                probeJobs.append((index: item.index, code: code, sourceURL: entryURL))
+            } catch {
+                result.failures.append("\(entry.name)：\(error.localizedDescription)")
+            }
+        }
+        let probed = await probeAll(probeJobs, subscriptionId: subId,
+                                     subscriptionName: subName, subscriptionURL: sourceURL)
+        var fetched: [(module: JSModule, manifestVersion: String)] = []
+        for item in toFetch where probed[item.index] != nil {
+            let entry = item.entry
+            let eid = entry.id.trimmingCharacters(in: .whitespacesAndNewlines)
+            do {
+                var m = try probed[item.index]!.get()
                 guard m.id == eid else {
                     throw JSError.message("脚本 meta.id \(m.id) 与清单 \(eid) 不一致")
                 }

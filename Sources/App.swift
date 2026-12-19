@@ -1214,7 +1214,10 @@ struct PosterImage: View {
                     return
                 }
                 struct LazyResult: Codable { var mimeType: String?; var base64: String }
-                if let r: LazyResult = try? await JSModuleHost(module: module)
+                // capabilities 已声明且无 lazyImage：不白调（未声明的存量模块照调）
+                let lazyDeclared = module.capabilities.map { $0.contains("lazyImage") } ?? true
+                if lazyDeclared,
+                   let r: LazyResult = try? await JSModuleHost(module: module)
                     .call("lazyImage", params: ["address": s]),
                    let data = Data(base64Encoded: r.base64),
                    UIImage(data: data) != nil {
@@ -2028,6 +2031,8 @@ struct PlayerPage: View {
     @State private var resolveGen = 0
     @State private var showFullscreen = false
     @State private var currentVariant = 0
+    @State private var subtitleCues: [(start: Double, end: Double, text: String)] = []
+    @State private var subtitleCueKey = ""
     @Environment(\.dismiss) private var dismissPage
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     // 横屏（iPhone 高度 compact）：播放窗铺满全屏，不被下方选集区挤成小窗
@@ -2076,7 +2081,8 @@ struct PlayerPage: View {
         // 直播守卫（片A P0）：分离音轨强制/预探自动路由不进重封装（贴边缘冻结）；
         // kernel=="remux" 是用户手动选，保留。直播分离音轨落 Aether/AV 并有无声 notice
         // 分离音轨 FS 也无合流接口：强制重封装压过 FS（手动 AV 除外显性无声）
-        return kernel == "remux"
+        // 用户默认封装遇直播不进重封装（手动切的保留）；分离音轨直播同守卫
+        return (kernel == "remux" && (kernelManuallySet || !isLiveStream))
             || (!isLiveStream && resolved?.audio != nil && kernel != "avplayer")
     }
     private var probePending: Bool {
@@ -2476,7 +2482,8 @@ struct PlayerPage: View {
                                       currentVariant: currentVariant,
                                       onSelectVariant: { idx in selectVariant(idx) },
                                       onNext: nextEpisodeAction, onPrev: prevEpisodeAction, isLive: isLiveStream,
-                                      notice: (resolved?.audio != nil && (kernel == "avplayer" || isLiveStream))
+                                      notice: (resolved?.audio != nil && (kernel == "avplayer" || isLiveStream
+                                          || remuxFailedURL == currentURL?.absoluteString))
                                           ? "分离音轨未合流（无声）· 切重封装可合流" : nil,
                                       // 错误页手动出口与自动降档同路：分离音轨切重封装合流
                                       // （切 Aether 会被强制路由顶回重封装，是假出口），其余切 Aether；
@@ -2520,6 +2527,21 @@ struct PlayerPage: View {
                                       onCancel: { closePlayerPage() },
                                       onRetry: { Task { await resolve() } })
                 }
+                // 外挂字幕 overlay：原生/重封装无外挂接口，宿主按时钟渲染，切内核不丢
+                if (useRemux || kernel == "avplayer"),
+                   let cue = subtitleCues.first(where: { aetherTime >= $0.start && aetherTime <= $0.end }) {
+                    VStack {
+                        Spacer()
+                        Text(cue.text)
+                            .font(.system(size: 17, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 12).padding(.vertical, 6)
+                            .background(.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 8))
+                            .padding(.horizontal, 24).padding(.bottom, 72)
+                    }
+                    .allowsHitTesting(false)
+                }
                 // 弹幕宿主层：三内核共用一份渲染+面板，切内核不丢不重下
                 if currentURL != nil {
                     DanmakuOverlay(controller: danmaku, currentTime: aetherTime, isPlaying: danmakuPlaying)
@@ -2531,6 +2553,22 @@ struct PlayerPage: View {
             }
             .animation(Theme.Motion.drawer, value: showDanmakuPanel)
             .statusBarHidden(true)
+            .task(id: resolved?.subtitles?.first?.url ?? "") {
+                guard let sub = resolved?.subtitles?.first,
+                      let subURL = URL(string: sub.url), subURL.host != nil
+                else { subtitleCues = []; return }
+                guard subtitleCueKey != sub.url else { return }
+                subtitleCueKey = sub.url
+                var req = URLRequest(url: subURL)
+                req.timeoutInterval = 10
+                (sub.headers ?? [:]).forEach { req.setValue($0.value, forHTTPHeaderField: $0.key) }
+                guard let (data, _) = try? await URLSession.shared.data(for: req),
+                      data.count <= 4 * 1024 * 1024,
+                      let text = String(data: data, encoding: .utf8)
+                          ?? String(data: data, encoding: .isoLatin1) else { return }
+                guard subtitleCueKey == sub.url else { return }
+                subtitleCues = DirectPlayerPage.parseSubtitleCues(text)
+            }
             .task(id: danmakuTaskID) {
                 // resolved 到位才 prepare：自带源与自动匹配一次定案，不先搜后被自带覆盖。
                 // 集号优先集名解析，解析不到用集序（废弃标题末数字组猜集）
@@ -2575,7 +2613,33 @@ struct PlayerPage: View {
 
     // http/https 绝对地址，或宿主 $file 发放的本地文件（HamoFileCache 目录内，
     // 协议 format:"file"）。相对串/垃圾串/任意 file:// 一律拒，进播放器就是黑屏困死。
+    /// 播放地址防盗链后缀 <url>@Referer=..&User-Agent=.. 剥离：
+    /// 旧版播放路不剥，后缀进 URL 当 path 一部分必 404。
+    static func splitPlaySuffix(_ s: String) -> (url: String, headers: [String: String]) {
+        let markers = ["@Referer=", "@User-Agent=", "@Cookie=", "@Origin="]
+        var cut: String.Index? = nil
+        for m in markers {
+            if let r = s.range(of: m, options: .caseInsensitive),
+               cut == nil || r.lowerBound < cut! {
+                cut = r.lowerBound
+            }
+        }
+        guard let cut else { return (s, [:]) }
+        let base = String(s[..<cut])
+        let suffix = String(s[s.index(after: cut)...])
+        var headers: [String: String] = [:]
+        for pair in suffix.split(separator: "&") {
+            let kv = pair.split(separator: "=", maxSplits: 1)
+            guard kv.count == 2 else { continue }
+            let key = String(kv[0])
+            let value = String(kv[1]).removingPercentEncoding ?? String(kv[1])
+            headers[key] = value
+        }
+        return (base, headers)
+    }
+
     static func playURL(_ s: String) -> URL? {
+        let s = splitPlaySuffix(s).url
         guard let u = URL(string: s.trimmingCharacters(in: .whitespacesAndNewlines)),
               let scheme = u.scheme?.lowercased() else { return nil }
         if scheme == "http" || scheme == "https" {
@@ -2618,7 +2682,8 @@ struct PlayerPage: View {
         guard let v = resolved?.variants, v.indices.contains(idx),
               let u = Self.playURL(v[idx].url) else { return }
         currentVariant = idx
-        currentHeaders = v[idx].headers ?? resolved?.headers ?? [:]
+        currentHeaders = (v[idx].headers ?? resolved?.headers ?? [:])
+            .merging(Self.splitPlaySuffix(v[idx].url).headers) { _, new in new }
         let hdrs = currentHeaders
         let fmt = resolved?.format
         let gen = resolveGen
@@ -2649,7 +2714,9 @@ struct PlayerPage: View {
                     // 清单只有几秒产出、贴直播边缘播一下就停且控制无反应；Aether 直开
                     // 低延迟。用户仍可在内核菜单手动切重封装。
                     kernel = "aether"
-                } else if k == "avplayer" || k == "aether" || k == "remux" || k == "auto" || k == "fsplayer" { kernel = k }
+                } else if k == "avplayer" || k == "system" || k == "native" { kernel = "avplayer" }
+                else if k == "mpv" { kernel = "fsplayer" }
+                else if k == "aether" || k == "remux" || k == "auto" || k == "fsplayer" { kernel = k }
                 else if k == "ffmpeg" {
                     // 看剧AI海外线（wikjdd.cn）模块钉 ffmpeg：Aether 黑屏有声、重封装卡，
                     // FSPlayer 真机已验可播（2026-12-19），直达 FS 不再预探/降档绕圈。
@@ -2692,7 +2759,8 @@ struct PlayerPage: View {
                 } else { found = nil }
                 guard gen == resolveGen else { return }
                 if let found, let url = Self.playURL(found) {
-                    currentHeaders = r.headers ?? [:]
+                    currentHeaders = (r.headers ?? [:])
+                        .merging(Self.splitPlaySuffix(found).headers) { _, new in new }
                     let cleaned = await applyAdSkip(url: url, headers: currentHeaders,
                                                     format: r.format)
                     guard gen == resolveGen else { return }
@@ -2702,13 +2770,15 @@ struct PlayerPage: View {
                 }
             } else if let variants = r.variants, variants.indices.contains(currentVariant),
                       let url = Self.playURL(variants[currentVariant].url) {
-                currentHeaders = variants[currentVariant].headers ?? r.headers ?? [:]
+                currentHeaders = (variants[currentVariant].headers ?? r.headers ?? [:])
+                    .merging(Self.splitPlaySuffix(variants[currentVariant].url).headers) { _, new in new }
                 let cleaned = await applyAdSkip(url: url, headers: currentHeaders,
                                                 format: r.format)
                 guard gen == resolveGen else { return }
                 currentURL = cleaned
             } else if let url = Self.playURL(r.url) {
-                currentHeaders = r.headers ?? [:]
+                currentHeaders = (r.headers ?? [:])
+                    .merging(Self.splitPlaySuffix(r.url).headers) { _, new in new }
                 let cleaned = await applyAdSkip(url: url, headers: currentHeaders,
                                                 format: r.format)
                 guard gen == resolveGen else { return }

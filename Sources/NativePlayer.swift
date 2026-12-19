@@ -79,6 +79,7 @@ final class NativePlayerCoordinator: NSObject, ObservableObject, AVPictureInPict
     // 系统中断/切后台只改真实状态，恢复时按意图+快照补播，不从头不报错。
     private(set) var wantsPlayback = false
     private var isLivePlayback = false
+    var progressKey = ""
     private var lastBufferSeconds: Double = 60
     private let interruptionMonitor = MainActor.assumeIsolated { PlaybackInterruptionMonitor() }
     private var resumeSnapshot: (position: Double, wasPlaying: Bool)?
@@ -288,6 +289,16 @@ final class NativePlayerCoordinator: NSObject, ObservableObject, AVPictureInPict
             videoBitrate = event.indicatedBitrate
         }
         applyPendingStartAt()
+        // PiP/退页后视图 task 已取消，进度由 coordinator 自己落盘（每约 5 秒）
+        if updateTick % 10 == 0, !isLivePlayback, !progressKey.isEmpty,
+           currentTime > 5,
+           UserDefaults.standard.object(forKey: SettingsKey.rememberProgress) as? Bool ?? true {
+            var dict = UserDefaults.standard.dictionary(forKey: SettingsKey.progress) as? [String: Int] ?? [:]
+            if ProgressGate.shouldWrite(key: progressKey, t: currentTime) {
+                dict[progressKey] = currentTime
+            }
+            UserDefaults.standard.set(dict, forKey: SettingsKey.progress)
+        }
     }
 
     func play() {

@@ -982,11 +982,18 @@ struct CatDetailView: View {
                                      let eps = groups.indices.contains(groupIndex) ? groups[groupIndex].1 : episodes
                                      guard eps.indices.contains(idx) else { return nil }
                                      let r = try? await CatClient(base: base).play(site: effSite, flag: eps[idx].1, id: eps[idx].2)
-                                     // parse:1 同路嗅探；headers 带新集的（旧版回 [:] 用首集旧头）
+                                     // parse:1 同路嗅探；headers/字幕/弹幕/档位带新集的
+                                     // （旧版只回 url，字幕串上一集、档位作废）
                                      if let s = await CatDetailView.sniffIfNeeded(r) {
-                                         return (url: s.url, headers: s.headers)
+                                         return EpisodeResolution(
+                                             url: s.url, headers: s.headers,
+                                             subtitles: r?.subtitles ?? [],
+                                             danmakuURL: .some(r?.danmaku),
+                                             variantLabels: s.variants.map { $0.0 },
+                                             variantURLs: s.variants.map { $0.1 })
                                      }
-                                     return (url: eps[idx].2, headers: [:])
+                                     return EpisodeResolution(url: eps[idx].2, headers: [:],
+                                                              subtitles: [], danmakuURL: .some(nil))
                                  })
             }
             }
