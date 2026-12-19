@@ -221,7 +221,7 @@ struct PosterImage: View {
         Group {
             if let lazyData, lazyData.url == s, let ui = UIImage(data: lazyData.data) {
                 Image(uiImage: ui).resizable().scaledToFill()
-                    .frame(maxWidth: .infinity, maxHeight: .infinity).clipped()
+                    .frame(maxWidth: CGFloat.infinity, maxHeight: CGFloat.infinity).clipped()
                     .contentShape(Rectangle())
                     .transition(.opacity)
             } else { placeholder }
@@ -245,14 +245,14 @@ struct PosterImage: View {
         guard let ui = Self.decodeDataImage(s) else { return AnyView(placeholder) }
         return AnyView(
             Image(uiImage: ui).resizable().scaledToFill()
-                .frame(maxWidth: .infinity, maxHeight: .infinity).clipped()
+                .frame(maxWidth: CGFloat.infinity, maxHeight: CGFloat.infinity).clipped()
                 .contentShape(Rectangle()))
     }
     @ViewBuilder private func httpBody(s: String, parsed: (url: URL, headers: [String: String])) -> some View {
         Group {
             if let decodedImage, decodedImage.url == s {
                 Image(uiImage: decodedImage.image).resizable().scaledToFill()
-                    .frame(maxWidth: .infinity, maxHeight: .infinity).clipped()
+                    .frame(maxWidth: CGFloat.infinity, maxHeight: CGFloat.infinity).clipped()
                     .contentShape(Rectangle())
                     .transition(.opacity)
             } else { placeholder }
