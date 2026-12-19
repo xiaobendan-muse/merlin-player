@@ -1,6 +1,6 @@
 name: MerlinPlayer
 options:
-  bundleIdPrefix: com.xiaobendan
+  bundleIdPrefix: com.feng
   deploymentTarget:
     iOS: "17.4"
 packages:
@@ -21,7 +21,7 @@ targets:
         product: AetherEngine
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.xiaobendan.aetherkit
+        PRODUCT_BUNDLE_IDENTIFIER: com.feng.aetherkit
         SWIFT_VERSION: "6.0"
         CODE_SIGNING_ALLOWED: NO
         CODE_SIGNING_REQUIRED: NO
@@ -36,7 +36,7 @@ targets:
         product: FSPlayer
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.xiaobendan.fskit
+        PRODUCT_BUNDLE_IDENTIFIER: com.feng.fskit
         SWIFT_VERSION: "5.0"
         CODE_SIGNING_ALLOWED: NO
         CODE_SIGNING_REQUIRED: NO
@@ -58,7 +58,7 @@ targets:
       - framework: CoreFoundation.framework
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.xiaobendan.remuxkit
+        PRODUCT_BUNDLE_IDENTIFIER: com.feng.remuxkit
         CLANG_C_LANGUAGE_STANDARD: gnu17
         CODE_SIGNING_ALLOWED: NO
         CODE_SIGNING_REQUIRED: NO
@@ -128,7 +128,7 @@ targets:
     info:
       path: Sources/Info.plist
       properties:
-        CFBundleDisplayName: 小笨蛋播放器
+        CFBundleDisplayName: Fengplayer
         CFBundleShortVersionString: "0.2.0"
         CFBundleVersion: "2"
         UILaunchStoryboardName: ""
@@ -142,7 +142,7 @@ targets:
           - audio
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.xiaobendan.player
+        PRODUCT_BUNDLE_IDENTIFIER: com.feng.player
         MARKETING_VERSION: "0.2.0"
         CURRENT_PROJECT_VERSION: "2"
         SWIFT_VERSION: "5.0"
