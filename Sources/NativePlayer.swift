@@ -126,7 +126,15 @@ final class NativePlayerCoordinator: NSObject, ObservableObject, AVPictureInPict
         }
         stopAetherPiPSession()
         // 同 URL 换 headers（令牌续期/Cookie 变更）必须重载,旧版只比 URL 会拿旧头播到失败
-        guard loadedURL != url || loadedHeaders != headers else { return }
+        if loadedURL == url && loadedHeaders == headers {
+            // 同 URL 重入：不重载，但 startAt 要生效（旧版直接 return 丢续播点）
+            if startAt > 5, abs(player.currentTime().seconds - startAt) > 3 {
+                pendingStartAt = startAt
+                applyPendingStartAt()
+            }
+            if player.currentItem?.status == .failed { retryPlayback() } else { play() }
+            return
+        }
         loadedURL = url
         loadedHeaders = headers
         failureFired = false
@@ -170,7 +178,13 @@ final class NativePlayerCoordinator: NSObject, ObservableObject, AVPictureInPict
                         // 干扰/断网中失败先记账，恢复时退避重建，不立刻降档/困死
                         self.pendingFailureDuringInterruption = true
                     } else {
-                        self.errorText = item.error?.localizedDescription ?? "播放失败"
+                        let err = item.error as NSError?
+                        let logTail = item.errorLog()?.events.last.map {
+                            " [\($0.errorDomain) \($0.errorStatusCode)]"
+                        } ?? ""
+                        self.errorText = (err.map {
+                            "\($0.localizedDescription)（\($0.domain) \($0.code)）"
+                        } ?? "播放失败") + logTail
                         if !self.failureFired {
                             self.failureFired = true
                             self.onFailure?()

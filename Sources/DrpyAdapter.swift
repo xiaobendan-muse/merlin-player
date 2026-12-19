@@ -9,8 +9,11 @@ import Foundation
 
 enum DrpyAdapter {
     static func isDrpy(_ code: String) -> Bool {
-        code.contains("export default") &&
-            (code.contains("homeVod") || code.contains("vod_play_url"))
+        // Hamo 模块自带 globalThis.hawk，不误判；drpy 特征须够强
+        if code.contains("globalThis.hawk") { return false }
+        return code.contains("export default") &&
+            (code.contains("homeVod") || code.contains("vod_play_url") ||
+             (code.contains("vod_id") && code.contains("type_id")))
     }
 
     static func isYingxiaSubscription(_ data: Data) -> Bool {
@@ -22,8 +25,15 @@ enum DrpyAdapter {
 
     /// 把 drpy 代码包成 Hamo 模块代码。id/name 由订阅条目给。
     static func wrap(code: String, id: String, name: String, ext: String = "") -> String {
-        let body = code.replacingOccurrences(
-            of: "export default", with: "const __drpyExports =", options: [], range: nil)
+        // 只替换首个 export default（正文字符串里出现的不动）
+        var body = code
+        if let range = body.range(of: "export default") {
+            body.replaceSubrange(range, with: "const __drpyExports =")
+        }
+        // 版本用代码哈希：订阅更新后能看出变化（旧版写死 1.0.0 永远同版）
+        var hash: UInt64 = 1469598103934665603
+        for byte in code.utf8 { hash ^= UInt64(byte); hash = hash &* 1099511628211 }
+        let versionJSON = jsonString("drpy-" + String(hash, radix: 16).prefix(8))
         let idJSON = jsonString(id)
         let nameJSON = jsonString(name)
         let extJSON = jsonString(ext)
@@ -35,16 +45,27 @@ enum DrpyAdapter {
           var inited = false;
           async function ensureInit(){
             if (inited) return;
-            inited = true;
             if (typeof D.init === 'function') {
-              try { await D.init({ext: \(extJSON)}); } catch (e) {}
+              try { await D.init({ext: \(extJSON)}); }
+              catch (e) {
+                throw new Error('drpy init 失败：' + (e && e.message || e));
+              }
             }
+            inited = true;
           }
           function parseRet(r){
             if (typeof r === 'string') {
-              try { return JSON.parse(r); } catch (e) { return {}; }
+              try { return JSON.parse(r); }
+              catch (e) { throw new Error('drpy 返回不是 JSON：' + r.slice(0, 80)); }
             }
             return r || {};
+          }
+          function stripTags(s){
+            return String(s || '').replace(/<[^>]+>/g, '').trim().slice(0, 2000);
+          }
+          function splitList(s){
+            return String(s || '').split(/[,，/、|]/).map(function(x){ return x.trim(); })
+              .filter(Boolean);
           }
           // drpy filters: {tid:[{key,name,value:[{n,v}]}]} -> Hamo [{key,name,options:[{value,name}]}]
           // 旧版 home 只取 class 把 filters 整段丢了，CN影院分类/地区/年份筛选不显示
@@ -71,27 +92,38 @@ enum DrpyAdapter {
           globalThis.hawk = {
             apiVersion: 3,
             type: 'source',
-            meta: { id: \(idJSON), name: \(nameJSON), version: '1.0.0' },
+            meta: { id: \(idJSON), name: \(nameJSON), version: \(versionJSON) },
             env: ['cookies.quark','cookies.pan115','cookies.baidu','cookies.uc',
                   'custom.quark_cookie','custom.pan115_cookie','custom.baidu_cookie','custom.uc_cookie'],
-            capabilities: ['home','category','search','detail','resolve'],
+            capabilities: (function(){
+              var caps = [];
+              if (typeof D.home === 'function' || typeof D.homeVod === 'function') caps.push('home');
+              if (typeof D.category === 'function') caps.push('category');
+              if (typeof D.search === 'function') caps.push('search');
+              if (typeof D.detail === 'function') caps.push('detail');
+              if (typeof D.play === 'function') caps.push('resolve');
+              return caps;
+            })(),
             home: async function(params){
               await ensureInit();
-              var categories = [];
+              var categories = [], items = [], firstError = null;
               if (typeof D.home === 'function') {
-                var h = parseRet(await D.home(true));
-                var allFilters = h.filters || {};
-                categories = (h.class || []).map(function(c){
-                  var cat = { id: String(c.type_id), name: String(c.type_name || c.type_id) };
-                  var fs = toFilters(allFilters[String(c.type_id)] || allFilters[c.type_id]);
-                  if (fs.length) cat.filters = fs;
-                  return cat;
-                });
+                try {
+                  var h = parseRet(await D.home(true));
+                  var allFilters = h.filters || {};
+                  categories = (h.class || []).map(function(c){
+                    var cat = { id: String(c.type_id), name: String(c.type_name || c.type_id) };
+                    var fs = toFilters(allFilters[String(c.type_id)] || allFilters[c.type_id]);
+                    if (fs.length) cat.filters = fs;
+                    return cat;
+                  });
+                } catch (e) { firstError = e; }
               }
-              var items = [];
               if (typeof D.homeVod === 'function') {
-                items = toItems(parseRet(await D.homeVod()).list);
+                try { items = toItems(parseRet(await D.homeVod()).list); }
+                catch (e) { if (!firstError) firstError = e; }
               }
+              if (!categories.length && !items.length && firstError) throw firstError;
               return { items: items, page: 1, categories: categories };
             },
             category: async function(params){
@@ -99,7 +131,9 @@ enum DrpyAdapter {
               var r = parseRet(await D.category(
                 String(params.categoryId || ''), params.page || 1, true,
                 params.filters || {}));
-              var out = { items: toItems(r.list), page: params.page || 1 };
+              var out = { items: toItems(r.list), page: params.page || 1,
+                          pageCount: r.pagecount || r.pageCount || null,
+                          total: r.total || null };
               var rf = Array.isArray(r.filters) ? toFilters(r.filters)
                      : toFilters((r.filters || {})[String(params.categoryId || '')]);
               if (rf.length) out.filters = rf;
@@ -109,7 +143,9 @@ enum DrpyAdapter {
               await ensureInit();
               var r = parseRet(await D.search(
                 String(params.keyword || ''), false, params.page || 1));
-              return { items: toItems(r.list), page: params.page || 1 };
+              return { items: toItems(r.list), page: params.page || 1,
+                       pageCount: r.pagecount || r.pageCount || null,
+                       total: r.total || null };
             },
             detail: async function(params){
               await ensureInit();
@@ -121,7 +157,14 @@ enum DrpyAdapter {
               var sources = urls.map(function(group, gi){
                 var flag = froms[gi] || ('线路' + (gi + 1));
                 var episodes = group.split('#').filter(Boolean).map(function(part, ei){
-                  var i = part.indexOf('$');
+                  // 集名可能含 $：找第一个其后无空格的 $ 作分隔
+                  var i = -1, from = 0;
+                  while (true) {
+                    var j = part.indexOf('$', from);
+                    if (j < 0) break;
+                    if (!/\\s/.test(part.slice(j + 1))) { i = j; break; }
+                    from = j + 1;
+                  }
                   var epName = i >= 0 ? part.slice(0, i) : ('第' + (ei + 1) + '集');
                   var epId = i >= 0 ? part.slice(i + 1) : part;
                   return { id: flag + '\\u0001' + epId, name: epName };
@@ -132,9 +175,13 @@ enum DrpyAdapter {
                 id: String(vod.vod_id || params.itemId || ''),
                 title: String(vod.vod_name || ''),
                 poster: vod.vod_pic || null,
-                summary: vod.vod_content || null,
+                backdrop: vod.vod_pic_slide || vod.vod_pic_thumb || null,
+                summary: stripTags(vod.vod_content || vod.vod_blurb || '') || null,
                 year: vod.vod_year ? String(vod.vod_year) : null,
                 status: vod.vod_remarks || null,
+                genres: splitList(vod.vod_class || vod.type_name || ''),
+                actors: splitList(vod.vod_actor || ''),
+                rating: parseFloat(vod.vod_score) || null,
                 sources: sources
               };
             },
@@ -145,10 +192,33 @@ enum DrpyAdapter {
               var flag = i >= 0 ? raw.slice(0, i) : '';
               var epId = i >= 0 ? raw.slice(i + 1) : raw;
               var r = parseRet(await D.play(flag, epId, []));
-              var url = r.url || r.playUrl || '';
+              var rawUrl = r.url || r.playUrl || '';
+              var variants = null;
+              if (Array.isArray(rawUrl)) {
+                // drpy 数组形态：[清晰度, 地址, 清晰度, 地址...] 或纯地址数组
+                variants = [];
+                if (rawUrl.length >= 2 && !/^https?:/i.test(String(rawUrl[0])) &&
+                    /^https?:/i.test(String(rawUrl[1]))) {
+                  for (var vi = 0; vi + 1 < rawUrl.length; vi += 2) {
+                    variants.push({ id: 'v' + vi, label: String(rawUrl[vi]),
+                                    url: String(rawUrl[vi + 1]) });
+                  }
+                } else {
+                  rawUrl.forEach(function(u, ui){
+                    variants.push({ id: 'v' + ui, label: '线路' + (ui + 1), url: String(u) });
+                  });
+                }
+                rawUrl = variants.length ? variants[0].url : '';
+                if (variants.length < 2) variants = null;
+              }
+              var url = String(rawUrl || '');
               if (!url) throw new Error('取链失败：空地址');
-              return { url: String(url), headers: r.header || r.headers || {}, parse: r.parse,
-                       format: /\\.m3u8(\\?|$)/i.test(String(url)) ? 'hls' : 'auto' };
+              var headers = r.header || r.headers || {};
+              if (typeof headers === 'string') {
+                try { headers = JSON.parse(headers); } catch (e) { headers = {}; }
+              }
+              return { url: url, headers: headers, parse: r.parse, variants: variants,
+                       format: /\\.m3u8(\\?|$)/i.test(url) ? 'hls' : 'auto' };
             }
           };
         })();
@@ -223,10 +293,17 @@ enum DrpyAdapter {
               };
             }).filter(function(i){ return i.id && i.title; });
           }
+          function stripTags(s){
+            return String(s || '').replace(/<[^>]+>/g, '').trim().slice(0, 2000);
+          }
+          function splitList(s){
+            return String(s || '').split(/[,，/、|]/).map(function(x){ return x.trim(); })
+              .filter(Boolean);
+          }
           globalThis.hawk = {
             apiVersion: 3,
             type: 'source',
-            meta: { id: \(idJSON), name: \(nameJSON), version: '1.0.0' },
+            meta: { id: \(idJSON), name: \(nameJSON), version: 'maccms-1' },
             capabilities: ['home','category','search','detail','resolve'],
             home: async function(params){
               var r = await get({ac: 'list'});
@@ -257,7 +334,14 @@ enum DrpyAdapter {
               var sources = urls.map(function(group, gi){
                 var flag = froms[gi] || ('线路' + (gi + 1));
                 var episodes = group.split('#').filter(Boolean).map(function(part, ei){
-                  var i = part.indexOf('$');
+                  // 集名可能含 $：找第一个其后无空格的 $ 作分隔
+                  var i = -1, from = 0;
+                  while (true) {
+                    var j = part.indexOf('$', from);
+                    if (j < 0) break;
+                    if (!/\\s/.test(part.slice(j + 1))) { i = j; break; }
+                    from = j + 1;
+                  }
                   var epName = i >= 0 ? part.slice(0, i) : ('第' + (ei + 1) + '集');
                   var epId = i >= 0 ? part.slice(i + 1) : part;
                   return { id: flag + '\\u0001' + epId, name: epName };
@@ -268,9 +352,13 @@ enum DrpyAdapter {
                 id: String(vod.vod_id || params.itemId || ''),
                 title: String(vod.vod_name || ''),
                 poster: vod.vod_pic || null,
-                summary: vod.vod_content || null,
+                backdrop: vod.vod_pic_slide || vod.vod_pic_thumb || null,
+                summary: stripTags(vod.vod_content || vod.vod_blurb || '') || null,
                 year: vod.vod_year ? String(vod.vod_year) : null,
                 status: vod.vod_remarks || null,
+                genres: splitList(vod.vod_class || vod.type_name || ''),
+                actors: splitList(vod.vod_actor || ''),
+                rating: parseFloat(vod.vod_score) || null,
                 sources: sources
               };
             },

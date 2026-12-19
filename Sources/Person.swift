@@ -4,10 +4,11 @@ import SwiftUI
 struct PersonView: View {
     let name: String
     var personId: Int? = nil
-    @AppStorage(SettingsKey.tmdbKey) private var tmdbKey = ""
+    private var tmdbKey: String { SecureStore.get(SettingsKey.tmdbKey) ?? "" }
     @State private var person: TMDBPerson?
     @State private var credits: [TMDBItem] = []
     @State private var loading = true
+    @State private var loadError: String?
 
     var body: some View {
         ScrollView {
@@ -55,7 +56,10 @@ struct PersonView: View {
                         }
                     }
                 } else if !loading {
-                    Text("没查到这位演员的资料").foregroundStyle(.secondary)
+                    VStack(spacing: 10) {
+                        Text(loadError ?? "没查到这位演员的资料").foregroundStyle(.secondary)
+                        Button("重试") { Task { loading = true; await load() } }
+                    }
                 }
             }
             .padding(20)
@@ -69,7 +73,11 @@ struct PersonView: View {
 
     private func load() async {
         defer { loading = false }
-        guard !tmdbKey.isEmpty else { return }
+        loadError = nil
+        guard !tmdbKey.isEmpty else {
+            loadError = "未填 TMDB Key，演员资料不可用"
+            return
+        }
         // 详情页演员行带 TMDB person id 直达，不按名字搜（同名误配）；无 id 才走搜索
         let first: TMDBPerson
         if let personId {
@@ -78,11 +86,23 @@ struct PersonView: View {
                                place_of_birth: nil, biography: nil)
         } else {
             let q = name.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? name
-            guard let url = URL(string: "https://api.themoviedb.org/3/search/person?api_key=\(tmdbKey)&language=zh-CN&query=\(q)"),
-                  let (data, _) = try? await URLSession.shared.data(from: url),
-                  let search = try? JSONDecoder().decode(TMDBSearchPerson.self, from: data),
-                  let hit = search.results.first else { return }
-            first = hit
+            guard let url = URL(string: "https://api.themoviedb.org/3/search/person?api_key=\(tmdbKey)&language=zh-CN&query=\(q)") else { return }
+            do {
+                let (data, resp) = try await URLSession.shared.data(from: url)
+                if let http = resp as? HTTPURLResponse, http.statusCode >= 400 {
+                    loadError = "演员搜索失败 HTTP \(http.statusCode)，检查 TMDB Key"
+                    return
+                }
+                let search = try JSONDecoder().decode(TMDBSearchPerson.self, from: data)
+                guard let hit = search.results.first else {
+                    loadError = "没查到这位演员的资料"
+                    return
+                }
+                first = hit
+            } catch {
+                loadError = "演员搜索失败：\(error.localizedDescription)"
+                return
+            }
         }
         if let detailURL = URL(string: "https://api.themoviedb.org/3/person/\(first.id)?api_key=\(tmdbKey)&language=zh-CN"),
            let (d, _) = try? await URLSession.shared.data(from: detailURL) {

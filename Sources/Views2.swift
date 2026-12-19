@@ -110,7 +110,7 @@ struct TMDBHomeView: View {
     @EnvironmentObject var store: ModuleStore
     @EnvironmentObject var embyStore: EmbyStore
     @ObservedObject private var historyStore = HistoryStore.shared
-    @AppStorage(SettingsKey.tmdbKey) private var tmdbKey = ""
+    private var tmdbKey: String { SecureStore.get(SettingsKey.tmdbKey) ?? "" }
     @AppStorage("catBase") private var catBase = ""
     @State private var sections: [(String, [TMDBItem])] = []
     private var orderedSections: [(String, [TMDBItem])] {
@@ -124,6 +124,7 @@ struct TMDBHomeView: View {
     }
     @State private var loading = false
     @State private var error: String?
+    @State private var failedSections = 0
     @State private var loadGen = 0
 
     var body: some View {
@@ -144,6 +145,16 @@ struct TMDBHomeView: View {
                 } else {
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 22) {
+                            if failedSections > 0 {
+                                HStack(spacing: 8) {
+                                    Image(systemName: "exclamationmark.triangle.fill")
+                                        .foregroundStyle(.orange)
+                                    Text("\(failedSections) 个分区加载失败，下拉可重试")
+                                        .font(.footnote)
+                                    Spacer()
+                                }
+                                .padding(.horizontal, 16)
+                            }
                             if !sections.isEmpty,
                                sections.allSatisfy({ $0.1.allSatisfy { $0.posterURL == nil } }) {
                                 HStack(spacing: 10) {
@@ -316,8 +327,15 @@ struct TMDBHomeView: View {
             async let usTv = fetch("discover/tv?sort_by=first_air_date.desc&first_air_date.lte=2026-12-31&vote_count.gte=10&with_original_language=en", key: key)
             let m = try await movies
             guard gen == loadGen else { return }
-            var result: [(String, [TMDBItem])] = [("电影", m), ("剧集", (try? await tv) ?? []),
-                        ("动漫", (try? await anime) ?? []), ("欧美剧", (try? await usTv) ?? [])]
+            var failed = 0
+            func section(_ name: String, _ value: [TMDBItem]?) -> (String, [TMDBItem]) {
+                if value == nil { failed += 1 }
+                return (name, value ?? [])
+            }
+            var result: [(String, [TMDBItem])] = [("电影", m),
+                        section("剧集", try? await tv),
+                        section("动漫", try? await anime),
+                        section("欧美剧", try? await usTv)]
             let extra: [(String, String)] = [
                 ("热门电影", "movie/popular?"), ("热门剧集", "tv/popular?"),
                 ("高分电影", "movie/top_rated?"), ("高分剧集", "tv/top_rated?"),
@@ -331,17 +349,20 @@ struct TMDBHomeView: View {
                 ("综艺", "discover/tv?sort_by=first_air_date.desc&vote_count.gte=10&with_genres=10764&with_original_language=zh"),
                 ("纪录片", "discover/movie?sort_by=primary_release_date.desc&vote_count.gte=10&with_genres=99"),
             ]
-            await withTaskGroup(of: (String, [TMDBItem]).self) { group in
+            await withTaskGroup(of: (String, [TMDBItem]?).self) { group in
                 for (name, path) in extra {
-                    group.addTask { (name, (try? await self.fetch(path, key: key)) ?? []) }
+                    group.addTask { (name, try? await self.fetch(path, key: key)) }
                 }
                 var collected: [String: [TMDBItem]] = [:]
-                for await (name, items) in group { collected[name] = items }
+                for await (name, items) in group {
+                    if let items { collected[name] = items } else { failed += 1 }
+                }
                 for (name, _) in extra {
                     if let items = collected[name], !items.isEmpty { result.append((name, items)) }
                 }
             }
             guard gen == loadGen else { return }
+            failedSections = failed
             sections = result.filter { !$0.1.isEmpty }
         } catch {
             guard gen == loadGen else { return }
@@ -355,18 +376,21 @@ struct TMDBGridView: View {
     let title: String
     let initial: [TMDBItem]
     let path: String
-    @AppStorage(SettingsKey.tmdbKey) private var tmdbKey = ""
+    private var tmdbKey: String { SecureStore.get(SettingsKey.tmdbKey) ?? "" }
     @State private var items: [TMDBItem] = []
-    @State private var page = 1
+    @State private var page = 0
     @State private var loading = false
+    @State private var gridError: String?
     @State private var year = 0
     @State private var genre = 0
     @State private var loadGen = 0
     @State private var loadingGen = -1
     @State private var hasMore = true
     private let genres: [(String, Int)] = [("全部",0),("动作",28),("喜剧",35),("爱情",10749),("科幻",878),("悬疑",9648),("恐怖",27),("剧情",18),("动画",16),("犯罪",80),("战争",10752)]
+    private var filterable: Bool { path.contains("discover") }
     var body: some View {
         VStack(spacing: 0) {
+            if filterable {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
                     ForEach([0,2026,2025,2024,2023,2022,2021,2020,2019,2018], id: \.self) { y in
@@ -393,6 +417,7 @@ struct TMDBGridView: View {
                     }
                 }.padding(.horizontal, 16).padding(.bottom, 8)
             }
+            }
         ScrollView {
             LazyVGrid(columns: [GridItem(.flexible(), spacing: 12),
                                 GridItem(.flexible(), spacing: 12),
@@ -410,9 +435,17 @@ struct TMDBGridView: View {
                     .onAppear { if idx >= items.count - 9 { Task { await loadMore() } } }
                 }
             }.padding(16)
-            if loading { ProgressView().padding(.bottom, 20) }
+            if let gridError {
+                VStack(spacing: 8) {
+                    Text(gridError).font(.footnote).foregroundStyle(.secondary)
+                    Button("重试") { Task { await loadMore() } }
+                }.padding(.bottom, 20)
+            } else if loading { ProgressView().padding(.bottom, 20) }
             else if hasMore {
                 Button("加载更多") { Task { await loadMore() } }.padding(.bottom, 20)
+            } else if items.isEmpty {
+                Text("暂无内容").font(.subheadline).foregroundStyle(.secondary)
+                    .padding(.top, 60)
             }
         }
         .background(Theme.bg.ignoresSafeArea())
@@ -421,6 +454,7 @@ struct TMDBGridView: View {
         .task {
             if items.isEmpty {
                 items = initial
+                page = initial.isEmpty ? 0 : 1
                 if initial.isEmpty { await loadMore() }
             }
         }
@@ -457,13 +491,22 @@ struct TMDBGridView: View {
             URLQueryItem(name: "language", value: "zh-CN"),
             URLQueryItem(name: "page", value: String(reqPage))]
         var ok = false
-        if let url = comps.url, let (data, _) = try? await URLSession.shared.data(from: url),
-           let decoded = try? JSONDecoder().decode(TMDBResponse.self, from: data),
-           gen == loadGen {
-            ok = true
-            let fresh = decoded.results.filter { r in !items.contains { $0.id == r.id } }
-            items += fresh
-            hasMore = !fresh.isEmpty && (decoded.total_pages.map { reqPage < $0 } ?? true)
+        do {
+            guard let url = comps.url else { throw JSError.message("TMDB 地址无效") }
+            let (data, resp) = try await URLSession.shared.data(from: url)
+            if let http = resp as? HTTPURLResponse, http.statusCode >= 400 {
+                throw JSError.message("TMDB 请求失败 HTTP \(http.statusCode)，检查 Key")
+            }
+            let decoded = try JSONDecoder().decode(TMDBResponse.self, from: data)
+            if gen == loadGen {
+                ok = true
+                gridError = nil
+                let fresh = decoded.results.filter { r in !items.contains { $0.id == r.id } }
+                items += fresh
+                hasMore = !fresh.isEmpty && (decoded.total_pages.map { reqPage < $0 } ?? true)
+            }
+        } catch {
+            if gen == loadGen { gridError = error.localizedDescription }
         }
         if gen == loadGen {
             if !ok { page = max(0, page - 1) } // 失败回滚，页脚重试不跳页
@@ -791,7 +834,7 @@ struct TMDBCastAvatar: View {
     }
     private func load() async {
         if let hit = Self.cache[name] { profilePath = hit; return }
-        let key = UserDefaults.standard.string(forKey: SettingsKey.tmdbKey) ?? ""
+        let key = SecureStore.get(SettingsKey.tmdbKey) ?? ""
         guard !key.isEmpty else { return }
         var comps = URLComponents(string: "https://api.themoviedb.org/3/search/person")!
         comps.queryItems = [URLQueryItem(name: "api_key", value: key),
@@ -1010,6 +1053,7 @@ struct SourceHomeView: View {
     @EnvironmentObject var store: ModuleStore
     @State private var sections: [(JSModule, [Item])] = []
     @State private var loading = true
+    @State private var failedCount = 0
 
     var body: some View {
         ScrollView {
@@ -1028,10 +1072,17 @@ struct SourceHomeView: View {
                         .frame(maxWidth: .infinity).padding(.top, 60)
                 } else if sections.isEmpty {
                     VStack(spacing: 12) {
-                        Text("还没有可用的源，去「点播源」添加订阅").foregroundStyle(.secondary)
+                        Text(failedCount > 0
+                             ? "\(failedCount) 个源加载失败，下拉重试"
+                             : "还没有可用的源，去「点播源」添加订阅")
+                            .foregroundStyle(.secondary)
                         Button("重试") { Task { await load() } }
                     }
                     .frame(maxWidth: .infinity).padding(.top, 60)
+                } else if failedCount > 0 {
+                    Text("\(failedCount) 个源加载失败，其余正常显示")
+                        .font(.footnote).foregroundStyle(.orange)
+                        .padding(.horizontal, 16)
                 }
                 ForEach(sections, id: \.0.id) { module, items in
                     VStack(alignment: .leading, spacing: 10) {
@@ -1063,18 +1114,19 @@ struct SourceHomeView: View {
 
     private func load() async {
         loading = true
-        let modules = Array(store.modules.filter { $0.isEnabled }.prefix(6))
+        let modules = Array(store.enabledModules.prefix(6))
         var result: [(JSModule, [Item])] = []
         await withTaskGroup(of: (Int, JSModule, [Item]).self) { group in
             for (idx, m) in modules.enumerated() {
                 group.addTask {
                     let host = JSModuleHost(module: m)
-                    if let r: HomeResult = try? await host.call("home", params: ["extra": [:]]),
-                       !r.items.isEmpty {
-                        return (idx, m, r.items)
+                    // home 只调一次（旧版空 items 时重调，慢源双倍等待）
+                    guard let r: HomeResult = try? await host.call(
+                        "home", params: ["extra": [:]]) else {
+                        return (idx, m, [])
                     }
-                    if let r: HomeResult = try? await host.call("home", params: ["extra": [:]]),
-                       let first = r.categories.first,
+                    if !r.items.isEmpty { return (idx, m, r.items) }
+                    if let first = r.categories.first,
                        let list: ListResult = try? await host.call("category", params: [
                            "categoryId": first.id, "page": 1, "filters": [:], "extra": [:]]) {
                         return (idx, m, list.items)
@@ -1084,6 +1136,7 @@ struct SourceHomeView: View {
             }
             var collected: [(Int, JSModule, [Item])] = []
             for await v in group { collected.append(v) }
+            failedCount = collected.filter { $0.2.isEmpty }.count
             result = collected.sorted { $0.0 < $1.0 }
                 .filter { !$0.2.isEmpty }
                 .map { ($0.1, $0.2) }
@@ -1120,7 +1173,7 @@ struct TMDBDetailView: View {
     @State private var linePickerModuleId: String?
     @State private var cast: [TMDBCastMember] = []
     @State private var stills: [String] = []
-    @AppStorage(SettingsKey.tmdbKey) private var tmdbKey = ""
+    private var tmdbKey: String { SecureStore.get(SettingsKey.tmdbKey) ?? "" }
     // 切季/首载集数加载期：selectedEpisode 已清、episodes 未到，
     // 资源区只显骨架，不按未选集展开全部集数刷屏
     private var episodesLoading: Bool { item.isTV && !episodesLoaded }
@@ -1331,7 +1384,8 @@ struct TMDBDetailView: View {
         .toolbar(.hidden, for: .tabBar)
         .toolbar(.hidden, for: .navigationBar)
         .edgeSwipeBack()
-        .task {
+        .task(id: item.id) {
+            qualityFilter = "全部"  // 画质筛选不跨条目残留
             // 进页即匹配（Emby 与模块并行），点集只定位不再重搜
             async let c: Void = loadExtras()
             if item.isTV { await loadSeasons() }
@@ -1769,13 +1823,20 @@ final class WatchlistStore: ObservableObject {
     @Published var moduleEntries: [ModuleEntry] = []
     init() {
         titles = UserDefaults.standard.stringArray(forKey: SettingsKey.watchlist) ?? []
-        if let data = UserDefaults.standard.data(forKey: "watchlist.items.v1"),
-           let decoded = try? JSONDecoder().decode([TMDBItem].self, from: data) {
-            items = decoded
+        // 损坏数据保留备份键，不静默当空覆盖
+        if let data = UserDefaults.standard.data(forKey: "watchlist.items.v1") {
+            if let decoded = try? JSONDecoder().decode([TMDBItem].self, from: data) {
+                items = decoded
+            } else {
+                UserDefaults.standard.set(data, forKey: "watchlist.items.v1.corrupt")
+            }
         }
-        if let data = UserDefaults.standard.data(forKey: "watchlist.module.v1"),
-           let decoded = try? JSONDecoder().decode([ModuleEntry].self, from: data) {
-            moduleEntries = decoded
+        if let data = UserDefaults.standard.data(forKey: "watchlist.module.v1") {
+            if let decoded = try? JSONDecoder().decode([ModuleEntry].self, from: data) {
+                moduleEntries = decoded
+            } else {
+                UserDefaults.standard.set(data, forKey: "watchlist.module.v1.corrupt")
+            }
         }
     }
     func contains(_ t: String) -> Bool { titles.contains(t) || items.contains { $0.displayTitle == t } }
@@ -1784,8 +1845,9 @@ final class WatchlistStore: ObservableObject {
         UserDefaults.standard.set(titles, forKey: SettingsKey.watchlist)
     }
     func toggleItem(_ item: TMDBItem) {
-        if items.contains(where: { $0.id == item.id }) {
-            items.removeAll { $0.id == item.id }
+        // 身份 = mediaType + id（电影/剧集同 id 不串）
+        if items.contains(where: { $0.id == item.id && $0.isTV == item.isTV }) {
+            items.removeAll { $0.id == item.id && $0.isTV == item.isTV }
         } else {
             items.insert(item, at: 0)
         }
@@ -1982,7 +2044,7 @@ struct EnvVarsView: View {
                         EnvValueRow(envKey: key, sources: ["自己添加"], deletable: true) {
                             customKeys.removeAll { $0 == key }
                             UserDefaults.standard.set(customKeys, forKey: "env.customKeys")
-                            UserDefaults.standard.removeObject(forKey: "env.custom.\(key)")
+                            SecureStore.remove("env.custom.\(key)")
                         }
                     }
                     Button {
@@ -2008,7 +2070,7 @@ struct EnvVarsView: View {
             .alert("添加变量", isPresented: $showAdd) {
                 TextField("键名（如 pan115）", text: $newKey)
                     .textInputAutocapitalization(.never).autocorrectionDisabled()
-                TextField("值", text: $newValue)
+                SecureField("值", text: $newValue)
                     .textInputAutocapitalization(.never).autocorrectionDisabled()
                 Button("取消", role: .cancel) {}
                 Button("添加") { addCustom() }
@@ -2033,7 +2095,7 @@ struct EnvVarsView: View {
             UserDefaults.standard.set(customKeys, forKey: "env.customKeys")
         }
         if !newValue.isEmpty {
-            UserDefaults.standard.set(newValue, forKey: "env.custom.\(key)")
+            SecureStore.set(newValue, forKey: "env.custom.\(key)")
         }
         addError = nil
     }
@@ -2095,8 +2157,16 @@ struct EnvValueRow: View {
                 Text(hint).font(.caption2).foregroundStyle(.secondary)
             }
         }
-        .onAppear { value = UserDefaults.standard.string(forKey: "env.custom.\(envKey)") ?? "" }
-        .onChange(of: value) { UserDefaults.standard.set($0, forKey: "env.custom.\(envKey)") }
+        .onAppear { value = SecureStore.get("env.custom.\(envKey)") ?? "" }
+        .onChange(of: value) { newValue in
+            SecureStore.set(newValue, forKey: "env.custom.\(envKey)")
+            // 登记键名供备份/drpy 枚举（值在 Keychain，键名清单留 UD）
+            var keys = UserDefaults.standard.stringArray(forKey: "env.customKeys") ?? []
+            if !keys.contains(envKey) {
+                keys.append(envKey)
+                UserDefaults.standard.set(keys, forKey: "env.customKeys")
+            }
+        }
     }
 }
 
@@ -2444,7 +2514,7 @@ struct SettingsView: View {
             Text(desc).font(.footnote).foregroundStyle(.secondary)
         }
     }
-    @AppStorage(SettingsKey.tmdbKey) private var tmdbKey = ""
+    @State private var tmdbKey = ""
     @AppStorage(SettingsKey.defaultRate) private var defaultRate = 1.0
     @AppStorage(SettingsKey.aspectFill) private var aspectFill = false
     @AppStorage(SettingsKey.rememberProgress) private var rememberProgress = true
@@ -2486,7 +2556,9 @@ struct SettingsView: View {
                     NavigationLink("分区排序与显隐") { HomeLayoutView() }
                 }
                 Section("TMDB") {
-                    TextField("TMDB API Key（首页海报必填）", text: $tmdbKey)
+                    SecureField("TMDB API Key（首页海报必填）", text: $tmdbKey)
+                        .onAppear { tmdbKey = SecureStore.get(SettingsKey.tmdbKey) ?? "" }
+                        .onChange(of: tmdbKey) { SecureStore.set($0, forKey: SettingsKey.tmdbKey) }
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                 }
@@ -2551,6 +2623,11 @@ struct AddEmbyView: View {
                     TextField("用户名", text: $username)
                         .textInputAutocapitalization(.never).autocorrectionDisabled()
                     SecureField("密码", text: $password)
+                    if urlText.lowercased().hasPrefix("http://")
+                        || (!urlText.isEmpty && !urlText.lowercased().hasPrefix("https://")) {
+                        Text("当前是 http 明文连接，密码与 token 在网络上可被窃听；公网服务器建议用 https。")
+                            .font(.caption2).foregroundStyle(.orange)
+                    }
                 }
                 if let error {
                     Text(error).font(.footnote).foregroundStyle(.red)
@@ -4724,6 +4801,7 @@ struct GlobalSearchView: View {
     @State private var embyResults: [(EmbyServer, [EmbyItem])] = []
     @State private var searching = false
     @State private var searched = 0
+    @State private var searchFailed = 0
     @State private var searchGen = 0
     @State private var showSearchScope = false
     @FocusState private var searchFocused: Bool
@@ -4790,8 +4868,13 @@ struct GlobalSearchView: View {
                                 }
                             }
                         }
+                        if !searching && searchFailed > 0 {
+                            Text("\(searchFailed) 个源搜索失败（超时/报错），其余结果如上")
+                                .font(.footnote).foregroundStyle(.orange)
+                        }
                         if !searching && results.isEmpty && embyResults.isEmpty && searched > 0 {
-                            Text("没有搜到「\(keyword)」").foregroundStyle(.secondary)
+                            Text(searchFailed > 0 ? "其余源也没有搜到「\(keyword)」"
+                                 : "没有搜到「\(keyword)」").foregroundStyle(.secondary)
                         }
                     }.padding(16)
                 }
@@ -4824,7 +4907,7 @@ struct GlobalSearchView: View {
         }
         let servers = MatchScope.includesEmby() ? embyStore.servers : []
         let modules = scopedModules
-        searching = true; results = []; embyResults = []; searched = 0
+        searching = true; results = []; embyResults = []; searched = 0; searchFailed = 0
         // Emby 与模块并行，不串行堵在前面（映匣式全源并发+单源超时）
         let embyTask = Task { [servers] in
             await withTaskGroup(of: (EmbyServer, [EmbyItem])?.self) { group in
@@ -4840,20 +4923,26 @@ struct GlobalSearchView: View {
                 return out
             }
         }
-        await withTaskGroup(of: (JSModule, [Item])?.self) { group in
+        await withTaskGroup(of: (JSModule, [Item], Bool)?.self) { group in
             for module in modules {
                 group.addTask {
                     let host = JSModuleHost(module: module)
-                    guard let r: ListResult = try? await host.call(
-                        "search", params: ["keyword": kw, "page": 1, "extra": [:]], timeout: 10),
-                          !r.items.isEmpty else { return nil }
-                    return (module, r.items)
+                    do {
+                        let r: ListResult = try await host.call(
+                            "search", params: ["keyword": kw, "page": 1, "extra": [:]], timeout: 10)
+                        return r.items.isEmpty ? nil : (module, r.items, false)
+                    } catch {
+                        return (module, [], true)
+                    }
                 }
             }
             for await result in group {
                 guard gen == searchGen else { break }
                 searched += 1
-                if let result { results.append(result) }
+                if let result {
+                    if result.2 { searchFailed += 1 }
+                    else { results.append((result.0, result.1)) }
+                }
             }
         }
         if gen == searchGen {

@@ -2,6 +2,7 @@ import Foundation
 import UIKit
 import JavaScriptCore
 import CommonCrypto
+import CryptoKit
 import SafariServices
 
 enum JSError: LocalizedError {
@@ -18,8 +19,10 @@ final class JSModuleHost {
     init(module: JSModule) { self.module = module }
 
     // MARK: - 对外入口
-    func call<T: Decodable>(_ entry: String, params: [String: Any], timeout: Double = 90) async throws -> T {
-        let json = try await run(entry: entry, params: params, timeout: timeout)
+    func call<T: Decodable>(_ entry: String, params: [String: Any], timeout: Double = 90,
+                            forceRefresh: Bool = false) async throws -> T {
+        let json = try await run(entry: entry, params: params, timeout: timeout,
+                                 forceRefresh: forceRefresh)
         guard let data = json.data(using: .utf8) else { throw JSError.message("返回为空") }
         do { return try JSONDecoder().decode(T.self, from: data) }
         catch { throw JSError.message("返回格式不对: \(error.localizedDescription)\n\(String(json.prefix(300)))") }
@@ -28,9 +31,17 @@ final class JSModuleHost {
     func meta() async throws -> (id: String, name: String, version: String, icon: String?, configSchemaJSON: String?, capabilities: [String]?, envPaths: [String]?, readme: String?, actionsJSON: String?) {
         let json = try await run(entry: "__meta", params: [:])
         let obj = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any] ?? [:]
-        guard let id = obj["id"] as? String, !id.isEmpty,
-              let name = obj["name"] as? String, !name.isEmpty else {
-            throw JSError.message("模块 meta 无效（需要 apiVersion:3 + type:source + meta.id/name）")
+        guard let rawId = obj["id"] as? String,
+              !rawId.trimmingCharacters(in: .whitespaces).isEmpty,
+              let rawName = obj["name"] as? String,
+              !rawName.trimmingCharacters(in: .whitespaces).isEmpty else {
+            throw JSError.message("模块 meta 无效（需要 apiVersion:3 + type:source + meta.id/name 非空）")
+        }
+        let id = rawId.trimmingCharacters(in: .whitespaces)
+        let name = rawName.trimmingCharacters(in: .whitespaces)
+        if let v = obj["version"], !(v is NSNull),
+           (v as? String)?.trimmingCharacters(in: .whitespaces).isEmpty != false {
+            throw JSError.message("meta.version 须为非空字符串")
         }
         var schemaJSON: String?
         if let schema = obj["configSchema"], !(schema is NSNull),
@@ -41,6 +52,8 @@ final class JSModuleHost {
         var caps: [String]?
         if let raw = obj["capabilities"], !(raw is NSNull) {
             guard let list = raw as? [String] else { throw JSError.message("capabilities 必须是字符串数组") }
+            if list.isEmpty { throw JSError.message("capabilities 不能为空数组（不声明请整段省略）") }
+            if Set(list).count != list.count { throw JSError.message("capabilities 有重复") }
             let allowed: Set<String> = ["home", "category", "search", "detail", "resolve", "lyrics", "lazyImage", "person", "personCredits"]
             let present = Set((obj["present"] as? [String]) ?? [])
             for c in list {
@@ -58,10 +71,13 @@ final class JSModuleHost {
             guard let list = raw as? [String] else { throw JSError.message("env 必须是字符串数组") }
             if list.count > 128 { throw JSError.message("env 声明超过 128 条") }
             if Set(list).count != list.count { throw JSError.message("env 声明有重复") }
-            let re = try? NSRegularExpression(pattern: "^(cookies|custom)\\.[A-Za-z0-9_-]+$")
+            // 协议口径：key 字母/_/$ 开头、≤128 字符、禁用 __proto__/prototype/constructor
+            let re = try? NSRegularExpression(pattern: "^(cookies|custom)\\.[A-Za-z_$][A-Za-z0-9_$-]{0,127}$")
             for p in list {
+                let key = String(p.split(separator: ".", maxSplits: 1).last ?? "")
                 let ok = re?.firstMatch(in: p, range: NSRange(p.startIndex..., in: p)) != nil
-                if !ok { throw JSError.message("env 路径不合法: \(p)（须 cookies.xxx 或 custom.xxx）") }
+                    && !["__proto__", "prototype", "constructor"].contains(key)
+                if !ok { throw JSError.message("env 路径不合法: \(p)（须 cookies.xxx 或 custom.xxx，key 字母/_/$ 开头）") }
             }
             envPaths = list
         }
@@ -108,6 +124,29 @@ final class JSModuleHost {
         return (id, name, (obj["version"] as? String) ?? "1.0.0", obj["icon"] as? String, schemaJSON, caps, envPaths, obj["readme"] as? String, actionsJSON)
     }
 
+    /// 映匣 getProxy 封面代理回调：模块 proxy(params) 回
+    /// [status, mime, base64, headers, true] 或 {status,mimeType,base64}。
+    func proxyImage(params: [String: Any]) async throws -> Data {
+        let json = try await run(entry: "__proxy", params: params, timeout: 20)
+        guard let obj = try JSONSerialization.jsonObject(with: Data(json.utf8)) else {
+            throw JSError.message("proxy 返回无效")
+        }
+        if let arr = obj as? [Any], arr.count >= 3 {
+            let status = (arr[0] as? NSNumber)?.intValue ?? 200
+            guard status < 400, let b64 = arr[2] as? String,
+                  let data = Data(base64Encoded: b64), !data.isEmpty else {
+                throw JSError.message("proxy 取图失败 HTTP \(status)")
+            }
+            return data
+        }
+        if let dict = obj as? [String: Any],
+           let b64 = (dict["base64"] as? String) ?? (dict["data"] as? String),
+           let data = Data(base64Encoded: b64), !data.isEmpty {
+            return data
+        }
+        throw JSError.message("proxy 返回形态不对（须 [status,mime,base64,...]）")
+    }
+
     /// 模块设置页自定义按钮（协议 §2.3）：调用 globalThis[handler]({id}, context)。
     /// config 为设置页当前配置（未保存的编辑值也算），schema default 由 run() 补齐。
     func runAction(handler: String, actionId: String, config: [String: Any]) async throws {
@@ -124,7 +163,8 @@ final class JSModuleHost {
     private func run(entry: String, params: [String: Any],
                      timeout: Double = 90,
                      configOverride: [String: Any]? = nil,
-                     action: (handler: String, id: String)? = nil) async throws -> String {
+                     action: (handler: String, id: String)? = nil,
+                     forceRefresh: Bool = false) async throws -> String {
         let module = self.module
         return try await withCheckedThrowingContinuation { cont in
             let queue: DispatchQueue = DispatchQueue(label: "js.host.\(module.id)")
@@ -159,6 +199,10 @@ final class JSModuleHost {
                 timer = entryTimer
                 entryTimer.start(after: timeout, message: "入口超时（\(Int(timeout)) 秒）")
                 self.installBridges(ctx: ctx, queue: queue, registry: registry,
+                                    isFinished: {
+                                        lock.lock(); defer { lock.unlock() }
+                                        return finished
+                                    },
                                     onFirstDownload: {
                                         if entry == "resolve" {
                                             entryTimer.extendOnce(after: 15 * 60,
@@ -169,7 +213,7 @@ final class JSModuleHost {
                 // 网盘 Cookie 全集（NetdiskProvider 同口径）：canonical 名 + 常用别名
                 var panCookies: [String: String] = [:]
                 for name in ["uc", "xunlei", "quark", "baidu", "aliyun", "pan115", "pan123", "tianyi"] {
-                    panCookies[name] = UserDefaults.standard.string(forKey: "cookie.\(name)") ?? ""
+                    panCookies[name] = SecureStore.get("cookie.\(name)") ?? ""
                 }
                 panCookies["ali"] = panCookies["aliyun"]
                 panCookies["123"] = panCookies["pan123"]
@@ -187,29 +231,23 @@ final class JSModuleHost {
                             // cookies.cf_clearance）回落设置页统一填的 env.custom.xxx
                             var v: String? = panCookies[parts[1]]
                             if v?.isEmpty != false {
-                                v = UserDefaults.standard.string(forKey: "env.custom.\(parts[1])")
+                                v = SecureStore.get("env.custom.\(parts[1])")
                             }
                             cookies[parts[1]] = (v?.isEmpty == false) ? v! : NSNull()
                         } else {
-                            let v = UserDefaults.standard.string(forKey: "env.custom.\(parts[1])")
+                            let v = SecureStore.get("env.custom.\(parts[1])")
                             custom[parts[1]] = (v?.isEmpty == false) ? v! : NSNull()
                         }
                     }
                     if module.code.contains("Fengplayer drpy") {
-                        for (k, v) in UserDefaults.standard.dictionaryRepresentation()
-                        where k.hasPrefix("env.custom.") {
-                            custom[String(k.dropFirst("env.custom.".count))] = v
-                        }
+                        for (k, v) in SecureStore.allCustomEnv() { custom[k] = v }
                         for (k, v) in panCookies where cookies[k] == nil { cookies[k] = v }
                     }
                     envObj = ["cookies": cookies, "custom": custom]
                 } else if module.code.contains("Fengplayer drpy") {
                     // drpy ENV.get 任意键：注入全部 env.custom.* + 网盘 Cookie
                     var custom: [String: Any] = [:]
-                    for (k, v) in UserDefaults.standard.dictionaryRepresentation()
-                    where k.hasPrefix("env.custom.") {
-                        custom[String(k.dropFirst("env.custom.".count))] = v
-                    }
+                    for (k, v) in SecureStore.allCustomEnv() { custom[k] = v }
                     envObj = ["cookies": panCookies, "custom": custom]
                 } else {
                     // 未声明 env 的模块不注入任何 Cookie（P0-1：旧版给全部八家）
@@ -223,7 +261,17 @@ final class JSModuleHost {
                    let data = schemaJSON.data(using: .utf8),
                    let fields = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]] {
                     for f in fields {
-                        if let k = f["key"] as? String, cfgObj[k] == nil, let d = f["default"] {
+                        guard let k = f["key"] as? String else { continue }
+                        // 已存 null 与未存同等补默认（旧版 null 钉死不补）
+                        if (cfgObj[k] == nil || cfgObj[k] is NSNull), let d = f["default"] {
+                            cfgObj[k] = d
+                        }
+                        // select 型已存值不在 options 内回落默认，不把非法 config 喂模块
+                        if (f["type"] as? String) == "select",
+                           let opts = f["options"] as? [[String: Any]], !opts.isEmpty,
+                           let cur = cfgObj[k] as? String,
+                           !opts.contains(where: { ($0["value"] as? String) == cur }),
+                           let d = f["default"] {
                             cfgObj[k] = d
                         }
                     }
@@ -234,7 +282,8 @@ final class JSModuleHost {
                     .flatMap { String(data: $0, encoding: .utf8) } ?? "\"\"" 
                 let appVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""
                 let appBuild = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? ""
-                ctx.evaluateScript("$env.module.id = \(idJSON); $env.app.version = '\(appVersion)'; $env.app.build = '\(appBuild)'; Object.assign($env, \(envJSON));")
+                let localeId = Locale.current.identifier.replacingOccurrences(of: "_", with: "-")
+                ctx.evaluateScript("$env.module.id = \(idJSON); $env.app.version = '\(appVersion)'; $env.app.build = '\(appBuild)'; $env.app.locale = '\(localeId)'; Object.assign($env, \(envJSON));")
                 ctx.evaluateScript(module.code)
                 if let exc = ctx.exception {
                     finish(.failure(JSError.message(exc.toString() ?? "模块加载失败")))
@@ -277,7 +326,7 @@ final class JSModuleHost {
                     }
                     return
                 }
-                let allowedEntries: Set<String> = ["home", "category", "search", "detail", "resolve", "lyrics", "lazyImage", "person", "personCredits", "__meta", "__action"]
+                let allowedEntries: Set<String> = ["home", "category", "search", "detail", "resolve", "lyrics", "lazyImage", "person", "personCredits", "__meta", "__action", "__proxy"]
                 guard allowedEntries.contains(entry) else {
                     finish(.failure(JSError.message("入口不合法: \(entry)")))
                     return
@@ -297,9 +346,21 @@ final class JSModuleHost {
                       var __handler = \(handlerJSON);
                       var fn = globalThis[__handler];
                       if (typeof fn !== 'function') throw new Error('按钮 handler 不存在: ' + __handler);
-                      var context = {config:__config, instanceId:'default', requestId:'r'+Date.now(), forceRefresh:false};
+                      var context = {config:__config, instanceId:'default', requestId:'\(UUID().uuidString)', forceRefresh:\(forceRefresh)};
                       await fn({id: \(actionIdJSON)}, context);
                       return JSON.stringify(null);
+                    })()
+                    """
+                } else if entry == "__proxy" {
+                    script = """
+                    (async function(){
+                      var fn = (typeof globalThis.proxy === 'function') ? globalThis.proxy
+                        : (globalThis.hawk && typeof globalThis.hawk.proxy === 'function') ? globalThis.hawk.proxy
+                        : (typeof __drpyExports !== 'undefined' && __drpyExports && typeof __drpyExports.proxy === 'function') ? __drpyExports.proxy
+                        : null;
+                      if (!fn) throw new Error('模块没有 proxy 入口（getProxy 封面代理）');
+                      var r = await fn(\(paramsJSON));
+                      return JSON.stringify(r === undefined ? null : r);
                     })()
                     """
                 } else {
@@ -309,7 +370,7 @@ final class JSModuleHost {
                       var __entry = \(entryJSON);
                       if (!h || typeof h[__entry] !== 'function') throw new Error('模块没有 ' + __entry + ' 入口');
                       var params = \(paramsJSON);
-                      var context = {config:__config, instanceId:'default', requestId:'r'+Date.now(), forceRefresh:false};
+                      var context = {config:__config, instanceId:'default', requestId:'\(UUID().uuidString)', forceRefresh:\(forceRefresh)};
                       var r = await h[__entry](params, context);
                       return JSON.stringify(r === undefined ? null : r);
                     })()
@@ -351,14 +412,30 @@ final class JSModuleHost {
     // MARK: - 原生桥
     private func installBridges(ctx: JSContext, queue: DispatchQueue,
                                 registry: HamoHandleRegistry,
+                                isFinished: @escaping () -> Bool,
                                 onFirstDownload: @escaping () -> Void) {
         let moduleId = module.id
         let moduleVersion = module.version
+        // 挂起上限 128（协议 §12）：超限桥调用直接拒绝，不无上限并发打爆
+        let pendingLock = NSLock()
+        var pending = 0
+        func acquirePending() -> Bool {
+            pendingLock.lock(); defer { pendingLock.unlock() }
+            if pending >= 128 { return false }
+            pending += 1
+            return true
+        }
+        func releasePending() {
+            pendingLock.lock(); pending = max(0, pending - 1); pendingLock.unlock()
+        }
         // __native(name, payloadJSON, callback) callback(errString, resultJSON)
         let native: @convention(block) (String, String, JSValue) -> Void = { name, payload, cb in
             let obj = (try? JSONSerialization.jsonObject(with: Data(payload.utf8))) as? [String: Any] ?? [:]
             func done(_ err: String?, _ result: Any?, sync: Bool = false) {
+                // 入口已结束/超时：迟到回调不再恢复 JS（防超时后写存储/弹窗/再发请求）
+                if isFinished() { return }
                 let deliver = {
+                    if isFinished() { return }
                     var args: [Any] = [err ?? NSNull()]
                     if let result,
                        let data = try? JSONSerialization.data(withJSONObject: result),
@@ -373,7 +450,8 @@ final class JSModuleHost {
             }
             switch name {
             case "http":
-                Self.http(obj) { err, res in done(err, res) }
+                guard acquirePending() else { done("挂起请求超过 128 上限", nil); break }
+                Self.http(obj) { err, res in releasePending(); done(err, res) }
             case "httpSync":
                 // drpy prelude req 是同步的：在 JS 队列线程阻塞等结果（非主线程）
                 let sem = DispatchSemaphore(value: 0)
@@ -385,11 +463,16 @@ final class JSModuleHost {
                 _ = sem.wait(timeout: .now() + 65)
                 done(syncErr ?? (syncRes == nil ? "请求超时" : nil), syncRes, sync: true)
             case "sleep":
+                guard acquirePending() else { done("挂起请求超过 128 上限", nil); break }
                 let ms = min(max((obj["ms"] as? NSNumber)?.doubleValue ?? 0, 0), 60000)
-                queue.asyncAfter(deadline: .now() + ms / 1000) { done(nil, ["ok": true]) }
+                queue.asyncAfter(deadline: .now() + ms / 1000) { releasePending(); done(nil, ["ok": true]) }
             case "cacheGet":
-                done(nil, ["value": KVStore.shared.cacheGet(moduleId, obj["key"] as? String ?? "") ?? NSNull()], sync: true)
+                let v = KVStore.shared.cacheGet(moduleId, obj["key"] as? String ?? "")
+                done(nil, ["hit": v != nil, "value": v ?? NSNull()], sync: true)
             case "cacheSet":
+                if obj["ttl"] != nil && !(obj["ttl"] is NSNumber) {
+                    done("KV ttl 须为数字", nil, sync: true); break
+                }
                 if KVStore.shared.cacheSet(moduleId, obj["key"] as? String ?? "",
                                            obj["value"], ttl: (obj["ttl"] as? NSNumber)?.doubleValue ?? 3600) {
                     done(nil, ["ok": true], sync: true)
@@ -403,7 +486,8 @@ final class JSModuleHost {
                 KVStore.shared.cacheClear(moduleId)
                 done(nil, ["ok": true], sync: true)
             case "storageGet":
-                done(nil, ["value": KVStore.shared.storageGet(moduleId, obj["key"] as? String ?? "") ?? NSNull()], sync: true)
+                let v = KVStore.shared.storageGet(moduleId, obj["key"] as? String ?? "")
+                done(nil, ["hit": v != nil, "value": v ?? NSNull()], sync: true)
             case "storageSet":
                 if KVStore.shared.storageSet(moduleId, obj["key"] as? String ?? "", obj["value"]) {
                     done(nil, ["ok": true], sync: true)
@@ -418,6 +502,9 @@ final class JSModuleHost {
                 done(nil, ["ok": true], sync: true)
             case "crypto":
                 done(nil, CryptoBridge.handle(obj), sync: true)
+            case "decodeText":
+                let data = Data(base64Encoded: obj["dataBase64"] as? String ?? "") ?? Data()
+                done(nil, ["value": Self.decodeText(data, charset: obj["charset"] as? String)], sync: true)
             case "toast":
                 let msg = obj["msg"] as? String ?? ""
                 DispatchQueue.main.async {
@@ -628,12 +715,23 @@ final class JSModuleHost {
     }
 
     private static func decodeText(_ body: Data, charset: String?) -> String {
-        if let cs = charset?.lowercased(), cs.contains("gb") || cs.contains("18030") || cs.contains("2312") {
-            let enc = String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(
-                CFStringConvertIANACharSetNameToEncoding("GB18030" as CFString)))
-            if let s = String(data: body, encoding: enc) { return s }
+        // 通用 IANA charset（gb18030/big5/shift_jis/euc-kr…），旧版只认 gb 系其余有损
+        if let cs = charset?.trimmingCharacters(in: .whitespaces), !cs.isEmpty {
+            let cf = CFStringConvertIANACharSetNameToEncoding(cs as CFString)
+            if cf != kCFStringEncodingInvalidId {
+                let enc = String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(cf))
+                if let s = String(data: body, encoding: enc) { return s }
+            }
         }
         return String(data: body, encoding: .utf8) ?? String(decoding: body, as: UTF8.self)
+    }
+
+    /// 标量转字符串走 JSON 语义：布尔 true/false（旧版 NSNumber 插值变 1/0）
+    private static func scalarString(_ v: Any) -> String {
+        if let n = v as? NSNumber, CFGetTypeID(n) == CFBooleanGetTypeID() {
+            return n.boolValue ? "true" : "false"
+        }
+        return "\(v)"
     }
 
     // MARK: - HTTP
@@ -649,20 +747,33 @@ final class JSModuleHost {
     /// data 为字符串 + dataEncoding:"base64" 时解码为二进制体（shim 把
     /// Uint8Array/ArrayBuffer 转成此形态过桥）；base64 无效直接报错不静默发空体。
     private static func makeRequest(_ o: [String: Any], method: String? = nil) throws -> URLRequest {
-        guard let urlStr = o["url"] as? String, var comps = URLComponents(string: urlStr) else {
+        guard let rawURL = o["url"] as? String, !rawURL.isEmpty else {
             throw JSError.message("URL 无效")
+        }
+        // 未编码中文/空格 URL 先百分号编码再解析（旧版直接无效）
+        let urlStr = URL(string: rawURL) != nil ? rawURL
+            : (rawURL.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? rawURL)
+        guard var comps = URLComponents(string: urlStr) else {
+            throw JSError.message("URL 无效")
+        }
+        // scheme 只许 http/https 且 host 非空（file:// 读容器文件堵死）
+        let scheme = comps.scheme?.lowercased() ?? ""
+        guard scheme == "http" || scheme == "https", let rawHost = comps.host, !rawHost.isEmpty else {
+            throw JSError.message("URL 无效（只许带 host 的 http/https）")
         }
         if let params = o["params"] as? [String: Any], !params.isEmpty {
             var items = comps.queryItems ?? []
-            for (k, v) in params {
+            // params 按键排序：字典序随机致签名接口间歇失败，确定性顺序
+            for k in params.keys.sorted() {
+                let v = params[k]!
                 if let arr = v as? [Any] {
-                    for e in arr { items.append(URLQueryItem(name: k, value: "\(e)")) }
+                    for e in arr { items.append(URLQueryItem(name: k, value: scalarString(e))) }
                 } else if v is [String: Any],
                           let d = try? JSONSerialization.data(withJSONObject: v),
                           let s = String(data: d, encoding: .utf8) {
                     items.append(URLQueryItem(name: k, value: s))
                 } else if !(v is NSNull) {
-                    items.append(URLQueryItem(name: k, value: "\(v)"))
+                    items.append(URLQueryItem(name: k, value: scalarString(v)))
                 }
             }
             comps.queryItems = items
@@ -677,9 +788,16 @@ final class JSModuleHost {
         if blocked { throw JSError.message("不许访问内网地址") }
         var req = URLRequest(url: url)
         req.httpMethod = (method ?? (o["method"] as? String ?? "GET")).uppercased()
-        req.timeoutInterval = min(max(((o["timeout"] as? NSNumber)?.doubleValue ?? 30000) / 1000, 1), 60)
+        // timeout 下限 0.1 秒：抢速亚秒探活可做（旧版钳 1 秒起）
+        req.timeoutInterval = min(max(((o["timeout"] as? NSNumber)?.doubleValue ?? 30000) / 1000, 0.1), 60)
         if let headers = o["headers"] as? [String: Any] {
-            for (k, v) in headers { req.setValue("\(v)", forHTTPHeaderField: k) }
+            for (k, v) in headers where !(v is NSNull) {
+                req.setValue(scalarString(v), forHTTPHeaderField: k)
+            }
+        }
+        if req.value(forHTTPHeaderField: "User-Agent") == nil {
+            req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15",
+                         forHTTPHeaderField: "User-Agent")
         }
         if let data = o["data"], !(data is NSNull) {
             if let s = data as? String {
@@ -693,19 +811,34 @@ final class JSModuleHost {
                 }
             } else if (req.value(forHTTPHeaderField: "Content-Type") ?? "").contains("application/x-www-form-urlencoded"),
                       let dict = data as? [String: Any] {
-                let body = dict.map { k, v in
-                    "\(k.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? k)=\("\(v)".addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "\(v)")"
+                let body = dict.keys.sorted().map { k in
+                    let v = scalarString(dict[k]!)
+                    return "\(k.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? k)=\(v.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? v)"
                 }.joined(separator: "&")
                 req.httpBody = body.data(using: .utf8)
-            } else if let d = try? JSONSerialization.data(withJSONObject: data) {
+            } else if let d = try? JSONSerialization.data(withJSONObject: data, options: [.fragmentsAllowed]) {
+                // 数字/布尔顶层 data 也序列化（旧版静默空体照发）
                 req.httpBody = d
                 if req.value(forHTTPHeaderField: "Content-Type") == nil {
                     req.setValue("application/json", forHTTPHeaderField: "Content-Type")
                 }
+            } else {
+                throw JSError.message("data 不可序列化")
+            }
+            if let body = req.httpBody, body.count > 20 * 1024 * 1024 {
+                throw JSError.message("请求体超过 20MiB 上限")
             }
         }
         return req
     }
+
+    private static let sharedHTTPSession: URLSession = {
+        let config = URLSessionConfiguration.default
+        config.httpShouldSetCookies = true
+        config.httpCookieStorage = HTTPCookieStorage.shared
+        config.httpCookieAcceptPolicy = .always
+        return URLSession(configuration: config)
+    }()
 
     private static func http(_ o: [String: Any], completion: @escaping (String?, Any?) -> Void) {
         let urlStr = o["url"] as? String ?? ""
@@ -715,11 +848,10 @@ final class JSModuleHost {
         } catch {
             completion(error.localizedDescription, nil); return
         }
-        let config = URLSessionConfiguration.ephemeral
-        config.httpShouldSetCookies = false
-        let session = URLSession(configuration: config)
+        // 共用会话 + Cookie 罐：登录态跨请求保留、连接复用（旧版每请求 ephemeral
+        // 且不存 Cookie，靠 Set-Cookie 的站全失效）。模块显式 Cookie 头优先于罐。
+        let session = Self.sharedHTTPSession
         session.dataTask(with: req) { data, resp, err in
-            defer { session.finishTasksAndInvalidate() }
             if let err {
                 completion(err.localizedDescription, nil); return
             }
@@ -728,28 +860,41 @@ final class JSModuleHost {
             var headers: [String: String] = [:]
             http?.allHeaderFields.forEach { headers["\($0.key)"] = "\($0.value)" }
             let body = data ?? Data()
-            if let maxB = (o["maxBytes"] as? NSNumber)?.intValue, body.count > maxB {
-                completion("文件超过 \(maxB / 1024 / 1024)MiB 上限", nil); return
+            // 普通 $http 响应上限 20MiB（协议 §12），模块自带 maxBytes 取更小者
+            let cap = min((o["maxBytes"] as? NSNumber)?.intValue ?? Int.max, 20 * 1024 * 1024)
+            if body.count > cap {
+                completion("响应超过 \(cap / 1024 / 1024)MiB 上限", nil); return
             }
             let type = o["responseType"] as? String ?? "auto"
+            guard ["auto", "text", "json", "base64", "binary"].contains(type) else {
+                completion("responseType 不合法: \(type)", nil); return
+            }
+            // charset：显式选项优先，其次响应头 Content-Type 的 charset
+            var charset = o["charset"] as? String
+            if charset == nil, let ct = headers.first(where: { $0.key.lowercased() == "content-type" })?.value,
+               let r = ct.range(of: "charset=", options: .caseInsensitive) {
+                charset = String(ct[r.upperBound...]).split(separator: ";").first
+                    .map { $0.trimmingCharacters(in: .whitespaces) }
+            }
             var result: [String: Any] = ["status": status, "headers": headers,
+                                         "ok": (200..<300).contains(status),
                                          "url": resp?.url?.absoluteString ?? urlStr]
             switch type {
             case "base64", "binary":
                 result["dataBase64"] = body.base64EncodedString()
             case "text":
-                result["data"] = Self.decodeText(body, charset: o["charset"] as? String)
+                result["data"] = Self.decodeText(body, charset: charset)
             case "json":
-                if let j = try? JSONSerialization.jsonObject(with: body) {
+                if let j = try? JSONSerialization.jsonObject(with: body, options: [.fragmentsAllowed]) {
                     result["data"] = j
                 } else {
                     completion("JSON 解析失败", nil); return
                 }
             default:
-                if let j = try? JSONSerialization.jsonObject(with: body) {
+                if let j = try? JSONSerialization.jsonObject(with: body, options: [.fragmentsAllowed]) {
                     result["data"] = j
                 } else {
-                    result["data"] = Self.decodeText(body, charset: o["charset"] as? String)
+                    result["data"] = Self.decodeText(body, charset: charset)
                 }
             }
             completion(nil, result)
@@ -818,13 +963,20 @@ final class JSModuleHost {
     static let shim = #"""
     (function(){
       // JSCore 缺失的 Web 全局 polyfill
+      // btoa/atob 按 Web 语义：btoa 非 Latin1 抛错、atob 非法字符抛错（旧版给垃圾串）
       if (typeof globalThis.atob !== 'function') {
         var B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
         globalThis.btoa = function(s) {
-          var out = '', i = 0;
           s = String(s);
+          var out = '', i = 0;
           while (i < s.length) {
-            var a = s.charCodeAt(i++), b = i < s.length ? s.charCodeAt(i++) : NaN, c = i < s.length ? s.charCodeAt(i++) : NaN;
+            var a = s.charCodeAt(i++);
+            if (a > 255) throw new Error('btoa: 字符串含非 Latin1 字符');
+            var b = i < s.length ? s.charCodeAt(i++) : NaN;
+            var c = i < s.length ? s.charCodeAt(i++) : NaN;
+            if ((b === b && b > 255) || (c === c && c > 255)) {
+              throw new Error('btoa: 字符串含非 Latin1 字符');
+            }
             out += B64[a >> 2] + B64[((a & 3) << 4) | (isNaN(b) ? 0 : b >> 4)] +
                    (isNaN(b) ? '=' : B64[((b & 15) << 2) | (isNaN(c) ? 0 : c >> 6)]) +
                    (isNaN(c) ? '=' : B64[c & 63]);
@@ -832,12 +984,16 @@ final class JSModuleHost {
           return out;
         };
         globalThis.atob = function(s) {
-          s = String(s).replace(/[^A-Za-z0-9+/=]/g, '');
+          s = String(s).replace(/[\t\n\f\r ]/g, '');
+          if (s.length % 4 === 1 || /[^A-Za-z0-9+/=]/.test(s)) {
+            throw new Error('atob: 非法 base64');
+          }
+          s = s.replace(/=+$/, '');
           var out = '', i = 0;
           while (i < s.length) {
             var a = B64.indexOf(s[i++]), b = B64.indexOf(s[i++]);
-            var c = s[i] === '=' ? -1 : B64.indexOf(s[i]); i++;
-            var d = s[i] === '=' ? -1 : B64.indexOf(s[i]); i++;
+            var c = i < s.length ? B64.indexOf(s[i++]) : -1;
+            var d = i < s.length ? B64.indexOf(s[i++]) : -1;
             out += String.fromCharCode((a << 2) | (b >> 4));
             if (c >= 0) out += String.fromCharCode(((b & 15) << 4) | (c >> 2));
             if (d >= 0) out += String.fromCharCode(((c & 3) << 6) | d);
@@ -853,32 +1009,65 @@ final class JSModuleHost {
           for (var i = 0; i < utf8.length; i++) bytes[i] = utf8.charCodeAt(i);
           return bytes;
         };
-        globalThis.TextDecoder = function() {};
+      }
+      if (typeof globalThis.TextDecoder !== 'function') {
+        // label 真生效：非 utf-8 走原生 charset 解码（gb18030/big5/shift_jis…）
+        globalThis.TextDecoder = function(label) {
+          this.encoding = String(label || 'utf-8').toLowerCase();
+        };
         globalThis.TextDecoder.prototype.decode = function(bytes) {
-          var bin = '';
-          var arr = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
-          for (var i = 0; i < arr.length; i++) bin += String.fromCharCode(arr[i]);
-          try { return decodeURIComponent(escape(bin)); } catch (e) { return bin; }
+          var arr;
+          if (bytes instanceof Uint8Array) arr = bytes;
+          else if (typeof ArrayBuffer !== 'undefined' && bytes instanceof ArrayBuffer) arr = new Uint8Array(bytes);
+          else if (typeof ArrayBuffer !== 'undefined' && ArrayBuffer.isView && ArrayBuffer.isView(bytes)) {
+            arr = new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+          } else arr = new Uint8Array(bytes || []);
+          if (this.encoding === 'utf-8' || this.encoding === 'utf8' || this.encoding === 'unicode-1-1-utf-8') {
+            var bin = '';
+            for (var i = 0; i < arr.length; i += 8192) {
+              bin += String.fromCharCode.apply(null, arr.subarray(i, i + 8192));
+            }
+            try { return decodeURIComponent(escape(bin)); } catch (e) { return bin; }
+          }
+          var bin2 = '';
+          for (var j = 0; j < arr.length; j += 8192) {
+            bin2 += String.fromCharCode.apply(null, arr.subarray(j, j + 8192));
+          }
+          var r = callSync('decodeText', {dataBase64: btoa(bin2), charset: this.encoding});
+          return r ? r.value : '';
         };
       }
       if (typeof globalThis.URL !== 'function') {
-        function parseURL(u) {
-          var m = /^([a-zA-Z][a-zA-Z0-9+.-]*:)?(\/\/[^/?#]*)?([^?#]*)(\?[^#]*)?(#.*)?$/.exec(String(u));
-          return {protocol: m[1] || '', host: (m[2] || '').slice(2), pathname: m[3] || '',
-                  search: m[4] || '', hash: m[5] || ''};
+        function safeDecode(s) {
+          // 裸 % 不抛 URIError，原样保留
+          try { return decodeURIComponent(s.replace(/\+/g, ' ')); }
+          catch (e) { return s.replace(/\+/g, ' '); }
+        }
+        function encodePart(s) {
+          return encodeURIComponent(s).replace(/%20/g, '+');
         }
         globalThis.URLSearchParams = function(init) {
           this._pairs = [];
           var self = this;
+          if (init === undefined || init === null) return;
           if (typeof init === 'string') {
             init.replace(/^\?/, '').split('&').forEach(function(p) {
               if (!p) return;
               var i = p.indexOf('=');
-              self._pairs.push([decodeURIComponent((i < 0 ? p : p.slice(0, i)).replace(/\+/g, ' ')),
-                                decodeURIComponent((i < 0 ? '' : p.slice(i + 1)).replace(/\+/g, ' '))]);
+              self._pairs.push([safeDecode(i < 0 ? p : p.slice(0, i)),
+                                safeDecode(i < 0 ? '' : p.slice(i + 1))]);
             });
-          } else if (init && typeof init === 'object') {
-            Object.keys(init).forEach(function(k) { self._pairs.push([k, String(init[k])]); });
+          } else if (Array.isArray(init)) {
+            init.forEach(function(pair) {
+              if (!pair || pair.length < 2) throw new TypeError('URLSearchParams 数组形态须为 [[k,v],...]');
+              self._pairs.push([String(pair[0]), String(pair[1])]);
+            });
+          } else if (typeof init === 'object') {
+            if (typeof init.forEach === 'function' && init._pairs) {
+              init._pairs.forEach(function(p) { self._pairs.push([p[0], p[1]]); });
+            } else {
+              Object.keys(init).forEach(function(k) { self._pairs.push([k, String(init[k])]); });
+            }
           }
         };
         URLSearchParams.prototype.get = function(k) {
@@ -890,59 +1079,165 @@ final class JSModuleHost {
         };
         URLSearchParams.prototype.has = function(k) { return this.get(k) !== null; };
         URLSearchParams.prototype.set = function(k, v) {
-          this.delete(k); this._pairs.push([k, String(v)]);
+          var done = false, out = [];
+          this._pairs.forEach(function(p) {
+            if (p[0] === k) { if (!done) { out.push([k, String(v)]); done = true; } }
+            else out.push(p);
+          });
+          if (!done) out.push([k, String(v)]);
+          this._pairs = out;
         };
         URLSearchParams.prototype.append = function(k, v) { this._pairs.push([k, String(v)]); };
         URLSearchParams.prototype.delete = function(k) {
           this._pairs = this._pairs.filter(function(p) { return p[0] !== k; });
         };
-        URLSearchParams.prototype.forEach = function(fn) {
-          this._pairs.forEach(function(p) { fn(p[1], p[0]); });
+        URLSearchParams.prototype.forEach = function(fn, thisArg) {
+          var self = this;
+          this._pairs.forEach(function(p) { fn.call(thisArg, p[1], p[0], self); });
         };
+        function makeIter(pairs, pick) {
+          var i = 0;
+          var it = {next: function() {
+            return i < pairs.length ? {value: pick(pairs[i++]), done: false} : {done: true};
+          }};
+          if (typeof Symbol !== 'undefined' && Symbol.iterator) {
+            it[Symbol.iterator] = function() { return it; };
+          }
+          return it;
+        }
+        URLSearchParams.prototype.keys = function() {
+          return makeIter(this._pairs, function(p) { return p[0]; });
+        };
+        URLSearchParams.prototype.values = function() {
+          return makeIter(this._pairs, function(p) { return p[1]; });
+        };
+        URLSearchParams.prototype.entries = function() {
+          return makeIter(this._pairs, function(p) { return p.slice(); });
+        };
+        if (typeof Symbol !== 'undefined' && Symbol.iterator) {
+          URLSearchParams.prototype[Symbol.iterator] = URLSearchParams.prototype.entries;
+        }
         URLSearchParams.prototype.toString = function() {
           return this._pairs.map(function(p) {
-            return encodeURIComponent(p[0]) + '=' + encodeURIComponent(p[1]);
+            return encodePart(p[0]) + '=' + encodePart(p[1]);
           }).join('&');
         };
+        URLSearchParams.prototype.sort = function() {
+          this._pairs.sort(function(a, b) { return a[0] < b[0] ? -1 : (a[0] > b[0] ? 1 : 0); });
+        };
+        function parseAuthority(authority) {
+          var userinfo = '', hostport = authority;
+          var at = authority.lastIndexOf('@');
+          if (at >= 0) { userinfo = authority.slice(0, at); hostport = authority.slice(at + 1); }
+          var username = userinfo, password = '';
+          var colon = userinfo.indexOf(':');
+          if (colon >= 0) { username = userinfo.slice(0, colon); password = userinfo.slice(colon + 1); }
+          var hostname = hostport, port = '';
+          if (hostport[0] === '[') {
+            var close = hostport.indexOf(']');
+            hostname = hostport.slice(0, close + 1);
+            if (hostport[close + 1] === ':') port = hostport.slice(close + 2);
+          } else {
+            var c2 = hostport.lastIndexOf(':');
+            if (c2 >= 0 && /^\d*$/.test(hostport.slice(c2 + 1))) {
+              hostname = hostport.slice(0, c2); port = hostport.slice(c2 + 1);
+            }
+          }
+          return {username: username, password: password, hostname: hostname, port: port};
+        }
+        function normalizePath(path) {
+          var segs = [];
+          var trailing = /\/(\.|\.\.)?$/.test(path);
+          path.split('/').forEach(function(seg) {
+            if (seg === '..') segs.pop();
+            else if (seg !== '.') segs.push(seg);
+          });
+          var out = segs.join('/');
+          if (path[0] === '/' && out[0] !== '/') out = '/' + out;
+          if (trailing && out.slice(-1) !== '/') out += '/';
+          return out || '/';
+        }
         globalThis.URL = function(url, base) {
           var u = String(url);
-          if (base && !/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(u)) {
-            var b = parseURL(base);
-            if (u.slice(0, 2) === '//') u = b.protocol + u;
-            else if (u[0] === '/') u = b.protocol + '//' + b.host + u;
-            else if (u[0] === '?' || u[0] === '#') u = b.protocol + '//' + b.host + b.pathname + u;
-            else {
-              var dir = b.pathname.replace(/[^/]*$/, '');
-              u = b.protocol + '//' + b.host + dir + u;
-            }
-            // 处理 ../ 与 ./
-            var p = parseURL(u);
-            var segs = [];
-            p.pathname.split('/').forEach(function(seg) {
-              if (seg === '..') segs.pop();
-              else if (seg !== '.') segs.push(seg);
-            });
-            u = p.protocol + '//' + p.host + segs.join('/') + p.search + p.hash;
+          var baseObj = null;
+          if (base !== undefined && base !== null) {
+            baseObj = (base instanceof globalThis.URL) ? base : new globalThis.URL(String(base));
           }
-          var parts = parseURL(u);
-          if (!parts.protocol) throw new TypeError('Invalid URL: ' + u);
-          this.protocol = parts.protocol;
-          this.host = parts.host;
-          this.hostname = parts.host.split(':')[0];
-          this.port = parts.host.indexOf(':') >= 0 ? parts.host.split(':')[1] : '';
-          this.pathname = parts.pathname || '/';
-          this.hash = parts.hash;
-          this.origin = parts.protocol + '//' + parts.host;
-          this.searchParams = new URLSearchParams(parts.search);
+          var m = /^([a-zA-Z][a-zA-Z0-9+.-]*:)?(\/\/[^/?#]*)?([^?#]*)(\?[^#]*)?(#.*)?$/.exec(u);
+          var protocol = m[1] || '', authority = m[2] ? m[2].slice(2) : null;
+          var path = m[3] || '', search = m[4] || '', hash = m[5] || '';
+          if (!protocol) {
+            if (!baseObj) throw new TypeError('Invalid URL: ' + u);
+            protocol = baseObj.protocol;
+            if (authority === null) {
+              authority = baseObj._authority;
+              if (path === '') {
+                path = baseObj.pathname;
+                if (!search) search = baseObj.search;
+              } else if (path[0] !== '/') {
+                path = baseObj.pathname.replace(/[^/]*$/, '') + path;
+              }
+            }
+          }
+          if (authority === null) authority = '';
+          path = normalizePath(path || '/');
+          var auth = parseAuthority(authority);
+          this._protocol = protocol.toLowerCase();
+          this._username = auth.username;
+          this._password = auth.password;
+          this._hostname = auth.hostname;
+          this._port = auth.port;
+          this._pathname = path;
+          this._hash = hash;
+          this.searchParams = new URLSearchParams(search);
           var self = this;
-          Object.defineProperty(this, 'search', {get: function() {
+          function def(name, get, set) {
+            Object.defineProperty(self, name, {get: get, set: set, enumerable: true});
+          }
+          def('protocol', function() { return self._protocol; },
+              function(v) { v = String(v); self._protocol = v.slice(-1) === ':' ? v.toLowerCase() : v.toLowerCase() + ':'; });
+          def('username', function() { return self._username; },
+              function(v) { self._username = String(v); });
+          def('password', function() { return self._password; },
+              function(v) { self._password = String(v); });
+          def('hostname', function() { return self._hostname; },
+              function(v) { self._hostname = String(v).split(':')[0]; });
+          def('port', function() { return self._port; },
+              function(v) { self._port = String(v).replace(/\D/g, ''); });
+          def('host', function() { return self._hostname + (self._port ? ':' + self._port : ''); },
+              function(v) {
+                var a = parseAuthority(String(v));
+                self._hostname = a.hostname; self._port = a.port;
+              });
+          def('_authority', function() {
+            var user = self._username
+              ? self._username + (self._password ? ':' + self._password : '') + '@' : '';
+            return user + self.host;
+          }, function() {});
+          def('pathname', function() { return self._pathname; },
+              function(v) { v = String(v); self._pathname = normalizePath(v[0] === '/' ? v : '/' + v); });
+          def('search', function() {
             var q = self.searchParams.toString();
             return q ? '?' + q : '';
-          }});
-          Object.defineProperty(this, 'href', {get: function() {
-            return self.protocol + '//' + self.host + self.pathname + self.search + self.hash;
-          }});
+          }, function(v) {
+            v = String(v);
+            self.searchParams = new URLSearchParams(v[0] === '?' ? v.slice(1) : v);
+          });
+          def('hash', function() { return self._hash; },
+              function(v) { v = String(v); self._hash = v ? (v[0] === '#' ? v : '#' + v) : ''; });
+          def('origin', function() { return self._protocol + '//' + self.host; }, function() {});
+          def('href', function() {
+            return self._protocol + '//' + self._authority + self._pathname + self.search + self._hash;
+          }, function(v) {
+            var n = new globalThis.URL(String(v));
+            self._protocol = n._protocol; self._username = n._username;
+            self._password = n._password; self._hostname = n._hostname;
+            self._port = n._port; self._pathname = n._pathname;
+            self._hash = n._hash; self.searchParams = n.searchParams;
+          });
         };
+        URL.prototype.toString = function() { return this.href; };
+        URL.prototype.toJSON = function() { return this.href; };
       }
       function call(name, payload){
         return new Promise(function(resolve, reject){
@@ -961,34 +1256,66 @@ final class JSModuleHost {
         return out;
       }
       if (typeof globalThis.getProxy !== 'function') {
-        globalThis.getProxy = function(){ return ''; };
+        // 映匣原生封面代理：模块拼 getProxy()+"&url="+encodeURIComponent(封面)，
+        // 宿主封面管线认 fengproxy:// 标记、回调模块 proxy(params) 拿图。
+        // 旧版回空串，封面地址拼成 &url=... 全占位。
+        globalThis.getProxy = function(){
+          var id = (globalThis.$env && $env.module && $env.module.id) || '';
+          return 'fengproxy://proxy?module=' + encodeURIComponent(id);
+        };
       }
       // 映匣 drpy prelude 兼容：同步 req / local / ENV（pdfa/pdfh 未实现明报错）
       if (typeof globalThis.req !== 'function') {
         globalThis.req = function(url, opts){
           opts = opts || {};
+          var headers = {};
+          var srcHeaders = opts.headers || {};
+          Object.keys(srcHeaders).forEach(function(k){ headers[k] = srcHeaders[k]; });
+          // opts.cookies 透传（字符串或对象），模块自管会话靠它
+          if (opts.cookies) {
+            if (typeof opts.cookies === 'string') {
+              if (!headers.Cookie && !headers.cookie) headers.Cookie = opts.cookies;
+            } else if (typeof opts.cookies === 'object') {
+              var pairs = Object.keys(opts.cookies).map(function(k){
+                return k + '=' + opts.cookies[k];
+              });
+              if (pairs.length && !headers.Cookie && !headers.cookie) {
+                headers.Cookie = pairs.join('; ');
+              }
+            }
+          }
           var o = { url: String(url), method: opts.method || 'GET',
-                    headers: opts.headers || {},
+                    headers: headers,
                     responseType: (opts.buffer || opts.responseType === 'arraybuffer') ? 'base64' : 'text' };
           if (opts.body !== undefined) o.data = opts.body;
           if (opts.data !== undefined) o.data = opts.data;
           if (opts.timeout !== undefined) o.timeout = opts.timeout;
+          if (opts.charset !== undefined) o.charset = opts.charset;
           try {
             var r = callSync('httpSync', o);
             var content = (r && r.dataBase64 !== undefined) ? r.dataBase64
                         : ((r && r.data !== undefined) ? r.data : '');
+            // headers 键转小写（模块按 set-cookie 取），原键也保留
+            var outHeaders = {};
+            var rh = (r && r.headers) || {};
+            Object.keys(rh).forEach(function(k){
+              outHeaders[k] = rh[k];
+              outHeaders[k.toLowerCase()] = rh[k];
+            });
             return { code: (r && r.status) || 0, content: content,
-                     headers: (r && r.headers) || {} };
+                     headers: outHeaders, url: (r && r.url) || String(url) };
           } catch (e) {
-            return { code: 0, content: '', headers: {}, error: String(e && e.message || e) };
+            return { code: 0, content: '', headers: {}, url: String(url),
+                     error: String(e && e.message || e) };
           }
         };
       }
       if (typeof globalThis.local !== 'object') {
         globalThis.local = {
-          get: function(k){
+          get: function(k, defaultValue){
             var r = callSync('storageGet', {key: 'drpy:' + String(k)});
-            return r ? r.value : null;
+            if (r && r.hit) return r.value;
+            return defaultValue !== undefined ? defaultValue : null;
           },
           set: function(k, v){
             callSync('storageSet', {key: 'drpy:' + String(k), value: v});
@@ -1102,14 +1429,22 @@ final class JSModuleHost {
         return (f && typeof f === 'object' && typeof f.__hamoFileHandle === 'string')
           ? f.__hamoFileHandle : null;
       }
+      function copyOpts(o, url, method, data){
+        var req = {};
+        o = o || {};
+        for (var k in o) req[k] = o[k];
+        req.url = url; req.method = method;
+        if (data !== undefined) req.data = data;
+        return req;
+      }
       globalThis.$http = {
-        request: function(o){ return httpReq(o || {}); },
-        get: function(url, o){ o = o || {}; o.url = url; o.method = 'GET'; return httpReq(o); },
-        head: function(url, o){ o = o || {}; o.url = url; o.method = 'HEAD'; return httpReq(o); },
-        delete: function(url, o){ o = o || {}; o.url = url; o.method = 'DELETE'; return httpReq(o); },
-        post: function(url, data, o){ o = o || {}; o.url = url; o.method = 'POST'; if (data !== undefined) o.data = data; return httpReq(o); },
-        put: function(url, data, o){ o = o || {}; o.url = url; o.method = 'PUT'; if (data !== undefined) o.data = data; return httpReq(o); },
-        patch: function(url, data, o){ o = o || {}; o.url = url; o.method = 'PATCH'; if (data !== undefined) o.data = data; return httpReq(o); },
+        request: function(o){ return httpReq(copyOpts(o, o && o.url, (o && o.method) || 'GET')); },
+        get: function(url, o){ return httpReq(copyOpts(o, url, 'GET')); },
+        head: function(url, o){ return httpReq(copyOpts(o, url, 'HEAD')); },
+        delete: function(url, o){ return httpReq(copyOpts(o, url, 'DELETE')); },
+        post: function(url, data, o){ return httpReq(copyOpts(o, url, 'POST', data)); },
+        put: function(url, data, o){ return httpReq(copyOpts(o, url, 'PUT', data)); },
+        patch: function(url, data, o){ return httpReq(copyOpts(o, url, 'PATCH', data)); },
         download: function(url, o){
           o = o || {};
           var req = {url: String(url)};
@@ -1179,19 +1514,110 @@ final class JSModuleHost {
         },
         write: function(key, data, ext){ return call('fileWrite', {key: String(key), ext: ext || 'mp4', dataBase64: toB64(data)}); }
       };
+      // setTimeout/setInterval/fetch 补齐（旧版裸用 ReferenceError）
+      (function(){
+        var timers = {}, nextId = 1;
+        function schedule(fn, ms, repeat, args){
+          var id = nextId++;
+          var delay = Math.min(Math.max(Number(ms) || 0, 0), 60000);
+          var tick = function(){
+            if (!timers[id]) return;
+            if (!repeat) delete timers[id];
+            try { fn.apply(null, args); } catch (e) {}
+            if (repeat && timers[id]) {
+              call('sleep', {ms: delay}).then(tick).catch(function(){});
+            }
+          };
+          timers[id] = true;
+          call('sleep', {ms: delay}).then(tick).catch(function(){});
+          return id;
+        }
+        if (typeof globalThis.setTimeout !== 'function') {
+          globalThis.setTimeout = function(fn, ms){
+            return schedule(fn, ms, false, Array.prototype.slice.call(arguments, 2));
+          };
+          globalThis.clearTimeout = function(id){ delete timers[id]; };
+          globalThis.setInterval = function(fn, ms){
+            return schedule(fn, ms, true, Array.prototype.slice.call(arguments, 2));
+          };
+          globalThis.clearInterval = function(id){ delete timers[id]; };
+        }
+        if (typeof globalThis.fetch !== 'function') {
+          globalThis.fetch = function(url, opts){
+            opts = opts || {};
+            var o = {url: String(url), method: opts.method || 'GET',
+                     headers: opts.headers || {}, responseType: 'base64'};
+            if (opts.body !== undefined && opts.body !== null) o.data = opts.body;
+            return httpReq(o).then(function(r){
+              var bytes = b64ToBytes(r.data || '');
+              var text = null;
+              return {
+                ok: r.status >= 200 && r.status < 300,
+                status: r.status,
+                url: r.url,
+                headers: {
+                  get: function(k){
+                    var h = r.headers || {};
+                    for (var key in h) if (key.toLowerCase() === String(k).toLowerCase()) return h[key];
+                    return null;
+                  }
+                },
+                text: function(){
+                  if (text === null) {
+                    text = new TextDecoder().decode(bytes);
+                  }
+                  return Promise.resolve(text);
+                },
+                json: function(){
+                  return this.text().then(function(t){ return JSON.parse(t); });
+                },
+                arrayBuffer: function(){
+                  return Promise.resolve(bytes.buffer.slice(bytes.byteOffset,
+                                                            bytes.byteOffset + bytes.byteLength));
+                }
+              };
+            });
+          };
+        }
+      })();
       globalThis.$sleep = function(ms){
         if (typeof ms !== 'number' || !isFinite(ms) || ms < 0 || ms > 60000) {
           return Promise.reject(new RangeError('$sleep ms 须为 0-60000'));
         }
         return call('sleep', {ms: ms}).then(function(){});
       };
+      // KV 值校验：undefined/函数/Symbol/BigInt/非有限数拒绝（旧版静默删键/转 null），null 合法
+      function kvValidate(v, seen){
+        if (v === undefined) throw new TypeError('KV 值不能是 undefined（删除请用 delete）');
+        var t = typeof v;
+        if (t === 'function' || t === 'symbol' || t === 'bigint') {
+          throw new TypeError('KV 值类型不支持: ' + t);
+        }
+        if (t === 'number' && !isFinite(v)) throw new TypeError('KV 值不能是非有限数字');
+        if (v && t === 'object') {
+          seen = seen || [];
+          if (seen.indexOf(v) >= 0) throw new TypeError('KV 值不能循环引用');
+          seen.push(v);
+          if (Array.isArray(v)) v.forEach(function(e){ kvValidate(e, seen); });
+          else Object.keys(v).forEach(function(k){ kvValidate(v[k], seen); });
+          seen.pop();
+        }
+      }
+      var rememberInflight = {};
       globalThis.$cache = {
         get: function(key, fallback){
           return call('cacheGet', {key: String(key)}).then(function(r){
-            return (r && r.value !== null && r.value !== undefined) ? r.value : fallback;
+            return (r && r.hit) ? r.value : fallback;
           });
         },
         set: function(key, value, opts){
+          try {
+            kvValidate(value);
+            if (opts && opts.ttl !== undefined &&
+                (typeof opts.ttl !== 'number' || !isFinite(opts.ttl))) {
+              throw new TypeError('KV ttl 须为有限数字');
+            }
+          } catch (e) { return Promise.reject(e); }
           return call('cacheSet', {key: String(key), value: value, ttl: (opts && opts.ttl !== undefined) ? opts.ttl : 3600}).then(function(){});
         },
         delete: function(key){ return call('cacheDelete', {key: String(key)}).then(function(){}); },
@@ -1201,21 +1627,33 @@ final class JSModuleHost {
           var opts = (typeof a === 'function') ? {} : (a || {});
           var self = this;
           var load = function(){
-            return Promise.resolve().then(loader).then(function(v){
+            // 在途去重：同 key 并发 remember 只跑一次 loader
+            if (rememberInflight[key]) return rememberInflight[key];
+            var p = Promise.resolve().then(loader).then(function(v){
               return self.set(key, v, opts).then(function(){ return v; });
             });
+            rememberInflight[key] = p;
+            var clear = function(){ if (rememberInflight[key] === p) delete rememberInflight[key]; };
+            p.then(clear, clear);
+            return p;
           };
-          if (opts.forceRefresh) return load();
-          return self.get(key).then(function(v){ return v !== undefined ? v : load(); });
+          // ttl<=0 直跑 loader 不查缓存（协议口径，旧版仍先 get 命中）
+          if (opts.forceRefresh || (opts.ttl !== undefined && opts.ttl <= 0)) return load();
+          return call('cacheGet', {key: String(key)}).then(function(r){
+            return (r && r.hit) ? r.value : load();
+          });
         }
       };
       globalThis.$storage = {
         get: function(key, fallback){
           return call('storageGet', {key: String(key)}).then(function(r){
-            return (r && r.value !== null && r.value !== undefined) ? r.value : fallback;
+            return (r && r.hit) ? r.value : fallback;
           });
         },
-        set: function(key, value){ return call('storageSet', {key: String(key), value: value}).then(function(){}); },
+        set: function(key, value){
+          try { kvValidate(value); } catch (e) { return Promise.reject(e); }
+          return call('storageSet', {key: String(key), value: value}).then(function(){});
+        },
         delete: function(key){ return call('storageDelete', {key: String(key)}).then(function(){}); },
         clear: function(){ return call('storageClear', {}).then(function(){}); }
       };
@@ -1224,7 +1662,8 @@ final class JSModuleHost {
           var parts = [];
           for (var i = 0; i < arguments.length; i++) {
             var a = arguments[i];
-            try { parts.push(typeof a === 'string' ? a : JSON.stringify(a)); } catch (e) { parts.push(String(a)); }
+            if (a instanceof Error) parts.push(a.stack || a.message || String(a));
+            else try { parts.push(typeof a === 'string' ? a : JSON.stringify(a)); } catch (e) { parts.push(String(a)); }
           }
           call('log', {msg: level + ' ' + parts.join(' ')}).catch(function(){});
         };
@@ -1232,9 +1671,14 @@ final class JSModuleHost {
       globalThis.$log = {log: logFn('log'), debug: logFn('debug'), info: logFn('info'), warn: logFn('warn'), error: logFn('error')};
       globalThis.console = globalThis.$log;
       globalThis.$toast = {
-        show: function(msg){ return call('toast', {msg: String(msg || '')}); },
-        success: function(msg){ return call('toast', {msg: String(msg || '')}); },
-        error: function(msg){ return call('toast', {msg: String(msg || '')}); }
+        // 协议 Promise<boolean>，duration 钳 1-6 秒
+        show: function(msg, opts){
+          var d = (opts && typeof opts.duration === 'number') ? opts.duration : 2;
+          d = Math.min(6, Math.max(1, d));
+          return call('toast', {msg: String(msg || ''), duration: d}).then(function(){ return true; });
+        },
+        success: function(msg, opts){ return this.show(msg, opts); },
+        error: function(msg, opts){ return this.show(msg, opts); }
       };
       globalThis.$url = {
         resolve: function(rel, base){
@@ -1260,26 +1704,69 @@ final class JSModuleHost {
           if (r && r.__error) throw new Error(r.__error);
           return r ? r.value : null;
         }
-        function bytesArg(v){
-          if (v && typeof v === 'object' && v.value !== undefined) return v;
-          if (typeof v === 'string') return {value: v, encoding: 'utf8'};
-          if (v instanceof Uint8Array) {
+        function bytesArg(v, inputEncoding){
+          if (v && typeof v === 'object' && v.value !== undefined &&
+              !(typeof ArrayBuffer !== 'undefined' && ArrayBuffer.isView && ArrayBuffer.isView(v))) return v;
+          if (typeof v === 'string') return {value: v, encoding: inputEncoding || 'utf8'};
+          if (typeof ArrayBuffer !== 'undefined' &&
+              (v instanceof ArrayBuffer || (ArrayBuffer.isView && ArrayBuffer.isView(v)))) {
+            var bytes = (v instanceof ArrayBuffer) ? new Uint8Array(v)
+                        : new Uint8Array(v.buffer, v.byteOffset, v.byteLength);
             var bin = '';
-            for (var i = 0; i < v.length; i++) bin += String.fromCharCode(v[i]);
+            for (var i = 0; i < bytes.length; i += 8192) {
+              bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 8192));
+            }
             return {value: btoa(bin), encoding: 'base64'};
           }
-          return {value: String(v), encoding: 'utf8'};
+          return {value: String(v), encoding: inputEncoding || 'utf8'};
+        }
+        function outBytes(opts, v){
+          // output:'bytes' 回 Uint8Array（原生以 base64 过桥）
+          if (opts && opts.output === 'bytes' && typeof v === 'string') {
+            var bin = atob(v);
+            var bytes = new Uint8Array(bin.length);
+            for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+            return bytes;
+          }
+          return v;
         }
         var c = {};
         ['md5','sha1','sha256','sha512'].forEach(function(alg){
-          c[alg] = function(data, opts){ return sync('digest', {alg: alg, data: bytesArg(data), opts: opts || {}}); };
+          c[alg] = function(data, opts){ opts = opts || {};
+            return outBytes(opts, sync('digest', {alg: alg, data: bytesArg(data, opts.input), opts: opts})); };
         });
-        c.encode = function(data, opts){ return sync('encode', {data: bytesArg(data), opts: opts || {}}); };
-        c.randomBytes = function(count, opts){ return sync('random', {count: count, opts: opts || {}}); };
-        c.hmac = function(alg, data, key, opts){ return sync('hmac', {alg: alg, data: bytesArg(data), key: bytesArg(key), opts: opts || {}}); };
+        c.encode = function(data, opts){ opts = opts || {};
+          return outBytes(opts, sync('encode', {data: bytesArg(data, opts.input), opts: opts})); };
+        c.randomBytes = function(count, opts){ opts = opts || {};
+          if (!Number.isInteger(count) || count < 1 || count > 65536) {
+            throw new RangeError('randomBytes count 须为 1-65536 整数');
+          }
+          return outBytes(opts, sync('random', {count: count, opts: opts})); };
+        c.hmac = function(alg, data, key, opts){ opts = opts || {};
+          return outBytes(opts, sync('hmac', {alg: alg, data: bytesArg(data, opts.input),
+                                              key: bytesArg(key, opts.keyInput), opts: opts})); };
+        function normOpts(opts){
+          // key/iv/salt/tag/aad 统一 bytesArg 过桥（字符串/Uint8Array/{value,encoding} 都认）
+          var o = {};
+          for (var k in opts) o[k] = opts[k];
+          ['key','iv','salt','tag','aad'].forEach(function(k){
+            if (o[k] !== undefined && o[k] !== null) o[k] = bytesArg(o[k], opts[k + 'Input']);
+          });
+          return o;
+        }
         c.aes = {
-          encrypt: function(data, opts){ return sync('aesEncrypt', {data: bytesArg(data), opts: opts || {}}); },
-          decrypt: function(data, opts){ return sync('aesDecrypt', {data: bytesArg(data), opts: opts || {}}); }
+          encrypt: function(data, opts){ opts = opts || {};
+            return outBytes(opts, sync('aesEncrypt', {data: bytesArg(data, opts.input), opts: normOpts(opts)})); },
+          decrypt: function(data, opts){ opts = opts || {};
+            return outBytes(opts, sync('aesDecrypt', {data: bytesArg(data, opts.input), opts: normOpts(opts)})); }
+        };
+        c.pbkdf2 = function(password, opts){ opts = opts || {};
+          return outBytes(opts, sync('pbkdf2', {data: bytesArg(password, opts.input), opts: normOpts(opts)})); };
+        c.rsa = {
+          encrypt: function(data, opts){ opts = opts || {};
+            return outBytes(opts, sync('rsaEncrypt', {data: bytesArg(data, opts.input), opts: normOpts(opts)})); },
+          decrypt: function(data, opts){ opts = opts || {};
+            return outBytes(opts, sync('rsaDecrypt', {data: bytesArg(data, opts.input), opts: normOpts(opts)})); }
         };
         return c;
       })();
@@ -1317,6 +1804,16 @@ final class JSModuleHost {
             var am;
             while ((am = attrRe.exec(m[4] || '')) !== null) {
               attrs[am[1].toLowerCase()] = decodeEntities(am[2] !== undefined ? am[2] : (am[3] !== undefined ? am[3] : (am[4] !== undefined ? am[4] : '')));
+            }
+            // 可选闭合标签：<li>a<li>b 不嵌套（旧版串标题）
+            var OPTIONAL = {li:['li'], p:['p'], tr:['tr','td','th'], td:['td','th'],
+                            th:['td','th'], option:['option'], dt:['dt','dd'], dd:['dt','dd']};
+            if (OPTIONAL[tag]) {
+              while (stack.length > 1 &&
+                     OPTIONAL[tag].indexOf(stack[stack.length - 1].tag) >= 0) {
+                stack.pop();
+              }
+              top = stack[stack.length - 1];
             }
             var node = {tag:tag, attrs:attrs, children:[], parent:top};
             top.children.push(node);
@@ -1360,12 +1857,42 @@ final class JSModuleHost {
             if (textOf(node).indexOf(needle) < 0) return false;
             rest = rest.replace(containsM[0], '');
           }
-          var nthM = rest.match(/:nth-child\((\d+)\)/);
+          var nthM = rest.match(/:nth-child\(([^)]+)\)/);
           if (nthM) {
             if (!node.parent) return false;
             var sibs = node.parent.children.filter(function(c){ return c.tag !== '#text'; });
-            if (sibs.indexOf(node) !== parseInt(nthM[1], 10) - 1) return false;
+            var pos = sibs.indexOf(node) + 1;
+            var expr = nthM[1].replace(/\s+/g, '').toLowerCase();
+            var okNth = false;
+            if (expr === 'odd') okNth = pos % 2 === 1;
+            else if (expr === 'even') okNth = pos % 2 === 0;
+            else if (/^-?\d+$/.test(expr)) okNth = pos === parseInt(expr, 10);
+            else {
+              var fm = expr.match(/^(-?\d*)n([+-]\d+)?$/);
+              if (fm) {
+                var a = fm[1] === '' || fm[1] === '+' ? 1 : (fm[1] === '-' ? -1 : parseInt(fm[1], 10));
+                var b = fm[2] ? parseInt(fm[2], 10) : 0;
+                if (a === 0) okNth = pos === b;
+                else {
+                  var n = (pos - b) / a;
+                  okNth = n >= 0 && Math.floor(n) === n;
+                }
+              }
+            }
+            if (!okNth) return false;
             rest = rest.replace(nthM[0], '');
+          }
+          if (rest.indexOf(':first-child') >= 0) {
+            if (!node.parent) return false;
+            var fs = node.parent.children.filter(function(c){ return c.tag !== '#text'; });
+            if (fs[0] !== node) return false;
+            rest = rest.replace(':first-child', '');
+          }
+          if (rest.indexOf(':last-child') >= 0) {
+            if (!node.parent) return false;
+            var ls = node.parent.children.filter(function(c){ return c.tag !== '#text'; });
+            if (ls[ls.length - 1] !== node) return false;
+            rest = rest.replace(':last-child', '');
           }
           var tagM = rest.match(/^([a-zA-Z][\w-]*|\*)/);
           if (tagM) {
@@ -1390,6 +1917,7 @@ final class JSModuleHost {
                 if (t[4] === '^=' && v.indexOf(want) !== 0) return false;
                 if (t[4] === '$=' && v.slice(-want.length) !== want) return false;
                 if (t[4] === '~=' && v.split(/\s+/).indexOf(want) < 0) return false;
+                if (t[4] === '|=' && !(v === want || v.indexOf(want + '-') === 0)) return false;
               }
             }
           }
@@ -1402,25 +1930,58 @@ final class JSModuleHost {
           return out;
         }
         function queryAll(roots, selector){
-          var groups = selector.split(',').map(function(s){ return s.trim(); }).filter(Boolean);
+          // 分组逗号只在括号/方括号外切
+          var groups = [], depth = 0, cur = '';
+          String(selector).split('').forEach(function(ch){
+            if (ch === '(' || ch === '[') depth++;
+            if (ch === ')' || ch === ']') depth--;
+            if (ch === ',' && depth === 0) { groups.push(cur); cur = ''; }
+            else cur += ch;
+          });
+          if (cur.trim()) groups.push(cur);
           var result = [];
           groups.forEach(function(group){
-            var parts = group.split(/\s*>\s*|\s+/).filter(Boolean);
-            var childFlags = [];
-            var tokens = group.match(/[^>\s]+|>/g) || [];
-            parts = []; var pendingChild = false;
-            tokens.forEach(function(tok){
-              if (tok === '>') { pendingChild = true; }
-              else { parts.push(tok); childFlags.push(pendingChild); pendingChild = false; }
+            // 组合符 token 化：> 子、+ 相邻兄弟、~ 后续兄弟、空格后代（括号内不切）
+            var parts = [], combinators = [], buf = '', d = 0, pending = null;
+            function flush(){
+              var t = buf.trim();
+              if (t) {
+                parts.push(t);
+                combinators.push(pending || (parts.length === 1 ? null : ' '));
+                pending = null;
+              }
+              buf = '';
+            }
+            group.split('').forEach(function(ch){
+              if (ch === '(' || ch === '[') d++;
+              if (ch === ')' || ch === ']') d--;
+              if (d === 0 && (ch === '>' || ch === '+' || ch === '~')) {
+                flush(); pending = ch;
+              } else if (d === 0 && /\s/.test(ch)) {
+                if (buf.trim()) { flush(); if (!pending) pending = ' '; }
+              } else buf += ch;
             });
+            flush();
             var current = roots;
             parts.forEach(function(part, idx){
+              var comb = combinators[idx];
               var next = [];
+              function push(n){ if (next.indexOf(n) < 0) next.push(n); }
               current.forEach(function(base){
-                var pool = (idx > 0 && childFlags[idx])
-                  ? base.children.filter(function(c){ return c.tag !== '#text'; })
-                  : descendants(base, []);
-                pool.forEach(function(n){ if (matchSimple(n, part) && next.indexOf(n) < 0) next.push(n); });
+                var pool;
+                if (idx === 0) pool = descendants(base, []);
+                else if (comb === '>') {
+                  pool = base.children.filter(function(c){ return c.tag !== '#text'; });
+                } else if (comb === '+' || comb === '~') {
+                  pool = [];
+                  if (base.parent) {
+                    var sibs = base.parent.children.filter(function(c){ return c.tag !== '#text'; });
+                    var at = sibs.indexOf(base);
+                    if (comb === '+') { if (sibs[at + 1]) pool = [sibs[at + 1]]; }
+                    else pool = sibs.slice(at + 1);
+                  }
+                } else pool = descendants(base, []);
+                pool.forEach(function(n){ if (matchSimple(n, part)) push(n); });
               });
               current = next;
             });
@@ -1444,7 +2005,17 @@ final class JSModuleHost {
           sel.toArray = function(){ return nodes.slice(); };
           sel.text = function(){ return nodes.map(function(n){ return textOf(n); }).join(''); };
           sel.ownText = function(){ return nodes.map(function(n){ return textOf(n, true); }).join(''); };
-          sel.attr = function(name){ return nodes.length ? nodes[0].attrs[name.toLowerCase()] : undefined; };
+          sel.attr = function(name, value){
+            if (value === undefined) {
+              return nodes.length ? nodes[0].attrs[String(name).toLowerCase()] : undefined;
+            }
+            nodes.forEach(function(n){ n.attrs[String(name).toLowerCase()] = String(value); });
+            return sel;
+          };
+          sel.removeAttr = function(name){
+            nodes.forEach(function(n){ delete n.attrs[String(name).toLowerCase()]; });
+            return sel;
+          };
           sel.html = function(){ return nodes.length ? nodes[0].children.map(outerHtml).join('') : null; };
           sel.outerHtml = function(){ return nodes.map(outerHtml).join(''); };
           sel.children = function(s){
@@ -1735,53 +2306,121 @@ final class AppBridgeUI: NSObject, SFSafariViewControllerDelegate {
 }
 
 // MARK: - KV 存储
+/// 键编码：moduleId 与 key 都百分号编码后拼，id 含点（如 victim.storage）
+/// 不再串读他人命名空间，clear 前缀也不碰撞。值包一层 {v:…} 存 JSON，
+/// null 是有效值存得进、与未存可区分（旧版 set null 静默删键）。
 final class KVStore {
     static let shared = KVStore()
     private let defaults = UserDefaults.standard
-    private func key(_ module: String, _ kind: String, _ k: String) -> String { "kv.\(module).\(kind).\(k)" }
+    private static func enc(_ s: String) -> String {
+        s.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? s
+    }
+    private func key(_ module: String, _ kind: String, _ k: String) -> String {
+        "kv2.\(Self.enc(module)).\(kind).\(Self.enc(k))"
+    }
+    private func legacyKey(_ module: String, _ kind: String, _ k: String) -> String {
+        "kv.\(module).\(kind).\(k)"
+    }
+    static let maxKeyLength = 256
+    static let maxValueBytes = 1024 * 1024
+
+    private func wrap(_ value: Any) -> String? {
+        guard let data = try? JSONSerialization.data(withJSONObject: ["v": value]),
+              data.count <= Self.maxValueBytes else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+    private func unwrap(_ json: String) -> Any? {
+        guard let obj = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any],
+              obj.keys.contains("v") else { return nil }
+        return obj["v"]
+    }
 
     func cacheGet(_ module: String, _ k: String) -> Any? {
-        guard let raw = defaults.dictionary(forKey: key(module, "cache", k)) else { return nil }
-        guard let exp = raw["exp"] as? Double, exp > Date().timeIntervalSince1970 else {
-            cacheDelete(module, k)
-            return nil
+        if let raw = defaults.dictionary(forKey: key(module, "cache", k)) {
+            guard let exp = raw["exp"] as? Double, exp > Date().timeIntervalSince1970 else {
+                cacheDelete(module, k)
+                return nil
+            }
+            guard let json = raw["json"] as? String else { return nil }
+            return unwrap(json)
         }
-        guard let json = raw["json"] as? String,
-              let obj = try? JSONSerialization.jsonObject(with: Data(json.utf8), options: [.fragmentsAllowed])
-        else { return nil }
-        return obj
+        // 旧键迁移读：命中旧格式顺手搬到新键
+        if let raw = defaults.dictionary(forKey: legacyKey(module, "cache", k)),
+           let exp = raw["exp"] as? Double, exp > Date().timeIntervalSince1970,
+           let json = raw["json"] as? String,
+           let obj = try? JSONSerialization.jsonObject(with: Data(json.utf8), options: [.fragmentsAllowed]) {
+            _ = cacheSet(module, k, obj, ttl: exp - Date().timeIntervalSince1970)
+            defaults.removeObject(forKey: legacyKey(module, "cache", k))
+            return obj
+        }
+        return nil
     }
-    /// 返回 false = 值不可 JSON 序列化、未写入（调用方须回错误，不静默丢写）；nil/NSNull/ttl<=0 为删除语义，算成功
+    /// 返回 false = 值不可序列化/超限，未写入（调用方回错误）；null 正常存。
+    /// ttl<=0 为删除语义（remember 层已拦 ttl<=0 直跑 loader）。
     @discardableResult
     func cacheSet(_ module: String, _ k: String, _ value: Any?, ttl: Double) -> Bool {
-        if ttl <= 0 || value == nil || value is NSNull { cacheDelete(module, k); return true }
-        guard let value,
-              let data = try? JSONSerialization.data(withJSONObject: value, options: [.fragmentsAllowed]),
-              let json = String(data: data, encoding: .utf8) else { return false }
-        defaults.set(["exp": Date().timeIntervalSince1970 + ttl, "json": json],
+        guard k.count <= Self.maxKeyLength else { return false }
+        if ttl <= 0 { cacheDelete(module, k); return true }
+        guard let value, let json = wrap(value) else { return false }
+        let clampedTTL = min(ttl, 365 * 86400)
+        defaults.set(["exp": Date().timeIntervalSince1970 + clampedTTL, "json": json],
                      forKey: key(module, "cache", k))
         return true
     }
-    func cacheDelete(_ module: String, _ k: String) { defaults.removeObject(forKey: key(module, "cache", k)) }
-    func cacheClear(_ module: String) { clearPrefix("kv.\(module).cache.") }
-    func storageGet(_ module: String, _ k: String) -> Any? {
-        guard let json = defaults.string(forKey: key(module, "storage", k)),
-              let obj = try? JSONSerialization.jsonObject(with: Data(json.utf8), options: [.fragmentsAllowed])
-        else { return nil }
-        return obj
+    func cacheDelete(_ module: String, _ k: String) {
+        defaults.removeObject(forKey: key(module, "cache", k))
+        defaults.removeObject(forKey: legacyKey(module, "cache", k))
     }
-    /// 返回 false = 值不可 JSON 序列化、未写入；nil/NSNull 为删除语义，算成功
+    func cacheClear(_ module: String) { clearPrefix("kv2.\(Self.enc(module)).cache.") }
+    func storageGet(_ module: String, _ k: String) -> Any? {
+        if let json = defaults.string(forKey: key(module, "storage", k)) {
+            return unwrap(json)
+        }
+        if let json = defaults.string(forKey: legacyKey(module, "storage", k)),
+           let obj = try? JSONSerialization.jsonObject(with: Data(json.utf8), options: [.fragmentsAllowed]) {
+            _ = storageSet(module, k, obj)
+            defaults.removeObject(forKey: legacyKey(module, "storage", k))
+            return obj
+        }
+        return nil
+    }
     @discardableResult
     func storageSet(_ module: String, _ k: String, _ value: Any?) -> Bool {
-        if value == nil || value is NSNull { storageDelete(module, k); return true }
-        guard let value,
-              let data = try? JSONSerialization.data(withJSONObject: value, options: [.fragmentsAllowed]),
-              let json = String(data: data, encoding: .utf8) else { return false }
+        guard k.count <= Self.maxKeyLength else { return false }
+        guard let value, let json = wrap(value) else { return false }
         defaults.set(json, forKey: key(module, "storage", k))
         return true
     }
-    func storageDelete(_ module: String, _ k: String) { defaults.removeObject(forKey: key(module, "storage", k)) }
-    func storageClear(_ module: String) { clearPrefix("kv.\(module).storage.") }
+    func storageDelete(_ module: String, _ k: String) {
+        defaults.removeObject(forKey: key(module, "storage", k))
+        defaults.removeObject(forKey: legacyKey(module, "storage", k))
+    }
+    func storageClear(_ module: String) { clearPrefix("kv2.\(Self.enc(module)).storage.") }
+    /// 删模块联动清理：该模块全部 KV（新旧键）
+    func clearAll(module: String) {
+        clearPrefix("kv2.\(Self.enc(module)).")
+        clearPrefix("kv.\(module).")
+    }
+    /// 全模块 $cache 清理（storage 保留）：kv2.<mod>.cache.* 与旧 kv.<mod>.cache.*
+    func clearAllCacheEntries() -> Int {
+        var removed = 0
+        for k in defaults.dictionaryRepresentation().keys
+        where (k.hasPrefix("kv2.") && k.contains(".cache.")) || k.contains(".cache.") && k.hasPrefix("kv.") {
+            defaults.removeObject(forKey: k)
+            removed += 1
+        }
+        return removed
+    }
+    func cacheBytes() -> Int64 {
+        var total: Int64 = 0
+        for (k, v) in defaults.dictionaryRepresentation()
+        where k.hasPrefix("kv2.") || k.hasPrefix("kv.") {
+            total += Int64(k.utf8.count)
+            if let s = v as? String { total += Int64(s.utf8.count) }
+            else if let d = v as? Data { total += Int64(d.count) }
+        }
+        return total
+    }
     private func clearPrefix(_ prefix: String) {
         for k in defaults.dictionaryRepresentation().keys where k.hasPrefix(prefix) {
             defaults.removeObject(forKey: k)
@@ -1800,26 +2439,60 @@ enum CryptoBridge {
                 let alg = o["alg"] as? String ?? "md5"
                 let data = try bytes(o["data"])
                 let out = try digest(alg, data)
-                return ["value": encode(out, opts["output"] as? String ?? "hex")]
+                return ["value": try encodeStrict(out, opts["output"] as? String ?? "hex")]
             case "encode":
                 let data = try bytes(o["data"])
-                return ["value": encode(data, opts["output"] as? String ?? "hex")]
+                return ["value": try encodeStrict(data, opts["output"] as? String ?? "hex")]
             case "random":
                 let count = min(max((o["count"] as? NSNumber)?.intValue ?? 16, 1), 65536)
                 var buf = [UInt8](repeating: 0, count: count)
                 guard SecRandomCopyBytes(kSecRandomDefault, count, &buf) == errSecSuccess else {
                     throw JSError.message("随机数生成失败")
                 }
-                return ["value": encode(Data(buf), opts["output"] as? String ?? "hex")]
+                return ["value": try encodeStrict(Data(buf), opts["output"] as? String ?? "hex")]
             case "hmac":
                 let alg = o["alg"] as? String ?? "sha256"
                 let data = try bytes(o["data"])
                 let key = try bytes(o["key"])
-                return ["value": encode(try hmac(alg, key: key, data: data), opts["output"] as? String ?? "hex")]
+                return ["value": try encodeStrict(try hmac(alg, key: key, data: data), opts["output"] as? String ?? "hex")]
             case "aesEncrypt", "aesDecrypt":
                 let data = try bytes(o["data"])
                 let out = try aes(data, opts: opts, encrypt: op == "aesEncrypt")
-                return ["value": encode(out, opts["output"] as? String ?? "base64")]
+                return ["value": try encodeStrict(out, opts["output"] as? String ?? "base64")]
+            case "pbkdf2":
+                let password = try bytes(o["data"])
+                let salt = try bytes(opts["salt"])
+                let iterations = (opts["iterations"] as? NSNumber)?.intValue ?? 10000
+                let keyLength = (opts["keyLength"] as? NSNumber)?.intValue ?? 32
+                guard iterations >= 1, iterations <= 10_000_000,
+                      keyLength >= 1, keyLength <= 1024 else {
+                    throw JSError.message("pbkdf2 iterations/keyLength 超限")
+                }
+                let hash = normAlg(opts["hash"] as? String ?? "sha256")
+                let prf: CCPseudoRandomAlgorithm
+                switch hash {
+                case "sha1": prf = CCPseudoRandomAlgorithm(kCCPRFHmacAlgSHA1)
+                case "sha256": prf = CCPseudoRandomAlgorithm(kCCPRFHmacAlgSHA256)
+                case "sha512": prf = CCPseudoRandomAlgorithm(kCCPRFHmacAlgSHA512)
+                default: throw JSError.message("pbkdf2 不支持的 hash: \(hash)")
+                }
+                var out = [UInt8](repeating: 0, count: keyLength)
+                let status = password.withUnsafeBytes { pw in
+                    salt.withUnsafeBytes { sl in
+                        CCKeyDerivationPBKDF(CCPBKDFAlgorithm(kCCPBKDF2),
+                                             pw.baseAddress?.assumingMemoryBound(to: Int8.self),
+                                             password.count,
+                                             sl.baseAddress?.assumingMemoryBound(to: UInt8.self),
+                                             salt.count, prf, UInt32(iterations),
+                                             &out, keyLength)
+                    }
+                }
+                guard status == kCCSuccess else { throw JSError.message("pbkdf2 失败 status=\(status)") }
+                return ["value": try encodeStrict(Data(out), opts["output"] as? String ?? "hex")]
+            case "rsaEncrypt", "rsaDecrypt":
+                let data = try bytes(o["data"])
+                let out = try rsa(data, opts: opts, encrypt: op == "rsaEncrypt")
+                return ["value": try encodeStrict(out, opts["output"] as? String ?? "base64")]
             default:
                 return ["__error": "不支持的 crypto 操作: \(op)"]
             }
@@ -1829,15 +2502,17 @@ enum CryptoBridge {
     }
 
     static func bytes(_ v: Any?) throws -> Data {
+        if let s = v as? String { return Data(s.utf8) }
         guard let d = v as? [String: Any], let value = d["value"] as? String else {
             throw JSError.message("字节参数无效")
         }
-        switch d["encoding"] as? String ?? "utf8" {
+        switch (d["encoding"] as? String ?? "utf8").lowercased() {
         case "hex":
+            guard value.count % 2 == 0 else { throw JSError.message("hex 长度须为偶数") }
             var data = Data()
             var idx = value.startIndex
             while idx < value.endIndex {
-                let next = value.index(idx, offsetBy: 2, limitedBy: value.endIndex) ?? value.endIndex
+                let next = value.index(idx, offsetBy: 2)
                 guard let b = UInt8(value[idx..<next], radix: 16) else { throw JSError.message("hex 无效") }
                 data.append(b)
                 idx = next
@@ -1846,17 +2521,76 @@ enum CryptoBridge {
         case "base64":
             guard let data = Data(base64Encoded: value) else { throw JSError.message("base64 无效") }
             return data
-        default:
+        case "utf8":
             return Data(value.utf8)
+        default:
+            throw JSError.message("encoding 不合法: \(d["encoding"] ?? "")")
         }
     }
 
-    static func encode(_ data: Data, _ output: String) -> String {
-        switch output {
-        case "base64": return data.base64EncodedString()
-        case "utf8": return String(data: data, encoding: .utf8) ?? ""
-        default: return data.map { String(format: "%02x", $0) }.joined()
+    static func encodeStrict(_ data: Data, _ output: String) throws -> String {
+        switch output.lowercased() {
+        case "base64", "bytes": return data.base64EncodedString()
+        case "utf8":
+            guard let s = String(data: data, encoding: .utf8) else {
+                throw JSError.message("输出不是合法 UTF-8")
+            }
+            return s
+        case "hex": return data.map { String(format: "%02x", $0) }.joined()
+        default: throw JSError.message("output 不合法: \(output)（只许 hex/base64/utf8/bytes）")
         }
+    }
+
+    static func rsa(_ data: Data, opts: [String: Any], encrypt: Bool) throws -> Data {
+        // key: {value,encoding} 或 PEM 字符串；公钥 SPKI/PKCS1、私钥 PKCS8/PKCS1 都试
+        var keyData = try bytes(opts["key"])
+        if let pem = String(data: keyData, encoding: .utf8), pem.contains("-----BEGIN") {
+            let b64 = pem.components(separatedBy: .newlines)
+                .filter { !$0.hasPrefix("-----") }.joined()
+            guard let d = Data(base64Encoded: b64) else { throw JSError.message("RSA PEM 无效") }
+            keyData = d
+        }
+        let isPrivate = !encrypt
+        func makeKey(_ d: Data) -> SecKey? {
+            let attrs: [String: Any] = [
+                kSecAttrKeyType as String: kSecAttrKeyTypeRSA,
+                kSecAttrKeyClass as String: isPrivate ? kSecAttrKeyClassPrivate : kSecAttrKeyClassPublic,
+            ]
+            var err: Unmanaged<CFError>?
+            return SecKeyCreateWithData(d as CFData, attrs as CFDictionary, &err)
+        }
+        var key = makeKey(keyData)
+        if key == nil {
+            // SPKI 头 26 字节 / PKCS8 头 26 字节剥掉再试（常见 RSA-2048 形态）
+            for strip in [26, 24, 22] where keyData.count > strip {
+                key = makeKey(keyData.dropFirst(strip))
+                if key != nil { break }
+            }
+        }
+        guard let key else { throw JSError.message("RSA 密钥无效（须 DER/PEM）") }
+        let padding = (opts["padding"] as? String ?? "PKCS1").uppercased()
+        let algorithm: SecKeyAlgorithm
+        switch padding {
+        case "PKCS1", "PKCS#1", "RSAES-PKCS1-V1_5":
+            algorithm = encrypt ? .rsaEncryptionPKCS1 : .rsaEncryptionPKCS1
+        case "OAEP", "OAEP-SHA1":
+            algorithm = .rsaEncryptionOAEPSHA1
+        case "OAEP-SHA256":
+            algorithm = .rsaEncryptionOAEPSHA256
+        default:
+            throw JSError.message("RSA padding 不支持: \(padding)")
+        }
+        guard SecKeyIsAlgorithmSupported(key, encrypt ? .encrypt : .decrypt, algorithm) else {
+            throw JSError.message("RSA 密钥不支持该操作/填充")
+        }
+        var err: Unmanaged<CFError>?
+        let result = encrypt
+            ? SecKeyCreateEncryptedData(key, algorithm, data as CFData, &err)
+            : SecKeyCreateDecryptedData(key, algorithm, data as CFData, &err)
+        guard let result else {
+            throw JSError.message("RSA \(encrypt ? "加密" : "解密")失败: \(err?.takeRetainedValue().localizedDescription ?? "")")
+        }
+        return result as Data
     }
 
     static func normAlg(_ alg: String) -> String {
@@ -1907,12 +2641,28 @@ enum CryptoBridge {
         guard [16, 24, 32].contains(key.count) else {
             throw JSError.message("AES key 长度须为 16/24/32 字节，实际 \(key.count)")
         }
-        var iv = (try? bytes(opts["iv"])) ?? Data()
-        if iv.count < 16 { iv += Data(count: 16 - iv.count) }
-        iv = iv.prefix(16)
         let mode = (opts["mode"] as? String ?? "CBC").uppercased()
-        guard ["CBC", "ECB", "CTR"].contains(mode) else {
-            throw JSError.message("不支持的 AES mode: \(mode)（只许 CBC/ECB/CTR）")
+        guard ["CBC", "ECB", "CTR", "GCM"].contains(mode) else {
+            throw JSError.message("不支持的 AES mode: \(mode)（只许 CBC/ECB/CTR/GCM）")
+        }
+        var iv = Data()
+        if opts["iv"] != nil {
+            iv = try bytes(opts["iv"])
+            // iv 严格校验不补零截断（旧版静默改 iv 解出垃圾）；ECB 不用 iv 豁免
+            if mode == "GCM" {
+                guard iv.count == 12 || iv.count == 16 else {
+                    throw JSError.message("AES-GCM iv 须为 12/16 字节，实际 \(iv.count)")
+                }
+            } else if mode != "ECB" {
+                guard iv.count == 16 else {
+                    throw JSError.message("AES iv 须为 16 字节，实际 \(iv.count)")
+                }
+            }
+        } else if mode != "ECB" {
+            throw JSError.message("AES-\(mode) 须提供 iv")
+        }
+        if mode == "GCM" {
+            return try aesGCM(data, key: key, iv: iv, opts: opts, encrypt: encrypt)
         }
         let paddingRaw = opts["padding"] as? String ?? "PKCS7"
         let padding = paddingRaw.uppercased()
@@ -1955,6 +2705,29 @@ enum CryptoBridge {
         }
         guard status == kCCSuccess else { throw JSError.message("AES 失败 status=\(status)") }
         return out.prefix(moved)
+    }
+
+    static func aesGCM(_ data: Data, key: Data, iv: Data, opts: [String: Any], encrypt: Bool) throws -> Data {
+        let symKey = SymmetricKey(data: key)
+        let nonce = try AES.GCM.Nonce(data: iv)
+        let aad = (try? bytes(opts["aad"])) ?? Data()
+        if encrypt {
+            let sealed = try AES.GCM.seal(data, using: symKey, nonce: nonce, authenticating: aad)
+            // 密文+tag16 拼接（与常见模块形态一致）；opts.tag 分离形态解密侧认
+            return sealed.ciphertext + sealed.tag
+        }
+        let tag: Data
+        let ciphertext: Data
+        if let tagOpt = opts["tag"] {
+            tag = try bytes(tagOpt)
+            ciphertext = data
+        } else {
+            guard data.count > 16 else { throw JSError.message("AES-GCM 密文太短（缺 tag）") }
+            ciphertext = data.dropLast(16)
+            tag = data.suffix(16)
+        }
+        let box = try AES.GCM.SealedBox(nonce: nonce, ciphertext: ciphertext, tag: tag)
+        return try AES.GCM.open(box, using: symKey, authenticating: aad)
     }
 
     static func aesCTR(_ data: Data, key: Data, iv: Data, out: inout Data, moved: inout Int) throws -> CCCryptorStatus {

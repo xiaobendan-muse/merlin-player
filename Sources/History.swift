@@ -20,14 +20,27 @@ final class HistoryStore: ObservableObject {
     init() {
         if let data = UserDefaults.standard.data(forKey: key),
            let list = try? JSONDecoder().decode([HistoryEntry].self, from: data) {
-            entries = list
+            // 存量封面可能带 api_key/token，先洗再用（备份导出也不带 token 出门）
+            entries = list.map { var e = $0; e.poster = Self.scrub(e.poster); return e }
         }
+    }
+    /// 封面 URL 剥敏感查询参数（Emby api_key 等）
+    static func scrub(_ urlString: String?) -> String? {
+        guard let urlString, var comps = URLComponents(string: urlString),
+              let items = comps.queryItems,
+              items.contains(where: { ["api_key", "token", "access_token"].contains($0.name.lowercased()) })
+        else { return urlString }
+        comps.queryItems = items.filter {
+            !["api_key", "token", "access_token"].contains($0.name.lowercased())
+        }
+        if comps.queryItems?.isEmpty == true { comps.queryItems = nil }
+        return comps.string ?? urlString
     }
     func record(id: String, title: String, poster: String?, progressKey: String?, moduleId: String? = nil, itemId: String? = nil, itemRef: JSONValue? = nil) {
         // 新记录 poster 为空（detail 没回图/folder 型合成条目）时保留旧图，
         // 旧版直接覆盖，继续观看越播越没图
         let keptPoster = (poster?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
-            ? poster : entries.first { $0.id == id }?.poster
+            ? Self.scrub(poster) : entries.first { $0.id == id }?.poster
         entries.removeAll { $0.id == id }
         entries.insert(HistoryEntry(id: id, title: title, poster: keptPoster,
                                    date: Date(), progressKey: progressKey, moduleId: moduleId, itemId: itemId, itemRef: itemRef), at: 0)

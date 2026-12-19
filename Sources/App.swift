@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import ImageIO
 import AetherKit
 import FSKit
 import UniformTypeIdentifiers
@@ -458,6 +459,7 @@ struct ImportView: View {
                             .padding(.vertical, 14)
                             .background(Theme.card, in: RoundedRectangle(cornerRadius: Theme.Radius.l))
                     }
+                    .disabled(busy)
                     Text("粘贴代码 / 订阅清单导入").font(.headline)
                     TextEditor(text: $pasteText)
                         .frame(height: 90)
@@ -541,6 +543,19 @@ struct ImportView: View {
 }
 
 // MARK: - 模块首页
+/// capabilities 声明了且无 search 时不显搜索框（点了必报错的死入口）
+struct SearchableGate: ViewModifier {
+    let enabled: Bool
+    @Binding var keyword: String
+    func body(content: Content) -> some View {
+        if enabled {
+            content.searchable(text: $keyword, prompt: "搜索")
+        } else {
+            content
+        }
+    }
+}
+
 struct ModuleHomeView: View {
     let module: JSModule
     var initialKeyword: String = ""
@@ -570,6 +585,8 @@ struct ModuleHomeView: View {
     @State private var loading = false
     @State private var error: String?
     @State private var keyword = ""
+    @State private var submittedKeyword = ""
+    @State private var pageCount: Int?
     @State private var searching = false
     @State private var hasMore = true
     @State private var generation = 0
@@ -594,6 +611,7 @@ struct ModuleHomeView: View {
                                     selected = c
                                     selectedChild = nil
                                     filters = [:]
+                                    topFilters = []
                                     filterExpanded = true
                                     Task { await loadCategory(reset: true) }
                                 }
@@ -646,7 +664,7 @@ struct ModuleHomeView: View {
                                     ScrollView(.horizontal, showsIndicators: false) {
                                         HStack(spacing: 8) {
                                             ForEach(filter.options) { opt in
-                                                chip(opt.name, active: (filters[filter.key] ?? "") == opt.value, slideId: "chip-\(filter.key)") {
+                                                chip(opt.name, active: (filters[filter.key] ?? filter.defaultValue ?? "") == opt.value, slideId: "chip-\(filter.key)") {
                                                     guard effectiveCategory != nil else { return }
                                                     filters[filter.key] = opt.value
                                                     Task { await loadCategory(reset: true) }
@@ -680,13 +698,36 @@ struct ModuleHomeView: View {
                         Image(systemName: "exclamationmark.triangle").font(.largeTitle).foregroundStyle(.orange)
                         Text(error).font(.footnote).foregroundStyle(.secondary)
                             .multilineTextAlignment(.center).padding(.horizontal)
-                        Button("重试") { Task { await loadHome() } }
+                        Button("重试") { Task { await refreshCurrent() } }
                     }
                     Spacer()
                 } else {
                     ScrollViewReader { proxy in
                     ScrollView {
                         Color.clear.frame(height: 1).id("top")
+                        if let error, !items.isEmpty {
+                            HStack(spacing: 8) {
+                                Image(systemName: "exclamationmark.triangle.fill")
+                                    .foregroundStyle(.orange)
+                                Text(error).font(.footnote).lineLimit(2)
+                                Spacer()
+                                Button("重试") { Task { await refreshCurrent() } }
+                                    .font(.footnote.bold())
+                            }
+                            .padding(.horizontal, 16).padding(.vertical, 10)
+                            .background(Color.orange.opacity(0.12))
+                        }
+                        if items.isEmpty && !loading {
+                            VStack(spacing: 10) {
+                                Image(systemName: "tray").font(.largeTitle)
+                                    .foregroundStyle(.secondary)
+                                Text(searching ? "没有搜到「\(submittedKeyword)」"
+                                     : "这里暂时没有内容")
+                                    .font(.subheadline).foregroundStyle(.secondary)
+                                Button("刷新") { Task { await refreshCurrent() } }
+                            }
+                            .frame(maxWidth: .infinity).padding(.top, 80)
+                        }
                         if !items.isEmpty {
                             HStack(alignment: .firstTextBaseline, spacing: 8) {
                                 Text(searching ? "搜索结果" : (homeMode ? "推荐" : (effectiveCategory?.name ?? "推荐")))
@@ -721,7 +762,7 @@ struct ModuleHomeView: View {
                                 .padding(.bottom, 20)
                         }
                     }
-                    .refreshable { await loadHome() }
+                    .refreshable { await refreshCurrent() }
                     .onChange(of: selected?.id) { _ in
                         withAnimation(Theme.Motion.base) { proxy.scrollTo("top", anchor: .top) }
                     }
@@ -732,7 +773,9 @@ struct ModuleHomeView: View {
         .animation(Theme.Motion.base, value: items.count)
         .navigationTitle(module.name)
         .navigationBarTitleDisplayMode(.inline)
-        .searchable(text: $keyword, prompt: "搜索")
+        .modifier(SearchableGate(enabled: module.capabilities == nil
+                                || module.capabilities?.contains("search") == true,
+                                keyword: $keyword))
         .onChange(of: keyword) { newValue in
             if newValue.isEmpty && searching {
                 searching = false
@@ -742,15 +785,18 @@ struct ModuleHomeView: View {
         .onSubmit(of: .search) {
             if keyword.isEmpty {
                 searching = false
+                submittedKeyword = ""
                 Task { await loadHome() }
             } else {
                 searching = true
+                submittedKeyword = keyword
                 Task { await loadSearch(reset: true) }
             }
         }
                 .task {
             if !initialKeyword.isEmpty && items.isEmpty {
                 keyword = initialKeyword
+                submittedKeyword = initialKeyword
                 searching = true
                 await loadSearch(reset: true)
             } else if items.isEmpty { await loadHome() }
@@ -779,6 +825,16 @@ struct ModuleHomeView: View {
         .buttonStyle(PressableButtonStyle())
     }
 
+    /// 下拉刷新/重试按当前模式分派（旧版一律跳首页丢分类/搜索态）
+    private func refreshCurrent() async {
+        if searching {
+            await loadSearch(reset: true)
+        } else if homeMode {
+            await loadHome()
+        } else {
+            await loadCategory(reset: true)
+        }
+    }
     private func loadHome() async {
         generation += 1; let gen = generation
         loading = true; error = nil; searching = false; homeMode = true
@@ -786,7 +842,8 @@ struct ModuleHomeView: View {
             let r: HomeResult = try await host.call("home", params: ["extra": [:]])
             guard gen == generation else { return }
             categories = r.categories
-            if let f = r.filters, !f.isEmpty { topFilters = f }
+            topFilters = r.filters ?? []
+            pageCount = nil
             items = dedupe(r.items)
             page = 1
             // 每次刷新按 id 重绑选中分类：旧对象 filters/children 过时会导致筛选行消失
@@ -817,12 +874,26 @@ struct ModuleHomeView: View {
             let r: ListResult = try await host.call("category", params: [
                 "categoryId": c.id, "page": page, "filters": filters, "extra": [:]])
             guard gen == generation else { return }
-            if reset { items = dedupe(r.items); hasMore = !r.items.isEmpty } else {
+            pageCount = r.pageCount
+            if reset {
+                items = dedupe(r.items)
+                hasMore = !r.items.isEmpty && (r.pageCount.map { page < $0 } ?? true)
+            } else {
                 let known = Set(items.map { $0.id })
                 let fresh = dedupe(r.items).filter { !known.contains($0.id) }
                 items += fresh
-                // 空页结束（协议 6.3）；整页重复也结束，否则没有新末条触发下一页、假死在当前页
-                if fresh.isEmpty { hasMore = false }
+                if fresh.isEmpty {
+                    // 整页重复但 pagecount 说还有：再探一页（防单页重复假死）
+                    if let pc = r.pageCount, page < pc {
+                        page += 1
+                        loading = false
+                        await loadCategory(reset: false)
+                        return
+                    }
+                    hasMore = false
+                } else if let pc = r.pageCount {
+                    hasMore = page < pc
+                }
             }
             if let f = r.filters, !f.isEmpty { topFilters = f }
             if let cats = r.categories, !cats.isEmpty {
@@ -844,13 +915,28 @@ struct ModuleHomeView: View {
         loading = true; error = nil
         do {
             let r: ListResult = try await host.call("search", params: [
-                "keyword": keyword, "page": page, "extra": [:]])
+                "keyword": submittedKeyword.isEmpty ? keyword : submittedKeyword,
+                "page": page, "extra": [:]])
             guard gen == generation else { return }
-            if reset { items = dedupe(r.items); hasMore = !r.items.isEmpty } else {
+            pageCount = r.pageCount
+            if reset {
+                items = dedupe(r.items)
+                hasMore = !r.items.isEmpty && (r.pageCount.map { page < $0 } ?? true)
+            } else {
                 let known = Set(items.map { $0.id })
                 let fresh = dedupe(r.items).filter { !known.contains($0.id) }
                 items += fresh
-                if fresh.isEmpty { hasMore = false }
+                if fresh.isEmpty {
+                    if let pc = r.pageCount, page < pc {
+                        page += 1
+                        loading = false
+                        await loadSearch(reset: false)
+                        return
+                    }
+                    hasMore = false
+                } else if let pc = r.pageCount {
+                    hasMore = page < pc
+                }
             }
         } catch {
             if gen == generation {
@@ -944,11 +1030,85 @@ struct ItemCard: View {
 }
 
 struct PosterImage: View {
-    static let lazyCache = NSCache<NSString, NSData>()
-    static let imageCache = NSCache<NSString, UIImage>()
+    static let lazyCache: NSCache<NSString, NSData> = {
+        let c = NSCache<NSString, NSData>()
+        c.totalCostLimit = 64 * 1024 * 1024
+        return c
+    }()
+    static let imageCache: NSCache<NSString, UIImage> = {
+        let c = NSCache<NSString, UIImage>()
+        c.totalCostLimit = 120 * 1024 * 1024
+        return c
+    }()
+    // 负缓存（失败 5 分钟内不重拉）+ in-flight 合并（同图多 cell 只拉一次）
+    private static let stateLock = NSLock()
+    private static var negativeCache: [String: Date] = [:]
+    private static var inflight: [String: Task<UIImage?, Never>] = [:]
     static func clearCaches() {
         lazyCache.removeAllObjects()
         imageCache.removeAllObjects()
+        stateLock.lock()
+        negativeCache.removeAll()
+        stateLock.unlock()
+    }
+    /// 降采样解码：封面显示最大约 800px，原图几千像素整解码费内存
+    static func decodeDownsampled(_ data: Data, maxPixel: Int = 800) -> UIImage? {
+        let options: [CFString: Any] = [kCGImageSourceShouldCache: false]
+        guard let source = CGImageSourceCreateWithData(data as CFData, options as CFDictionary)
+        else { return UIImage(data: data) }
+        let thumbOptions: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixel,
+            kCGImageSourceShouldCacheImmediately: true,
+        ]
+        guard let cg = CGImageSourceCreateThumbnailAtIndex(
+            source, 0, thumbOptions as CFDictionary) else {
+            return UIImage(data: data)
+        }
+        return UIImage(cgImage: cg)
+    }
+    static func fetchImage(key: String, url: URL,
+                           headers: [String: String]) async -> UIImage? {
+        if let cached = imageCache.object(forKey: key as NSString) { return cached }
+        stateLock.lock()
+        if let failedAt = negativeCache[key],
+           Date().timeIntervalSince(failedAt) < 300 {
+            stateLock.unlock()
+            return nil
+        }
+        if let task = inflight[key] {
+            stateLock.unlock()
+            return await task.value
+        }
+        let task = Task<UIImage?, Never> {
+            var req = URLRequest(url: url)
+            req.timeoutInterval = 15
+            headers.forEach { req.setValue($0.value, forHTTPHeaderField: $0.key) }
+            if req.value(forHTTPHeaderField: "User-Agent") == nil {
+                req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15",
+                             forHTTPHeaderField: "User-Agent")
+            }
+            var image: UIImage?
+            if let (data, resp) = try? await URLSession.shared.data(for: req),
+               (resp as? HTTPURLResponse).map({ $0.statusCode < 400 }) ?? true {
+                image = decodeDownsampled(data)
+            }
+            stateLock.lock()
+            inflight[key] = nil
+            if let image {
+                let cost = Int(image.size.width * image.size.height * 4)
+                imageCache.setObject(image, forKey: key as NSString, cost: cost)
+                negativeCache[key] = nil
+            } else {
+                negativeCache[key] = Date()
+            }
+            stateLock.unlock()
+            return image
+        }
+        inflight[key] = task
+        stateLock.unlock()
+        return await task.value
     }
     let urlString: String?
     var module: JSModule? = nil
@@ -977,7 +1137,9 @@ struct PosterImage: View {
         // 主图为空、或已实测加载失败（failedURL 与当前图绑定，换图不误触发）
         normalized == nil || failedURL == normalized
             || (normalized?.hasPrefix("image://") == true && module == nil)
+            || (normalized?.hasPrefix("fengproxy://") == true && module == nil)
             || (normalized.map { !$0.hasPrefix("image://") && !$0.hasPrefix("data:image")
+                                  && !$0.hasPrefix("fengproxy://")
                                   && Self.parse($0, baseURL: baseURL) == nil } ?? false)
     }
     var body: some View {
@@ -1001,7 +1163,40 @@ struct PosterImage: View {
         }
     }
     @ViewBuilder private var mainBody: some View {
-        if let s = normalized, s.hasPrefix("image://"), let module {
+        if let s = normalized, s.hasPrefix("fengproxy://"), let module {
+            // 映匣 getProxy 封面：回调模块 proxy(params) 拿图，与 lazyImage 同缓存/兜底
+            Group {
+                if let lazyData, lazyData.url == s, let ui = UIImage(data: lazyData.data) {
+                    Image(uiImage: ui).resizable().scaledToFill()
+                        .frame(maxWidth: .infinity, maxHeight: .infinity).clipped()
+                        .contentShape(Rectangle())
+                        .transition(.opacity)
+                } else { placeholder }
+            }
+            .task(id: module.id + "|" + s) {
+                if lazyData?.url != s { lazyData = nil }
+                if let cached = Self.lazyCache.object(forKey: (module.id + "|" + s) as NSString) {
+                    if UIImage(data: cached as Data) != nil { lazyData = (s, cached as Data) }
+                    else if !Task.isCancelled, normalized == s { failedURL = s }
+                    return
+                }
+                var params: [String: Any] = [:]
+                if let comps = URLComponents(string: s) {
+                    for item in comps.queryItems ?? [] {
+                        params[item.name] = item.value ?? ""
+                    }
+                }
+                if let data = try? await JSModuleHost(module: module).proxyImage(params: params),
+                   UIImage(data: data) != nil {
+                    Self.lazyCache.setObject(data as NSData, forKey: (module.id + "|" + s) as NSString)
+                    if !Task.isCancelled, normalized == s {
+                        withAnimation(Theme.Motion.fast) { lazyData = (s, data) }
+                    }
+                } else if !Task.isCancelled, normalized == s {
+                    failedURL = s
+                }
+            }
+        } else if let s = normalized, s.hasPrefix("image://"), let module {
             Group {
                 if let lazyData, lazyData.url == s, let ui = UIImage(data: lazyData.data) {
                     Image(uiImage: ui).resizable().scaledToFill()
@@ -1021,8 +1216,10 @@ struct PosterImage: View {
                 struct LazyResult: Codable { var mimeType: String?; var base64: String }
                 if let r: LazyResult = try? await JSModuleHost(module: module)
                     .call("lazyImage", params: ["address": s]),
-                   let data = Data(base64Encoded: r.base64) {
-                    Self.lazyCache.setObject(data as NSData, forKey: (module.id + "|" + s) as NSString)
+                   let data = Data(base64Encoded: r.base64),
+                   UIImage(data: data) != nil {
+                    Self.lazyCache.setObject(data as NSData, forKey: (module.id + "|" + s) as NSString,
+                                             cost: data.count)
                     // 旧任务迟到回写校验：url 已变或任务已取消不写
                     if !Task.isCancelled, normalized == s { withAnimation(Theme.Motion.fast) { lazyData = (s, data) } }
                 } else if !Task.isCancelled, normalized == s {
@@ -1048,24 +1245,15 @@ struct PosterImage: View {
                         .transition(.opacity)
                 } else { placeholder }
             }
-            .task(id: s) {
+            .task(id: (module?.id ?? "") + "|" + (baseURL ?? "") + "|" + s) {
                 if decodedImage?.url != s { decodedImage = nil }
-                if let cached = Self.imageCache.object(forKey: s as NSString) {
-                    decodedImage = (s, cached)
-                    return
-                }
-                var req = URLRequest(url: parsed.url)
-                req.timeoutInterval = 15
-                parsed.headers.forEach { req.setValue($0.value, forHTTPHeaderField: $0.key) }
-                if req.value(forHTTPHeaderField: "User-Agent") == nil {
-                    req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15",
-                                 forHTTPHeaderField: "User-Agent")
-                }
-                if let (data, resp) = try? await URLSession.shared.data(for: req),
-                   (resp as? HTTPURLResponse).map({ $0.statusCode < 400 }) ?? true,
-                   let ui = UIImage(data: data) {
-                    Self.imageCache.setObject(ui, forKey: s as NSString)
-                    if !Task.isCancelled, normalized == s { withAnimation(Theme.Motion.fast) { decodedImage = (s, ui) } }
+                // 缓存键含 module/base：同相对地址不同源不串图
+                let cacheKey = (module?.id ?? "") + "|" + (baseURL ?? "") + "|" + s
+                if let ui = await Self.fetchImage(key: cacheKey, url: parsed.url,
+                                                  headers: parsed.headers) {
+                    if !Task.isCancelled, normalized == s {
+                        withAnimation(Theme.Motion.fast) { decodedImage = (s, ui) }
+                    }
                 } else if !Task.isCancelled, normalized == s {
                     failedURL = s // 网络/状态码/解码失败走兜底链，不停在破图占位
                 }
@@ -1090,11 +1278,16 @@ struct PosterImage: View {
         var t = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if t.isEmpty { return nil }
         if t.hasPrefix("//") { t = "https:" + t }
-        if let u = URL(string: t), u.scheme != nil { return u }
+        func acceptable(_ u: URL?) -> URL? {
+            guard let u, let scheme = u.scheme?.lowercased(),
+                  scheme == "http" || scheme == "https", u.host != nil else { return nil }
+            return u
+        }
+        if let u = acceptable(URL(string: t)) { return u }
         if let baseURL, let base = URL(string: baseURL),
-           let u = URL(string: t, relativeTo: base)?.absoluteURL, u.scheme != nil { return u }
+           let u = acceptable(URL(string: t, relativeTo: base)?.absoluteURL) { return u }
         if let enc = t.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
-           let u = URL(string: enc), u.scheme != nil { return u }
+           let u = acceptable(URL(string: enc)) { return u }
         return nil
     }
     static func parse(_ s: String, baseURL: String? = nil) -> (url: URL, headers: [String: String])? {
@@ -1102,7 +1295,9 @@ struct PosterImage: View {
         // 取最早出现的标记（UA 在 Referer 前也认）；只按已知键名切分，
         // 头值里含 & 不被拆坏（& 后不是已知键名= 就归当前值）
         let markers = ["@Referer=", "@User-Agent=", "@Cookie=", "@Origin="]
-        let found = markers.compactMap { s.range(of: $0) }.min { $0.lowerBound < $1.lowerBound }
+        let found = markers.compactMap {
+            s.range(of: $0, options: .caseInsensitive)
+        }.min { $0.lowerBound < $1.lowerBound }
         if let at = found {
             let base = String(s[..<at.lowerBound])
             guard let url = makeURL(base, baseURL: baseURL) else { return nil }
@@ -1117,7 +1312,9 @@ struct PosterImage: View {
                 var searchFrom = value.startIndex
                 while let amp = value.range(of: "&", range: searchFrom..<value.endIndex) {
                     let after = String(value[amp.upperBound...])
-                    if markers.contains(where: { after.hasPrefix(String($0.dropFirst())) }) {
+                    if markers.contains(where: {
+                        after.lowercased().hasPrefix(String($0.dropFirst()).lowercased())
+                    }) {
                         nextRest = after
                         value = String(value[..<amp.lowerBound])
                         break
@@ -1178,6 +1375,7 @@ struct DetailView: View {
     @State private var showSwitchSource = false
     @State private var episodeReversed = false
     @State private var forceInlinePlay = false
+    @State private var detailGen = 0
 
     var body: some View {
         ZStack {
@@ -1224,6 +1422,7 @@ struct DetailView: View {
                                 .padding(.bottom, 32)
                             }
                         }
+                        .refreshable { await load() }
                     }
                     if isAutoPlay(detail) {
                         header(detail)
@@ -1681,13 +1880,17 @@ struct DetailView: View {
     }
 
     private func load() async {
-        loading = true; error = nil
+        detailGen += 1; let gen = detailGen
+        if detail == nil { loading = true }
+        error = nil
         do {
             let host = JSModuleHost(module: module)
             var params: [String: Any] = ["itemId": item.id, "extra": [:]]
             params["ref"] = item.ref?.foundation ?? [:]
             do {
-                detail = try await host.call("detail", params: params)
+                let fresh: DetailResult = try await host.call("detail", params: params)
+                guard gen == detailGen else { return }
+                detail = fresh
             } catch {
                 // 旧历史记录没存 ref（聚合模块靠 ref.pluginId 路由，会报 undefined）：
                 // 按标题搜回原条目，带 ref 重试详情
@@ -1698,15 +1901,24 @@ struct DetailView: View {
                         ?? r.items.first(where: { $0.title == keyword }) else { throw error }
                 var p2: [String: Any] = ["itemId": hit.id, "extra": [:]]
                 p2["ref"] = hit.ref?.foundation ?? [:]
-                detail = try await host.call("detail", params: p2)
+                let fresh: DetailResult = try await host.call("detail", params: p2)
+                guard gen == detailGen else { return }
+                detail = fresh
             }
-        } catch { self.error = error.localizedDescription }
-        if let detail {
+        } catch {
+            if gen == detailGen, detail == nil {
+                self.error = error.localizedDescription
+            } else if gen == detailGen {
+                NotificationCenter.default.post(
+                    name: Notification.Name("MerlinToast"),
+                    object: "刷新详情失败：\(error.localizedDescription)")
+            }
+        }
+        if gen == detailGen, let detail {
             restoreSelection(detail)
             applySwitchSourceHandoff(detail)
-            // 进入详情自动播放：详情顶部内嵌小窗播（header 内嵌 PlayerPage），不推全屏
         }
-        loading = false
+        if gen == detailGen { loading = false }
     }
 
     // 换源续播落地：同集号选集（集号解析优先、无集号按集序），进度只往前种子
@@ -1833,7 +2045,7 @@ struct PlayerPage: View {
     private var progressKey: String { "\(module.id)|\(detail.id)|\(source.id)|\(episode.id)|\(episode.name)" }
     // 卡顿记忆线路身份：模块+线路+画质桶（尺寸维度），集名不进 key 下一集同跳
     private var stallLine: String {
-        StallMemory.lineKey(module.id, source.id, QualityBucket.bucket(source.name + " " + episode.name))
+        StallMemory.lineKey(module.id, detail.id, source.id, QualityBucket.bucket(source.name + " " + episode.name))
     }
     // 弹幕 task id 必须含剧/线路/集名/集号/resolved 到位标记：旧 id 只有 episode.id+danmaku，
     // resolved 无自带弹幕时 id 前后不变（"ep|"→"ep|"），task 不重跑、自动匹配永不触发；

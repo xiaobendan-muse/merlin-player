@@ -88,8 +88,9 @@ final class ModuleStore: ObservableObject {
             modules = list
         } else if let data = UserDefaults.standard.data(forKey: key),
                   let list = try? JSONDecoder().decode([JSModule].self, from: data) {
-            // 旧版 UserDefaults 迁移
+            // 旧版 UserDefaults 迁移后删旧键，防删模块后旧数据复活
             modules = list; save()
+            UserDefaults.standard.removeObject(forKey: key)
         }
         subscriptions = loadJSON([SubscriptionRecord].self, from: subscriptionsURL) ?? []
         migrateSubscriptions()
@@ -157,7 +158,15 @@ final class ModuleStore: ObservableObject {
         modules[i].enabled = on
         save()
     }
+    /// 删模块联动清：配置/KV/下载文件目录（旧版全留孤儿）
+    private func cleanupModuleData(_ m: JSModule) {
+        UserDefaults.standard.removeObject(forKey: "moduleConfig.\(m.id)")
+        KVStore().clearAll(module: m.id)
+        try? FileManager.default.removeItem(
+            at: HamoFile.dir(moduleId: m.id, version: m.version))
+    }
     func deleteSubscription(_ id: String) {
+        for m in modules where m.subscriptionId == id { cleanupModuleData(m) }
         modules.removeAll { $0.subscriptionId == id }
         subscriptions.removeAll { $0.id == id }
         save(); saveSubscriptions()
@@ -199,7 +208,12 @@ final class ModuleStore: ObservableObject {
             throw JSError.message("这条订阅没有直链，无法更新（当初是文件/粘贴导入）")
         }
         do {
-            return try await importURL(url).summary
+            let summary = try await importURL(url).summary
+            // 身份核对：清单 id 变了会新建订阅、旧记录变孤儿，明说不假装原地更新
+            if !subscriptions.contains(where: { $0.id == sub.id && $0.url == url }) {
+                return summary + "\n注意：订阅清单身份已变化（id 变更），已按新订阅导入，旧订阅记录可手动删除。"
+            }
+            return summary
         } catch {
             if let i = subscriptions.firstIndex(where: { $0.id == sub.id }) {
                 subscriptions[i].lastError = Self.humanImportError(error)
@@ -301,16 +315,34 @@ final class ModuleStore: ObservableObject {
                         if let url = m.subscriptionURL { modules[i].subscriptionURL = url }
                         changed = true
                     }
-                    // 0.3.0 前装的模块无 actionsJSON，同版重导时补上按钮声明（不换代码）
+                    // 同版重导补齐全部元数据（不换代码）：旧版只补 actions
                     if modules[i].actionsJSON == nil, let actions = m.actionsJSON {
-                        modules[i].actionsJSON = actions
-                        changed = true
+                        modules[i].actionsJSON = actions; changed = true
+                    }
+                    if modules[i].icon == nil, let icon = m.icon {
+                        modules[i].icon = icon; changed = true
+                    }
+                    if modules[i].capabilities == nil, let caps = m.capabilities {
+                        modules[i].capabilities = caps; changed = true
+                    }
+                    if modules[i].envPaths == nil, let env = m.envPaths {
+                        modules[i].envPaths = env; changed = true
+                    }
+                    if modules[i].readme == nil, let readme = m.readme {
+                        modules[i].readme = readme; changed = true
+                    }
+                    if modules[i].configSchemaJSON == nil, let schema = m.configSchemaJSON {
+                        modules[i].configSchemaJSON = schema; changed = true
+                    }
+                    if modules[i].sourceURL == nil, let src = m.sourceURL {
+                        modules[i].sourceURL = src; changed = true
                     }
                     if changed { save() }
                 }
                 return .skipped(existingVersion: existing.version)
             }
             var next = m
+            next.enabled = existing.enabled  // 更新不冲掉用户开关（旧版更新后自动启用）
             if next.subscriptionURL == nil, let subId = next.subscriptionId,
                existing.subscriptionId == subId {
                 next.subscriptionURL = existing.subscriptionURL
@@ -324,15 +356,17 @@ final class ModuleStore: ObservableObject {
         return .installed
     }
     func remove(_ m: JSModule) {
+        cleanupModuleData(m)
         modules.removeAll { $0.id == m.id }
         save()
     }
 
-    private func probeModule(code: String, sourceURL: String?,
+    nonisolated private func probeModule(code: String, sourceURL: String?,
                              subscriptionId: String? = nil,
                              subscriptionName: String? = nil,
                              subscriptionURL: String? = nil) async throws -> JSModule {
-        let probe = JSModule(id: "probe", name: "probe", version: "0", icon: nil, code: code, sourceURL: sourceURL)
+        // 一次性随机 id：probe 期 KV/文件与真模块隔离，不串真数据
+        let probe = JSModule(id: "probe." + UUID().uuidString, name: "probe", version: "0", icon: nil, code: code, sourceURL: sourceURL)
         let meta = try await JSModuleHost(module: probe).meta()
         return JSModule(id: meta.id, name: meta.name, version: meta.version,
                         icon: meta.icon, code: code, sourceURL: sourceURL, configSchemaJSON: meta.configSchemaJSON,
@@ -375,14 +409,22 @@ final class ModuleStore: ObservableObject {
         }
         var req = URLRequest(url: url)
         req.timeoutInterval = 30
-        let (data, response) = try await URLSession.shared.data(for: req)
+        // 订阅更新不吃 URLSession 默认缓存（旧清单缓存会假装已更新）
+        req.cachePolicy = .reloadIgnoringLocalCacheData
+        // 流式限大小：边下边数，超限即断（旧版全量下完才查）
+        let (bytes, response) = try await URLSession.shared.bytes(for: req)
         if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
             throw JSError.message("下载失败 HTTP \(http.statusCode)")
         }
-        guard !data.isEmpty else { throw JSError.message("下载内容为空") }
-        guard data.count <= maxBytes else {
-            throw JSError.message("文件过大（\(data.count) 字节，上限 \(maxBytes)）")
+        var data = Data()
+        data.reserveCapacity(min(maxBytes, 1 << 20))
+        for try await byte in bytes {
+            data.append(byte)
+            if data.count > maxBytes {
+                throw JSError.message("文件过大（超过上限 \(maxBytes) 字节，已中断下载）")
+            }
         }
+        guard !data.isEmpty else { throw JSError.message("下载内容为空") }
         return data
     }
 
@@ -472,7 +514,15 @@ final class ModuleStore: ObservableObject {
               let sites = obj["sites"] as? [[String: Any]] else {
             throw JSError.message("映匣订阅格式不对：缺 sites 列表")
         }
-        let subId = "yingxia." + (sourceURL.flatMap { URL(string: $0)?.host } ?? "local")
+        // 同 host 两条映匣订阅不撞 id：完整 URL 哈希；同 URL 已有旧 host 形态记录则复用防孤儿
+        let subId: String
+        if let sourceURL, let existing = subscriptions.first(where: { $0.url == sourceURL }) {
+            subId = existing.id
+        } else if let sourceURL {
+            subId = "yingxia." + String(stableFallbackID([sourceURL]).dropFirst(5))
+        } else {
+            subId = "yingxia.local"
+        }
         let subName = "映匣订阅"
         var result = ModuleImportResult(title: subName, isSubscription: true)
         // TVBox 形态分类：type0/1=MacCMS 接口、type3+http=drpy JS、type3+csp_=jar 蜘蛛不支持；
@@ -571,6 +621,16 @@ final class ModuleStore: ObservableObject {
                 "映匣订阅导入失败：\(entries.count) 个站点都跑不了。\n"
                 + result.failures.prefix(5).joined(separator: "\n"))
         }
+        // 同步删除：清单里已移除/隐藏的站删掉（失败站仍在 entries 里，保留旧版）
+        let presentIds = Set(entries.flatMap { ["drpy." + $0.key, "maccms." + $0.key] })
+        let beforeCount = modules.count
+        let removedModules = modules.filter {
+            $0.subscriptionId == subId && !presentIds.contains($0.id)
+        }
+        for m in removedModules { cleanupModuleData(m) }
+        modules.removeAll { $0.subscriptionId == subId && !presentIds.contains($0.id) }
+        result.removed = beforeCount - modules.count
+        if result.removed > 0 { save() }
         upsertSubscriptionRecord(id: subId, name: subName, url: sourceURL,
                                  error: result.failures.isEmpty ? nil
                                      : "失败 \(result.failures.count) 个")
@@ -728,6 +788,9 @@ final class ModuleStore: ObservableObject {
         // 同步删除：清单里已移除的本订阅模块删掉；清单内失败/跳过项保留旧版
         let manifestIds = Set(manifest.modules.map { $0.id.trimmingCharacters(in: .whitespacesAndNewlines) })
         let before = modules.count
+        for m in modules where m.subscriptionId == subId && !manifestIds.contains(m.id) {
+            cleanupModuleData(m)
+        }
         modules.removeAll { $0.subscriptionId == subId && !manifestIds.contains($0.id) }
         result.removed = before - modules.count
         save()

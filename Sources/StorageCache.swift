@@ -12,7 +12,8 @@ struct CacheStats {
     var tempBytes: Int64 = 0
     var tempCount: Int = 0
     var otherBytes: Int64 = 0
-    var cacheTotal: Int64 { networkBytes + downloadBytes + tempBytes }
+    var kvBytes: Int64 = 0
+    var cacheTotal: Int64 { networkBytes + downloadBytes + tempBytes + kvBytes }
     var grandTotal: Int64 { cacheTotal + otherBytes }
 }
 
@@ -50,11 +51,13 @@ enum StorageService {
             for: .documentDirectory, in: .userDomainMask)[0]
         s.otherBytes = dirSize(docs).bytes
             + max(0, dirSize(support).bytes - downloads.bytes)
+        s.kvBytes = KVStore().cacheBytes()
         return s
     }
 
     /// 清理本地缓存：网络/下载文件/临时/内存图片。历史订阅设置保留。
     static func clearCache() {
+        _ = KVStore().clearAllCacheEntries()
         URLCache.shared.removeAllCachedResponses()
         PosterImage.clearCaches()
         PreloadCache.clearAll()
@@ -95,6 +98,8 @@ struct LocalCacheView: View {
                          bytes: stats.downloadBytes, count: stats.downloadCount)
                 cacheRow("临时文件", detail: "播放暂存与旧预加载残留",
                          bytes: stats.tempBytes, count: stats.tempCount)
+                cacheRow("模块缓存数据", detail: "$cache/$storage 键值（清理只清 $cache）",
+                         bytes: stats.kvBytes, count: nil)
             }
             Section {
                 Button(role: .destructive) {
@@ -118,9 +123,11 @@ struct LocalCacheView: View {
                             titleVisibility: .visible) {
             Button("清理 \(StorageService.format(stats.cacheTotal))", role: .destructive) {
                 Task {
+                    let before = stats.cacheTotal
                     StorageService.clearCache()
                     await refresh()
-                    message = "已清理，历史/订阅/设置未动"
+                    let freed = max(0, before - stats.cacheTotal)
+                    message = "已清理，释放 \(StorageService.format(freed))，剩余缓存 \(StorageService.format(stats.cacheTotal))；历史/订阅/设置未动"
                 }
             }
             Button("取消", role: .cancel) {}

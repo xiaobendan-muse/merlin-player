@@ -558,6 +558,7 @@ struct LibraryView: View {
     @State private var pendingDeleteSubscription: SubscriptionRecord?
     @State private var updatingAll = false
     @State private var selectingSubs = false
+    @State private var showBatchDeleteConfirm = false
     @State private var showEnvVars = false
     @State private var selectedSubIds: Set<String> = []
     @State private var editing = false
@@ -760,6 +761,18 @@ struct LibraryView: View {
             } message: {
                 Text("模块将一并删除，此操作不可恢复")
             }
+            .confirmationDialog("删除选中的 \(selectedSubIds.count) 条订阅？",
+                                isPresented: $showBatchDeleteConfirm,
+                                titleVisibility: .visible) {
+                Button("删除订阅及其中全部模块", role: .destructive) {
+                    selectedSubIds.forEach { store.deleteSubscription($0) }
+                    selectedSubIds = []
+                    selectingSubs = false
+                }
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text("模块将一并删除，此操作不可恢复")
+            }
             .onAppear { layout.reconcile(validIds: validIds) }
             .onChange(of: validIds) { ids in layout.reconcile(validIds: ids) }
             .onChange(of: layout.folders) { _ in
@@ -949,9 +962,7 @@ struct LibraryView: View {
                         selectedSubIds.forEach { store.setSubscriptionEnabled($0, false) }
                     }.disabled(selectedSubIds.isEmpty)
                     Button("删除", role: .destructive) {
-                        selectedSubIds.forEach { store.deleteSubscription($0) }
-                        selectedSubIds = []
-                        selectingSubs = false
+                        showBatchDeleteConfirm = true
                     }.disabled(selectedSubIds.isEmpty)
                 }
                 .font(.subheadline)

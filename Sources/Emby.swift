@@ -404,7 +404,7 @@ final class EmbyStore: ObservableObject {
     @Published var servers: [EmbyServer] = []
     private let key = "emby.servers.v1"
     init() {
-        if let data = UserDefaults.standard.data(forKey: key),
+        if let data = SecureStore.getData(key),
            let list = try? JSONDecoder().decode([EmbyServer].self, from: data) {
             servers = list
         }
@@ -420,7 +420,7 @@ final class EmbyStore: ObservableObject {
     }
     private func save() {
         if let data = try? JSONEncoder().encode(servers) {
-            UserDefaults.standard.set(data, forKey: key)
+            SecureStore.setData(data, forKey: key)
         }
     }
 }

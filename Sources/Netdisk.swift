@@ -43,14 +43,14 @@ struct NetdiskView: View {
 
     private func cookie(_ provider: NetdiskProvider) -> String {
         _ = refreshTick
-        return UserDefaults.standard.string(forKey: provider.key) ?? ""
+        return SecureStore.get(provider.key) ?? ""
     }
     // 粘贴校验：有实锤标志的网盘无标志不保存（清空允许），防游客 Cookie 注入模块
     private func pasteBinding(_ provider: NetdiskProvider) -> Binding<String> {
         Binding(get: { cookie(provider) }, set: { v in
             let trimmed = v.trimmingCharacters(in: .whitespacesAndNewlines)
             if trimmed.isEmpty || Self.hasLoginMark(key: provider.key, cookie: trimmed) {
-                UserDefaults.standard.set(trimmed, forKey: provider.key)
+                SecureStore.set(trimmed, forKey: provider.key)
                 pasteHint = ""
             } else {
                 pasteHint = "粘贴的 Cookie 无登录标志，未保存（请粘贴登录后的完整 Cookie）"
@@ -65,14 +65,14 @@ struct NetdiskView: View {
                 Section(provider.name) {
                     statusRow(cookie(provider), key: provider.key)
                     Button("网页登录") { loginTarget = provider }
-                    TextField(provider.loginMarks.isEmpty ? "粘贴 Cookie / Token" : "粘贴 Cookie",
-                              text: pasteBinding(provider), axis: .vertical)
+                    SecureField(provider.loginMarks.isEmpty ? "粘贴 Cookie / Token" : "粘贴 Cookie",
+                                text: pasteBinding(provider))
                         .lineLimit(2...4)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                     if !cookie(provider).isEmpty {
                         Button("退出登录（清除）", role: .destructive) {
-                            UserDefaults.standard.removeObject(forKey: provider.key)
+                            SecureStore.remove(provider.key)
                             refreshTick += 1
                         }
                     }
@@ -97,7 +97,7 @@ struct NetdiskView: View {
                         pasteHint = "未抓到登录 Cookie，未保存（登录后再点完成）"
                         loginTarget = nil
                     } else if cookie(item).isEmpty || cookie(item) == captured {
-                        UserDefaults.standard.set(captured, forKey: item.key)
+                        SecureStore.set(captured, forKey: item.key)
                         loginTarget = nil
                     } else {
                         pendingCapture = captured
@@ -124,7 +124,7 @@ struct NetdiskView: View {
                                         titleVisibility: .visible) {
                         Button("覆盖保存", role: .destructive) {
                             if let pendingCapture {
-                                UserDefaults.standard.set(pendingCapture, forKey: item.key)
+                                SecureStore.set(pendingCapture, forKey: item.key)
                             }
                             pendingCapture = nil
                             loginTarget = nil

@@ -36,6 +36,10 @@ struct FengBackup: Codable {
             lines.append("待看/收藏（整包）")
         }
         if defaults["settings.tmdbKey"] != nil { lines.append("TMDB Key 与播放设置") }
+        if defaults["emby.servers.v1"] != nil { lines.append("Emby 服务器（含 token）") }
+        if files["modules.json"] != nil {
+            lines.append("注意：含模块代码，恢复后模块即可运行，只恢复自己导出的备份")
+        }
         lines.append("导出于 \(exportedAt.formatted(date: .abbreviated, time: .shortened))")
         return lines
     }
@@ -69,9 +73,24 @@ enum BackupService {
         for (key, value) in all {
             guard defaultExact.contains(key)
                     || defaultPrefixes.contains(where: { key.hasPrefix($0) }) else { continue }
+            if SecureStore.isSensitiveKey(key) { continue }  // 敏感值下面从 Keychain 取
             if let data = try? PropertyListSerialization.data(
                 fromPropertyList: value, format: .binary, options: 0) {
                 backup.defaults[key] = data.base64EncodedString()
+            }
+        }
+        // Keychain 凭据一并打包（导出已明示明文风险）
+        for key in SecureStore.exportableKeys() {
+            if key == "emby.servers.v1" {
+                if let data = SecureStore.getData(key),
+                   let plist = try? PropertyListSerialization.data(
+                       fromPropertyList: data, format: .binary, options: 0) {
+                    backup.defaults[key] = plist.base64EncodedString()
+                }
+            } else if let value = SecureStore.get(key), !value.isEmpty,
+                      let plist = try? PropertyListSerialization.data(
+                          fromPropertyList: value, format: .binary, options: 0) {
+                backup.defaults[key] = plist.base64EncodedString()
             }
         }
         return backup
@@ -92,6 +111,11 @@ enum BackupService {
             throw NSError(domain: "FengBackup", code: 1,
                           userInfo: [NSLocalizedDescriptionKey: "不是 Fengplayer 备份文件"])
         }
+        guard backup.formatVersion == 1 else {
+            throw NSError(domain: "FengBackup", code: 2,
+                          userInfo: [NSLocalizedDescriptionKey:
+                              "备份格式版本 \(backup.formatVersion) 不支持（只认 1）"])
+        }
         return backup
     }
 
@@ -100,7 +124,15 @@ enum BackupService {
         let stamp = Int(Date().timeIntervalSince1970)
         let url = docsURL.appendingPathComponent("pre-import-backup-\(stamp).json")
         guard let data = try? encode(makeBackup()) else { return nil }
-        try? data.write(to: url, options: .atomic)
+        do { try data.write(to: url, options: .atomic) } catch { return nil }
+        // 只保留最近 3 份快照
+        let items = ((try? FileManager.default.contentsOfDirectory(
+            at: docsURL, includingPropertiesForKeys: nil)) ?? [])
+            .filter { $0.lastPathComponent.hasPrefix("pre-import-backup-") }
+            .sorted { $0.lastPathComponent > $1.lastPathComponent }
+        for old in items.dropFirst(3) {
+            try? FileManager.default.removeItem(at: old)
+        }
         return url
     }
 
@@ -111,20 +143,54 @@ enum BackupService {
             .sorted { $0.lastPathComponent > $1.lastPathComponent }.first
     }
 
-    static func restore(_ backup: FengBackup, store: ModuleStore) {
-        for (name, text) in backup.files where fileNames.contains(name) {
-            try? Data(text.utf8).write(to: docsURL.appendingPathComponent(name),
-                                       options: .atomic)
+    /// 返回 (成功项数, 失败项描述)：据实报，不假成功。
+    /// 白名单外键一律不写（防 cat.profile 等注入）。
+    @discardableResult
+    static func restore(_ backup: FengBackup, store: ModuleStore) -> (Int, [String]) {
+        var written = 0
+        var failures: [String] = []
+        for (name, text) in backup.files {
+            guard fileNames.contains(name) else {
+                failures.append("跳过白名单外文件 \(name)")
+                continue
+            }
+            do {
+                try Data(text.utf8).write(to: docsURL.appendingPathComponent(name),
+                                          options: .atomic)
+                written += 1
+            } catch {
+                failures.append("写入 \(name) 失败：\(error.localizedDescription)")
+            }
         }
-        for (key, base64) in backup.defaults
-        where defaultExact.contains(key)
-            || defaultPrefixes.contains(where: { key.hasPrefix($0) }) {
+        for (key, base64) in backup.defaults {
+            guard defaultExact.contains(key)
+                    || defaultPrefixes.contains(where: { key.hasPrefix($0) })
+                    || SecureStore.isSensitiveKey(key) else {
+                failures.append("跳过白名单外键 \(key)")
+                continue
+            }
             guard let data = Data(base64Encoded: base64),
                   let value = try? PropertyListSerialization.propertyList(
-                    from: data, options: [], format: nil) else { continue }
-            UserDefaults.standard.set(value, forKey: key)
+                    from: data, options: [], format: nil) else {
+                failures.append("键 \(key) 数据损坏，已跳过")
+                continue
+            }
+            if SecureStore.isSensitiveKey(key) {
+                if key == "emby.servers.v1", let raw = value as? Data {
+                    SecureStore.setData(raw, forKey: key)
+                } else if let text = value as? String {
+                    SecureStore.set(text, forKey: key)
+                } else {
+                    failures.append("键 \(key) 类型不对，已跳过")
+                    continue
+                }
+            } else {
+                UserDefaults.standard.set(value, forKey: key)
+            }
+            written += 1
         }
         store.load()
+        return (written, failures)
     }
 }
 
@@ -156,8 +222,10 @@ struct BackupView: View {
                     Button("回滚到导入前（\(snapshot.lastPathComponent)）", role: .destructive) {
                         if let data = try? Data(contentsOf: snapshot),
                            let backup = try? BackupService.decode(data) {
-                            BackupService.restore(backup, store: store)
-                            message = "已回滚到导入前数据"
+                            let (written, failures) = BackupService.restore(backup, store: store)
+                            message = failures.isEmpty
+                                ? "已回滚到导入前数据（\(written) 项）"
+                                : "回滚部分失败（成功 \(written) 项）：\n" + failures.joined(separator: "\n")
                         } else {
                             message = "回滚文件读取失败"
                         }
@@ -200,9 +268,15 @@ struct BackupView: View {
             Button("取消", role: .cancel) { pending = nil }
             Button("恢复", role: .destructive) {
                 if let pending {
-                    _ = BackupService.snapshotCurrent()
-                    BackupService.restore(pending, store: store)
-                    message = "已恢复。订阅/模块已生效，播放历史与待看重启 App 后生效；不满意可在本页回滚。"
+                    let snapshot = BackupService.snapshotCurrent()
+                    let (written, failures) = BackupService.restore(pending, store: store)
+                    var text = failures.isEmpty
+                        ? "已恢复（\(written) 项）。订阅/模块已生效，播放历史与待看重启 App 后生效；不满意可在本页回滚。"
+                        : "恢复部分失败（成功 \(written) 项）：\n" + failures.joined(separator: "\n")
+                    if snapshot == nil {
+                        text += "\n注意：恢复前自动备份失败，本次无回滚点。"
+                    }
+                    message = text
                 }
                 pending = nil
             }

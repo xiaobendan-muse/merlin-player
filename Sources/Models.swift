@@ -1,5 +1,30 @@
 import Foundation
 
+/// 单条坏跳过不整页丢：数组逐条 try，坏的丢弃（旧版一条坏整页空）
+struct Lossy<T: Decodable>: Decodable {
+    var value: T?
+    init(from decoder: Decoder) throws { value = try? T(from: decoder) }
+}
+extension KeyedDecodingContainer {
+    func lossyArray<T: Decodable>(_ type: T.Type, forKey key: Key, limit: Int) -> [T]? {
+        guard let arr = (try? decodeIfPresent([Lossy<T>].self, forKey: key)) ?? nil else { return nil }
+        return Array(arr.compactMap { $0.value }.prefix(limit))
+    }
+}
+/// 缺 id 时稳定身份（标题+封面哈希），不用 UUID（每次解码都变、去重/历史全串）
+func stableFallbackID(_ parts: [String?]) -> String {
+    var hash: UInt64 = 1469598103934665603
+    for part in parts {
+        for byte in (part ?? "").utf8 {
+            hash ^= UInt64(byte)
+            hash = hash &* 1099511628211
+        }
+        hash ^= 0x1f
+        hash = hash &* 1099511628211
+    }
+    return "auto-" + String(hash, radix: 16)
+}
+
 // 容错字符串：数字/布尔自动转字符串
 struct FlexString: Codable, Hashable {
     var value: String
@@ -89,11 +114,11 @@ struct Category: Codable, Identifiable, Hashable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         name = c.flexString(.name) ?? ""
         id = c.flexString(.id) ?? name
-        filters = (try? c.decodeIfPresent([Filter].self, forKey: .filters)) ?? nil
-            ?? (try? c.decodeIfPresent([Filter].self, forKey: .filter)) ?? nil
+        filters = c.lossyArray(Filter.self, forKey: .filters, limit: 30)
+            ?? c.lossyArray(Filter.self, forKey: .filter, limit: 30)
         if filters?.isEmpty == true { filters = nil }
-        children = (try? c.decodeIfPresent([Category].self, forKey: .children)) ?? nil
-            ?? (try? c.decodeIfPresent([Category].self, forKey: .subcategories)) ?? nil
+        children = c.lossyArray(Category.self, forKey: .children, limit: 100)
+            ?? c.lossyArray(Category.self, forKey: .subcategories, limit: 100)
         if children?.isEmpty == true { children = nil }
     }
     // 手写 encode 只编 canonical 键：CodingKeys 含别名 case（filter/subcategories）
@@ -108,20 +133,23 @@ struct Category: Codable, Identifiable, Hashable {
         var key: String
         var name: String
         var options: [Option]
+        var defaultValue: String?
         var id: String { key }
-        enum CodingKeys: String, CodingKey { case key, name, options, value }
+        enum CodingKeys: String, CodingKey { case key, name, options, value, `default`, defaultValue, initValue }
         init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             key = c.flexString(.key) ?? ""
             name = c.flexString(.name) ?? key
+            defaultValue = c.flexString(.default) ?? c.flexString(.defaultValue) ?? c.flexString(.initValue)
             // 官方 options:[{value,name}]；容忍猫源式 value:[{n,v}]
-            options = (try? c.decodeIfPresent([Option].self, forKey: .options)) ?? nil
-                ?? (try? c.decodeIfPresent([Option].self, forKey: .value)) ?? nil ?? []
+            options = c.lossyArray(Option.self, forKey: .options, limit: 100)
+                ?? c.lossyArray(Option.self, forKey: .value, limit: 100) ?? []
         }
         func encode(to encoder: Encoder) throws {
             var c = encoder.container(keyedBy: CodingKeys.self)
             try c.encode(key, forKey: .key); try c.encode(name, forKey: .name)
             try c.encode(options, forKey: .options)
+            try c.encodeIfPresent(defaultValue, forKey: .default)
         }
         struct Option: Codable, Identifiable, Hashable {
             var value: String
@@ -161,9 +189,9 @@ struct Item: Codable, Identifiable, Hashable {
     enum CodingKeys: String, CodingKey { case id, title, poster, cover, image, pic, thumbnail, backdrop, summary, status, genres, genre, type, category, ref, aspectRatio }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        id = c.flexString(.id) ?? UUID().uuidString
         title = c.flexString(.title) ?? ""
         poster = c.flexString(.poster) ?? c.flexString(.cover) ?? c.flexString(.image) ?? c.flexString(.pic) ?? c.flexString(.thumbnail); backdrop = c.flexString(.backdrop)
+        id = c.flexString(.id) ?? stableFallbackID([title, poster])
         summary = c.flexString(.summary); status = c.flexString(.status)
         genres = c.flexGenres([.genres, .genre, .type, .category])
         ref = try? c.decodeIfPresent(JSONValue.self, forKey: .ref) ?? nil
@@ -199,9 +227,9 @@ struct HomeResult: Codable {
     enum CodingKeys: String, CodingKey { case categories, items, filters }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        categories = try c.decodeIfPresent([Category].self, forKey: .categories) ?? []
-        items = try c.decodeIfPresent([Item].self, forKey: .items) ?? []
-        filters = try? c.decodeIfPresent([Category.Filter].self, forKey: .filters) ?? nil
+        categories = c.lossyArray(Category.self, forKey: .categories, limit: 100) ?? []
+        items = c.lossyArray(Item.self, forKey: .items, limit: 1000) ?? []
+        filters = c.lossyArray(Category.Filter.self, forKey: .filters, limit: 30)
     }
     func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
@@ -214,19 +242,25 @@ struct HomeResult: Codable {
 struct ListResult: Codable {
     var items: [Item]
     var page: Int
+    var pageCount: Int?
+    var total: Int?
     var categories: [Category]?
     var filters: [Category.Filter]?
-    enum CodingKeys: String, CodingKey { case items, page, categories, filters }
+    enum CodingKeys: String, CodingKey { case items, page, pageCount, pagecount, total, categories, filters }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        items = (try? c.decodeIfPresent([Item].self, forKey: .items)) ?? nil ?? []
+        items = c.lossyArray(Item.self, forKey: .items, limit: 1000) ?? []
         page = Int(c.flexString(.page) ?? "") ?? 1
-        categories = try? c.decodeIfPresent([Category].self, forKey: .categories) ?? nil
-        filters = try? c.decodeIfPresent([Category.Filter].self, forKey: .filters) ?? nil
+        pageCount = Int(c.flexString(.pageCount) ?? "") ?? Int(c.flexString(.pagecount) ?? "")
+        total = Int(c.flexString(.total) ?? "")
+        categories = c.lossyArray(Category.self, forKey: .categories, limit: 100)
+        filters = c.lossyArray(Category.Filter.self, forKey: .filters, limit: 30)
     }
     func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(items, forKey: .items); try c.encode(page, forKey: .page)
+        try c.encodeIfPresent(pageCount, forKey: .pageCount)
+        try c.encodeIfPresent(total, forKey: .total)
         try c.encodeIfPresent(categories, forKey: .categories)
         try c.encodeIfPresent(filters, forKey: .filters)
     }
@@ -265,9 +299,9 @@ struct DetailResult: Codable {
             .compactMap { $0.flatMap(Double.init) }.first { $0 > 0 }
         doubanRating = [c.flexString(.doubanRating), c.flexString(.douban_score)]
             .compactMap { $0.flatMap(Double.init) }.first { $0 > 0 }
-        actors = try? c.decodeIfPresent([String].self, forKey: .actors) ?? nil
-        cast = try? c.decodeIfPresent([CastMember].self, forKey: .cast) ?? nil
-        sources = (try? c.decodeIfPresent([Source].self, forKey: .sources)) ?? nil ?? []
+        actors = c.lossyArray(String.self, forKey: .actors, limit: 100)
+        cast = c.lossyArray(CastMember.self, forKey: .cast, limit: 200)
+        sources = c.lossyArray(Source.self, forKey: .sources, limit: 100) ?? []
     }
     func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
@@ -294,7 +328,7 @@ struct DetailResult: Codable {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             name = c.flexString(.name) ?? "线路"
             id = c.flexString(.id) ?? name
-            episodes = (try? c.decodeIfPresent([Episode].self, forKey: .episodes)) ?? nil ?? []
+            episodes = c.lossyArray(Episode.self, forKey: .episodes, limit: 10000) ?? []
         }
         func encode(to encoder: Encoder) throws {
             var c = encoder.container(keyedBy: CodingKeys.self)
@@ -336,7 +370,7 @@ struct ResolveResult: Codable {
         headers = c.flexStringDict(.headers)
         type = c.flexString(.type); kernel = c.flexString(.kernel); format = c.flexString(.format)
         parse = c.flexString(.parse)
-        variants = try? c.decodeIfPresent([Variant].self, forKey: .variants) ?? nil
+        variants = c.lossyArray(Variant.self, forKey: .variants, limit: 100)
         audio = try? c.decodeIfPresent(AudioTrack.self, forKey: .audio) ?? nil
         // danmaku 形态：字符串 / [字符串] / [{url|api}] / {url|api}
         if let s = c.flexString(.danmaku), s.hasPrefix("http") { danmaku = s }
@@ -348,7 +382,7 @@ struct ResolveResult: Codable {
         } else if let d = (try? c.decodeIfPresent([String: FlexString].self, forKey: .danmaku)) ?? nil {
             danmaku = d["url"]?.value ?? d["api"]?.value
         } else { danmaku = nil }
-        subtitles = try? c.decodeIfPresent([Subtitle].self, forKey: .subtitles) ?? nil
+        subtitles = c.lossyArray(Subtitle.self, forKey: .subtitles, limit: 100)
     }
     func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
@@ -402,6 +436,23 @@ struct ResolveResult: Codable {
         var label: String
         var url: String
         var headers: [String: String]?
+        enum CodingKeys: String, CodingKey { case id, label, name, url, headers }
+        init(id: String, label: String, url: String, headers: [String: String]? = nil) {
+            self.id = id; self.label = label; self.url = url; self.headers = headers
+        }
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            url = c.flexString(.url) ?? ""
+            label = c.flexString(.label) ?? c.flexString(.name) ?? "清晰度"
+            id = c.flexString(.id) ?? stableFallbackID([label, url])
+            headers = c.flexStringDict(.headers)
+        }
+        func encode(to encoder: Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encode(id, forKey: .id); try c.encode(label, forKey: .label)
+            try c.encode(url, forKey: .url)
+            try c.encodeIfPresent(headers, forKey: .headers)
+        }
     }
     struct AudioTrack: Codable, Hashable {
         var url: String

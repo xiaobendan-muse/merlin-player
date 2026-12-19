@@ -9,7 +9,8 @@ import Network
 ///      DISCONTINUITY 夹住或在头尾、总时长短）判广告；
 ///   2. 强关键词：路径含 /ad/、advert、sponsor 等且非主目录，判广告。
 /// 守卫：清洗删掉超过 40% 段数或时长 → 判定误杀，整单放弃回原清单；
-/// BYTERANGE 清单不清洗；直播只删头尾异目录短段群，不动中间。
+/// BYTERANGE/LL-HLS（EXT-X-PART）清单不清洗；无 ENDLIST 的直播清单不清洗，
+/// 只经代理重写（保 headers）。
 /// 开关：UserDefaults `settings.adSkip`，默认开，设置页可关。
 enum AdSkip {
     static var enabled: Bool {
@@ -26,7 +27,8 @@ enum AdSkip {
     /// rewrite 把绝对 URL 换成代理地址（分片/KEY/MAP）；variantRewrite 换子清单地址。
     static func cleanMediaPlaylist(_ text: String, base: URL,
                                    rewrite: (URL) -> String) -> CleanResult? {
-        if text.contains("#EXT-X-STREAM-INF") || text.contains("#EXT-X-BYTERANGE") { return nil }
+        if text.contains("#EXT-X-STREAM-INF") || text.contains("#EXT-X-BYTERANGE")
+            || text.contains("#EXT-X-PART") { return nil }
         struct Seg {
             var url: URL
             var duration: Double
@@ -224,7 +226,9 @@ enum AdSkip {
             let line = raw.trimmingCharacters(in: .whitespaces)
             if line.hasPrefix("#EXT-X-STREAM-INF") {
                 out.append(line); nextIsVariant = true
-            } else if line.hasPrefix("#EXT-X-MEDIA:") {
+            } else if line.hasPrefix("#EXT-X-MEDIA:")
+                        || line.hasPrefix("#EXT-X-I-FRAME-STREAM-INF")
+                        || line.hasPrefix("#EXT-X-RENDITION-REPORT") {
                 out.append(rewriteTagURI(line, base: base, rewrite: mediaRewrite))
             } else if nextIsVariant && !line.isEmpty && !line.hasPrefix("#") {
                 if let u = URL(string: line, relativeTo: base)?.absoluteURL {
@@ -243,7 +247,9 @@ enum AdSkip {
         var out: [String] = []
         for raw in text.components(separatedBy: .newlines) {
             let line = raw.trimmingCharacters(in: .whitespaces)
-            if line.hasPrefix("#EXT-X-KEY:") || line.hasPrefix("#EXT-X-MAP:") {
+            if line.hasPrefix("#EXT-X-KEY:") || line.hasPrefix("#EXT-X-MAP:")
+                || line.hasPrefix("#EXT-X-PART:") || line.hasPrefix("#EXT-X-PRELOAD-HINT")
+                || line.hasPrefix("#EXT-X-RENDITION-REPORT") {
                 out.append(rewriteTagURI(line, base: base, rewrite: rewrite))
             } else if !line.isEmpty && !line.hasPrefix("#") {
                 if let u = URL(string: line, relativeTo: base)?.absoluteURL {
@@ -312,36 +318,17 @@ final class AdSkipProxy {
         // 回环自检：listener 可能已死（切网/后台回收）而 port 还是旧值，
         // 内核连 127.0.0.1 会报 Could not connect。自检不过重启一次，
         // 再不过回 nil 用原地址直连，不把死代理递给内核。
-        if let local, await Self.loopbackOK(local) {
-            // 分片预检：清单能拉不代表分片能拉（403 多在分片层，
-            // Referer/Cookie 校验）。预检首分片 401/403 就放弃代理，
-            // 回原地址让内核带 headers 直连重试，不把 403 递给内核。
-            if await Self.firstSegmentForbidden(local) { return nil }
-            return local
-        }
+        if let local, await Self.validateLocal(local) { return local }
         lock.lock(); listener?.cancel(); listener = nil; port = 0; lock.unlock()
         guard await ensureStarted() else { return nil }
         let retry = URL(string: "http://127.0.0.1:\(port)/pl/\(id).m3u8?mode=\(mode)")
-        if let retry, await Self.loopbackOK(retry) {
-            if await Self.firstSegmentForbidden(retry) { return nil }
-            return retry
-        }
+        if let retry, await Self.validateLocal(retry) { return retry }
         return nil
     }
 
-    static func loopbackOK(_ url: URL) async -> Bool {
-        var req = URLRequest(url: url)
-        req.timeoutInterval = 5
-        guard let (data, resp) = try? await session.data(for: req),
-              let http = resp as? HTTPURLResponse, http.statusCode == 200,
-              String(data: data, encoding: .utf8)?.contains("#EXTM3U") == true
-        else { return false }
-        return true
-    }
-
-    /// 拉本地清单找首个分片（master 先下钻一层子清单），Range 探 1KB。
-    /// 只认 401/403 为禁入；探不到/超时不拦（宁可让内核自己试）。
-    static func firstSegmentForbidden(_ playlist: URL) async -> Bool {
+    /// 一次拉本地清单同时验：listener 活着 + 清单形态 + 首分片不 401/403。
+    /// 旧版 loopbackOK 与分片预检各拉一遍清单，播前连拉三次。
+    static func validateLocal(_ playlist: URL) async -> Bool {
         func fetch(_ url: URL, range: Bool) async -> (Int, Data)? {
             var req = URLRequest(url: url)
             req.timeoutInterval = 6
@@ -350,24 +337,26 @@ final class AdSkipProxy {
                   let http = resp as? HTTPURLResponse else { return nil }
             return (http.statusCode, data)
         }
-        guard let (_, data) = await fetch(playlist, range: false),
-              let text = String(data: data, encoding: .utf8) else { return false }
-        let lines = text.components(separatedBy: .newlines)
-            .map { $0.trimmingCharacters(in: .whitespaces) }
-            .filter { !$0.isEmpty && !$0.hasPrefix("#") }
-        guard let first = lines.first, let u = URL(string: first) else { return false }
-        if u.path.hasPrefix("/pl/") {
-            guard let (_, sub) = await fetch(u, range: false),
-                  let subText = String(data: sub, encoding: .utf8) else { return false }
-            let seg = subText.components(separatedBy: .newlines)
+        guard let (status, data) = await fetch(playlist, range: false),
+              status == 200,
+              let text = String(data: data, encoding: .utf8),
+              text.contains("#EXTM3U") else { return false }
+        func firstURI(_ text: String) -> URL? {
+            text.components(separatedBy: .newlines)
                 .map { $0.trimmingCharacters(in: .whitespaces) }
                 .first { !$0.isEmpty && !$0.hasPrefix("#") }
-            guard let seg, let su = URL(string: seg) else { return false }
-            let r = await fetch(su, range: true)
-            return r?.0 == 401 || r?.0 == 403
+                .flatMap { URL(string: $0) }
         }
-        let r = await fetch(u, range: true)
-        return r?.0 == 401 || r?.0 == 403
+        guard let first = firstURI(text) else { return true }
+        if first.path.hasPrefix("/pl/") {
+            guard let (_, sub) = await fetch(first, range: false),
+                  let subText = String(data: sub, encoding: .utf8),
+                  let seg = firstURI(subText) else { return true }
+            let r = await fetch(seg, range: true)
+            return r?.0 != 401 && r?.0 != 403
+        }
+        let r = await fetch(first, range: true)
+        return r?.0 != 401 && r?.0 != 403
     }
 
     private func ensureStarted() async -> Bool {
@@ -463,7 +452,14 @@ final class AdSkipProxy {
             }
             let segRewrite: (URL) -> String = { [weak self] u in
                 guard let self else { return u.absoluteString }
-                let sid = self.register(url: u, headers: target.headers)
+                // Cookie/Authorization 只发同域，异域 CDN 不带敏感头
+                var segHeaders = target.headers
+                if u.host != target.url.host {
+                    segHeaders = segHeaders.filter {
+                        !["cookie", "authorization"].contains($0.key.lowercased())
+                    }
+                }
+                let sid = self.register(url: u, headers: segHeaders)
                 let ext = u.pathExtension.isEmpty ? "ts" : u.pathExtension
                 return "http://127.0.0.1:\(self.port)/seg/\(sid).\(ext)"
             }
@@ -491,9 +487,25 @@ final class AdSkipProxy {
             var req = URLRequest(url: target.url)
             req.timeoutInterval = 30
             for (k, v) in target.headers { req.setValue(v, forHTTPHeaderField: k) }
+            if req.value(forHTTPHeaderField: "User-Agent") == nil {
+                req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15",
+                             forHTTPHeaderField: "User-Agent")
+            }
             if let range { req.setValue(range, forHTTPHeaderField: "Range") }
-            guard let (data, resp) = try? await Self.session.data(for: req),
+            // 流式限内存：分片整段入内存上限 64MB，超限断开回 502 不 OOM
+            guard let (bytes, resp) = try? await Self.session.bytes(for: req),
                   let http = resp as? HTTPURLResponse else {
+                return ("502 Bad Gateway", "text/plain", Data(), [:])
+            }
+            var data = Data()
+            do {
+                for try await byte in bytes {
+                    data.append(byte)
+                    if data.count > 64 * 1024 * 1024 {
+                        return ("502 Bad Gateway", "text/plain", Data(), [:])
+                    }
+                }
+            } catch {
                 return ("502 Bad Gateway", "text/plain", Data(), [:])
             }
             var extra: [String: String] = [:]
@@ -536,6 +548,10 @@ final class AdSkipProxy {
         var req = URLRequest(url: url)
         req.timeoutInterval = 8
         for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) }
+        if req.value(forHTTPHeaderField: "User-Agent") == nil {
+            req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15",
+                         forHTTPHeaderField: "User-Agent")
+        }
         guard let (data, resp) = try? await session.data(for: req),
               let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode),
               data.count <= 4 * 1024 * 1024 else { return nil }

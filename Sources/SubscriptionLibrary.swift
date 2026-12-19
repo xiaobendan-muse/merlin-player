@@ -226,6 +226,7 @@ struct SubscriptionDetailView: View {
 
     @State private var configModule: JSModule?
     @State private var showDeleteConfirm = false
+    @State private var pendingDeleteModule: JSModule?
     @State private var updating = false
     @State private var updateMessage: String?
 
@@ -334,6 +335,22 @@ struct SubscriptionDetailView: View {
             Button("取消", role: .cancel) {}
         } message: {
             Text("将同时删除这个订阅下的 \(modules.count) 个模块，此操作不可撤销。")
+        }
+        .confirmationDialog(
+            pendingDeleteModule.map { "删除模块「\($0.name)」？" } ?? "删除模块？",
+            isPresented: Binding(get: { pendingDeleteModule != nil },
+                                 set: { if !$0 { pendingDeleteModule = nil } }),
+            titleVisibility: .visible
+        ) {
+            if let module = pendingDeleteModule {
+                Button("删除模块及其配置/缓存", role: .destructive) {
+                    store.remove(module)
+                    pendingDeleteModule = nil
+                }
+            }
+            Button("取消", role: .cancel) { pendingDeleteModule = nil }
+        } message: {
+            Text("此操作不可撤销，重新导入订阅可恢复模块")
         }
         .alert(
             "订阅更新",
@@ -474,7 +491,7 @@ struct SubscriptionDetailView: View {
         }
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
             Button(role: .destructive) {
-                store.remove(module)
+                pendingDeleteModule = module
             } label: {
                 Label("删除模块", systemImage: "trash")
             }
@@ -495,7 +512,7 @@ struct SubscriptionDetailView: View {
                 Label("复制模块 ID", systemImage: "doc.on.doc")
             }
             Divider()
-            Button(role: .destructive) { store.remove(module) } label: {
+            Button(role: .destructive) { pendingDeleteModule = module } label: {
                 Label("删除模块", systemImage: "trash")
             }
         }
