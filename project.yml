@@ -129,7 +129,7 @@ targets:
       path: Sources/Info.plist
       properties:
         CFBundleDisplayName: Fengplayer
-        CFBundleShortVersionString: "0.3.2"
+        CFBundleShortVersionString: "0.3.3"
         CFBundleVersion: "5"
         UILaunchStoryboardName: ""
         UISupportedInterfaceOrientations:

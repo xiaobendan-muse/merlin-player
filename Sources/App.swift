@@ -554,7 +554,7 @@ struct ModuleHomeView: View {
 
     var body: some View {
         ZStack {
-            Theme.bg.ignoresSafeArea()
+            (isLandscape ? Color.black : Theme.bg).ignoresSafeArea()
             VStack(spacing: 0) {
                 if (!categories.isEmpty || !effectiveFilters.isEmpty) && !searching {
                     if !categories.isEmpty {
@@ -1664,6 +1664,9 @@ struct PlayerPage: View {
     @State private var didAutoFullscreen = false
     @State private var currentVariant = 0
     @Environment(\.dismiss) private var dismissPage
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+    // 横屏（iPhone 高度 compact）：播放窗铺满全屏，不被下方选集区挤成小窗
+    private var isLandscape: Bool { verticalSizeClass == .compact }
     // 弹幕时钟三内核共用；状态/匹配/面板收宿主 controller 一份
     @State private var aetherTime: Double = 0
     @State private var danmakuPlaying = true
@@ -1744,7 +1747,8 @@ struct PlayerPage: View {
                 if (inlineEmbedded || !startFullscreenEnabled) && !showFullscreen {
                     ZStack(alignment: .topTrailing) {
                         kernelPlayerContent
-                            .aspectRatio(16 / 9, contentMode: .fit)
+                            .frame(maxWidth: .infinity, maxHeight: isLandscape ? .infinity : nil)
+                            .aspectRatio(isLandscape ? nil : 16 / 9, contentMode: .fit)
                             .clipped()
                         Button {
                             var t = Transaction(); t.disablesAnimations = true
@@ -1762,7 +1766,7 @@ struct PlayerPage: View {
                     }
                 } else if currentURL != nil && !showFullscreen {
                     ZStack {
-                        Color.black.aspectRatio(16 / 9, contentMode: .fit)
+                        Color.black.frame(maxWidth: .infinity, maxHeight: isLandscape ? .infinity : nil).aspectRatio(isLandscape ? nil : 16 / 9, contentMode: .fit)
                             .overlay { PosterImage(urlString: detail.poster ?? sourceItem?.poster, module: module).opacity(0.55) }
                             .clipped()
                         Button {
@@ -1790,8 +1794,10 @@ struct PlayerPage: View {
                             }
                         }
                     }
-                    .aspectRatio(16 / 9, contentMode: .fit)
+                    .frame(maxWidth: .infinity, maxHeight: isLandscape ? .infinity : nil)
+                    .aspectRatio(isLandscape ? nil : 16 / 9, contentMode: .fit)
                 }
+                if !isLandscape {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
                         Text(detail.title).font(.headline)
@@ -1850,6 +1856,7 @@ struct PlayerPage: View {
                 .frame(height: inlineEmbedded ? 0 : nil)
                 .opacity(inlineEmbedded ? 0 : 1)
                 .clipped()
+                }
             }
         }
         .navigationTitle(episode.name)
