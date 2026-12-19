@@ -4030,15 +4030,7 @@ struct AddCatView: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("关闭") { dismiss() }
                 }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        showSearchScope = true
-                    } label: {
-                        Label("搜索范围", systemImage: "slider.horizontal.3")
-                    }
-                }
             }
-            .sheet(isPresented: $showSearchScope) { SearchScopeView() }
             .sheet(isPresented: $showConfig) {
                 NavigationStack {
                     CatConfigWebView()
@@ -4137,7 +4129,15 @@ struct GlobalSearchView: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("关闭") { dismiss() }
                 }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        showSearchScope = true
+                    } label: {
+                        Label("搜索范围", systemImage: "slider.horizontal.3")
+                    }
+                }
             }
+            .sheet(isPresented: $showSearchScope) { SearchScopeView() }
         }
     }
     private func search() async {
