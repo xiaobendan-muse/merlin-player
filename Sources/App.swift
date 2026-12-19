@@ -1650,8 +1650,15 @@ struct PlayerPage: View {
                                     ForEach(Array(variants.enumerated()), id: \.offset) { idx, v in
                                         Button(v.label) {
                                             currentVariant = idx
-                                            currentURL = Self.playURL(v.url)
                                             currentHeaders = v.headers ?? [:]
+                                            if let u = Self.playURL(v.url) {
+                                                let fmt = resolved?.format
+                                                let hdrs = currentHeaders
+                                                Task {
+                                                    currentURL = await applyAdSkip(
+                                                        url: u, headers: hdrs, format: fmt)
+                                                }
+                                            }
                                         }
                                         .padding(.horizontal, 14).padding(.vertical, 7)
                                         .background(currentURL?.absoluteString == v.url
@@ -2056,12 +2063,39 @@ struct PlayerPage: View {
         }
     }
 
-    // 只认 http/https 绝对地址：相对串/垃圾串 URL(string:) 也非 nil，进播放器就是黑屏困死
+    // http/https 绝对地址，或宿主 $file 发放的本地文件（HamoFileCache 目录内，
+    // 协议 format:"file"）。相对串/垃圾串/任意 file:// 一律拒，进播放器就是黑屏困死。
     static func playURL(_ s: String) -> URL? {
         guard let u = URL(string: s.trimmingCharacters(in: .whitespacesAndNewlines)),
-              let scheme = u.scheme?.lowercased(), scheme == "http" || scheme == "https",
-              u.host != nil else { return nil }
-        return u
+              let scheme = u.scheme?.lowercased() else { return nil }
+        if scheme == "http" || scheme == "https" {
+            return u.host != nil ? u : nil
+        }
+        if scheme == "file" {
+            let cacheRoot = FileManager.default
+                .urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+                .appendingPathComponent("HamoFileCache").standardizedFileURL.path
+            let path = u.standardizedFileURL.path
+            if path.hasPrefix(cacheRoot + "/"),
+               FileManager.default.fileExists(atPath: path) {
+                return u
+            }
+        }
+        return nil
+    }
+
+    // AdSkip + format 生效：HLS（后缀 .m3u8 或 format:"hls"）经本地代理清洗广告段；
+    // AdSkip 关但 format:"hls" 无后缀时只重写给 .m3u8 形态，内核明确按 HLS 打开。
+    // 本地文件/直播不清洗；代理失败回原地址不挡播放。
+    private func applyAdSkip(url: URL, headers: [String: String],
+                             format: String?) async -> URL {
+        guard url.scheme == "http" || url.scheme == "https", !isLiveStream else { return url }
+        let fmt = format?.lowercased() ?? ""
+        let isHLS = url.pathExtension.lowercased() == "m3u8" || fmt == "hls"
+        guard isHLS else { return url }
+        let clean = AdSkip.enabled
+        if !clean && url.pathExtension.lowercased() == "m3u8" { return url }
+        return await AdSkipProxy.shared.playlistURL(for: url, headers: headers, clean: clean) ?? url
     }
     private func resolve() async {
         resolveGen += 1; let gen = resolveGen
@@ -2124,18 +2158,21 @@ struct PlayerPage: View {
                 } else { found = nil }
                 guard gen == resolveGen else { return }
                 if let found, let url = Self.playURL(found) {
-                    currentURL = url
                     currentHeaders = r.headers ?? [:]
+                    currentURL = await applyAdSkip(url: url, headers: currentHeaders,
+                                                   format: r.format)
                 } else {
                     error = "网页嗅探未找到播放地址"
                 }
             } else if let variants = r.variants, variants.indices.contains(currentVariant),
                       let url = Self.playURL(variants[currentVariant].url) {
-                currentURL = url
                 currentHeaders = variants[currentVariant].headers ?? r.headers ?? [:]
+                currentURL = await applyAdSkip(url: url, headers: currentHeaders,
+                                               format: r.format)
             } else if let url = Self.playURL(r.url) {
-                currentURL = url
                 currentHeaders = r.headers ?? [:]
+                currentURL = await applyAdSkip(url: url, headers: currentHeaders,
+                                               format: r.format)
             } else {
                 error = "播放地址无效"
             }

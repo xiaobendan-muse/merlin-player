@@ -1711,15 +1711,53 @@ struct WatchlistView: View {
 // MARK: - 设置
 struct EnvValueRow: View {
     let envKey: String
+    var sources: [String] = []
     @State private var value = ""
-    var body: some View {
-        HStack {
-            Text(envKey).font(.subheadline)
-            TextField("值", text: $value)
-                .multilineTextAlignment(.trailing)
-                .onAppear { value = UserDefaults.standard.string(forKey: "env.custom.\(envKey)") ?? "" }
-                .onChange(of: value) { UserDefaults.standard.set($0, forKey: "env.custom.\(envKey)") }
+    @State private var revealed = false
+    private var hint: String {
+        switch envKey {
+        case "cf_clearance": return "填 Cloudflare cf_clearance Cookie 值（过验证后从浏览器复制）"
+        case "youku": return "填优酷登录 Cookie 整串"
+        case "pan115": return "填 115 登录 Cookie 整串（网盘页填过则不用重复）"
+        case "quark": return "填夸克登录 Cookie 整串（网盘页填过则不用重复）"
+        case "baidu": return "填百度网盘登录 Cookie 整串（网盘页填过则不用重复）"
+        case "netease": return "填网易云登录 Cookie 整串（含 MUSIC_U）"
+        default: return "模块声明的环境变量，空着模块拿到 null；按模块说明填"
         }
+    }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text(envKey).font(.subheadline.bold())
+                Spacer()
+                if value.isEmpty {
+                    Text("未填").font(.caption).foregroundStyle(.orange)
+                }
+                Button {
+                    revealed.toggle()
+                } label: {
+                    Image(systemName: revealed ? "eye.slash" : "eye")
+                        .font(.caption)
+                }
+                .buttonStyle(.borderless)
+            }
+            if revealed {
+                TextField(hint, text: $value)
+                    .font(.footnote)
+                    .textInputAutocapitalization(.never).autocorrectionDisabled()
+            } else {
+                SecureField(hint, text: $value)
+                    .font(.footnote)
+                    .textInputAutocapitalization(.never).autocorrectionDisabled()
+            }
+            Text(sources.isEmpty ? "来源：模块声明" : "来源：\(sources.joined(separator: "、")) 声明")
+                .font(.caption2).foregroundStyle(.secondary)
+            if value.isEmpty {
+                Text(hint).font(.caption2).foregroundStyle(.secondary)
+            }
+        }
+        .onAppear { value = UserDefaults.standard.string(forKey: "env.custom.\(envKey)") ?? "" }
+        .onChange(of: value) { UserDefaults.standard.set($0, forKey: "env.custom.\(envKey)") }
     }
 }
 
@@ -1737,10 +1775,23 @@ struct MatchToggleRow: View {
 struct SettingsView: View {
     @EnvironmentObject var store: ModuleStore
     private var matchModulesList: [JSModule] { store.modules }
-    private var customEnvKeys: [String] {
-        Array(Set(store.modules.flatMap { $0.envPaths ?? [] }
-            .filter { $0.hasPrefix("custom.") }
-            .map { String($0.dropFirst(7)) })).sorted()
+    // 环境变量行 = 导入模块 env 声明聚合（custom.* 与非网盘 cookies.*），
+    // 不是宿主预置；八家网盘 cookies.* 在网盘页填，不在这里重复。
+    private var envKeySources: [(key: String, sources: [String])] {
+        let netdisk: Set<String> = ["uc", "xunlei", "quark", "baidu", "aliyun", "ali",
+                                    "pan115", "pan123", "123", "tianyi", "189"]
+        var map: [String: [String]] = [:]
+        for m in store.modules {
+            for p in m.envPaths ?? [] {
+                let parts = p.split(separator: ".", maxSplits: 1).map(String.init)
+                guard parts.count == 2 else { continue }
+                if parts[0] == "cookies" && netdisk.contains(parts[1]) { continue }
+                if !(map[parts[1]] ?? []).contains(m.name) {
+                    map[parts[1], default: []].append(m.name)
+                }
+            }
+        }
+        return map.keys.sorted().map { ($0, map[$0] ?? []) }
     }
     private func creditRow(_ name: String, _ desc: String, _ link: String?) -> some View {
         VStack(alignment: .leading, spacing: 2) {
@@ -1763,6 +1814,7 @@ struct SettingsView: View {
     @AppStorage("showShortcuts") private var showShortcuts = false
     @AppStorage("seekSeconds") private var seekSeconds = 15
     @AppStorage("controlHide") private var controlHide = 5
+    @AppStorage("settings.adSkip") private var adSkip = true
 
     var body: some View {
         NavigationStack {
@@ -1778,6 +1830,7 @@ struct SettingsView: View {
                         Text("填充").tag(true)
                     }
                     Toggle("记忆播放进度", isOn: $rememberProgress)
+                    Toggle("AdSkip 去广告（清洗 HLS 广告段）", isOn: $adSkip)
                     Toggle("播放时自动旋转屏幕", isOn: $autoRotate)
                     HStack {
                         Text("播放缓冲")
@@ -1808,12 +1861,15 @@ struct SettingsView: View {
                     NavigationLink("分区排序与显隐") { HomeLayoutView() }
                 }
                 Section("环境变量") {
-                    ForEach(customEnvKeys, id: \.self) { k in
-                        EnvValueRow(envKey: k)
+                    ForEach(envKeySources, id: \.key) { item in
+                        EnvValueRow(envKey: item.key, sources: item.sources)
                     }
-                    if customEnvKeys.isEmpty {
-                        Text("没有模块声明 custom.* 环境变量").font(.footnote).foregroundStyle(.secondary)
+                    if envKeySources.isEmpty {
+                        Text("没有模块声明环境变量；导入声明了 env 的模块后这里会出现对应行")
+                            .font(.footnote).foregroundStyle(.secondary)
                     }
+                    Text("这里的行是导入模块声明聚合出来的，不是内置预置；值为空待填，填了只注入声明过的模块。八家网盘 Cookie 在下方网盘页填。")
+                        .font(.caption2).foregroundStyle(.secondary)
                 }
                 Section("自动匹配") {
                     MatchToggleRow(title: "Emby", key: "match.emby")
@@ -3827,6 +3883,22 @@ struct ModuleConfigView: View {
     @Environment(\.dismiss) var dismiss
     @State private var values: [String: String] = [:]
     @State private var bools: [String: Bool] = [:]
+    @State private var runningActionId: String?
+    @State private var actionError: String?
+    // hawk.actions 自定义按钮（协议 §2.3，导入时已校验 ≤3/id 唯一/handler 存在）
+    private struct ActionItem: Identifiable {
+        var id: String; var title: String; var handler: String
+    }
+    private var moduleActions: [ActionItem] {
+        guard let json = module.actionsJSON,
+              let arr = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [[String: Any]]
+        else { return [] }
+        return arr.compactMap { o in
+            guard let id = o["id"] as? String, let title = o["title"] as? String,
+                  let handler = o["handler"] as? String else { return nil }
+            return ActionItem(id: id, title: title, handler: handler)
+        }
+    }
     private struct Field: Identifiable {
         var key: String; var title: String; var type: String
         var placeholder: String?; var options: [String]
@@ -3856,7 +3928,7 @@ struct ModuleConfigView: View {
     var body: some View {
         NavigationStack {
             Form {
-                if fields.isEmpty {
+                if fields.isEmpty && moduleActions.isEmpty {
                     Text("该模块没有可配置项").foregroundStyle(.secondary)
                 }
                 ForEach(fields) { f in
@@ -3881,6 +3953,27 @@ struct ModuleConfigView: View {
                                 get: { values[f.key] ?? "" },
                                 set: { values[f.key] = $0 }))
                                 .textInputAutocapitalization(.never).autocorrectionDisabled()
+                        }
+                    }
+                }
+                if module.isEnabled && !moduleActions.isEmpty {
+                    Section("模块操作") {
+                        ForEach(moduleActions) { action in
+                            Button {
+                                Task { await runModuleAction(action) }
+                            } label: {
+                                HStack {
+                                    Text(action.title)
+                                    Spacer()
+                                    if runningActionId == action.id {
+                                        ProgressView()
+                                    }
+                                }
+                            }
+                            .disabled(runningActionId != nil)
+                        }
+                        if let actionError {
+                            Text(actionError).font(.footnote).foregroundStyle(.red)
                         }
                     }
                 }
@@ -3924,7 +4017,8 @@ struct ModuleConfigView: View {
             }
         }
     }
-    private func save() {
+    /// 设置页当前配置（未保存的编辑值也算）：保存与按钮 context.config 共用
+    private func currentConfig() -> [String: Any] {
         var out: [String: Any] = [:]
         for f in fields {
             switch f.type {
@@ -3943,7 +4037,22 @@ struct ModuleConfigView: View {
                 }
             }
         }
-        UserDefaults.standard.set(out, forKey: "moduleConfig.\(module.id)")
+        return out
+    }
+    private func save() {
+        UserDefaults.standard.set(currentConfig(), forKey: "moduleConfig.\(module.id)")
+    }
+    @MainActor
+    private func runModuleAction(_ action: ActionItem) async {
+        runningActionId = action.id
+        actionError = nil
+        do {
+            try await JSModuleHost(module: module).runAction(
+                handler: action.handler, actionId: action.id, config: currentConfig())
+        } catch {
+            actionError = "「\(action.title)」执行失败：\(error.localizedDescription)"
+        }
+        runningActionId = nil
     }
 }
 

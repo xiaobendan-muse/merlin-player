@@ -86,16 +86,26 @@ struct SubscriptionCardView: View {
                         Text(record.name.isEmpty ? "未命名订阅" : record.name)
                             .font(.headline)
                             .foregroundStyle(.primary)
-                            .lineLimit(1)
+                            .lineLimit(2)
+                            .fixedSize(horizontal: false, vertical: true)
                         Text(hostText)
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                             .truncationMode(.middle)
-                        Text("\(moduleCount) 个模块 · \(updatedText)")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
+                        HStack(spacing: 6) {
+                            Image(systemName: "square.grid.2x2")
+                                .font(.caption2)
+                            Text("\(moduleCount) 个来源")
+                                .font(.caption)
+                        }
+                        .foregroundStyle(.secondary)
+                        HStack(spacing: 6) {
+                            Circle().fill(Color.green).frame(width: 7, height: 7)
+                            Text(updatedText)
+                                .font(.caption)
+                        }
+                        .foregroundStyle(.secondary)
                         if let lastError = record.lastError, !lastError.isEmpty {
                             Text(lastError)
                                 .font(.caption)

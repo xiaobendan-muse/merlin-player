@@ -2,6 +2,7 @@ import Foundation
 import UIKit
 import JavaScriptCore
 import CommonCrypto
+import SafariServices
 
 enum JSError: LocalizedError {
     case message(String)
@@ -24,7 +25,7 @@ final class JSModuleHost {
         catch { throw JSError.message("返回格式不对: \(error.localizedDescription)\n\(String(json.prefix(300)))") }
     }
 
-    func meta() async throws -> (id: String, name: String, version: String, icon: String?, configSchemaJSON: String?, capabilities: [String]?, envPaths: [String]?, readme: String?) {
+    func meta() async throws -> (id: String, name: String, version: String, icon: String?, configSchemaJSON: String?, capabilities: [String]?, envPaths: [String]?, readme: String?, actionsJSON: String?) {
         let json = try await run(entry: "__meta", params: [:])
         let obj = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any] ?? [:]
         guard let id = obj["id"] as? String, !id.isEmpty,
@@ -64,11 +65,65 @@ final class JSModuleHost {
             }
             envPaths = list
         }
-        return (id, name, (obj["version"] as? String) ?? "1.0.0", obj["icon"] as? String, schemaJSON, caps, envPaths, obj["readme"] as? String)
+        // hawk.actions 校验（协议 §2.3）：≤3 个、id 非空唯一、title 非空、
+        // handler 为合法标识符且 globalThis 上真实存在函数（__meta 脚本回存在性）
+        var actionsJSON: String?
+        if let raw = obj["actions"], !(raw is NSNull) {
+            guard let list = raw as? [[String: Any]] else {
+                throw JSError.message("hawk.actions 必须是对象数组")
+            }
+            if list.count > 3 { throw JSError.message("hawk.actions 最多声明 3 个按钮") }
+            let handlerExists = ((obj["actionHandlers"] as? [Any]) ?? [])
+                .map { ($0 as? NSNumber)?.boolValue ?? false }
+            let handlerRe = try? NSRegularExpression(pattern: "^[A-Za-z_$][A-Za-z0-9_$]*$")
+            var seenIds: Set<String> = []
+            var sanitized: [[String: String]] = []
+            for (i, a) in list.enumerated() {
+                guard let aid = a["id"] as? String,
+                      !aid.trimmingCharacters(in: .whitespaces).isEmpty else {
+                    throw JSError.message("hawk.actions[\(i)].id 须为非空字符串")
+                }
+                if !seenIds.insert(aid).inserted {
+                    throw JSError.message("hawk.actions id 重复: \(aid)")
+                }
+                guard let title = a["title"] as? String,
+                      !title.trimmingCharacters(in: .whitespaces).isEmpty else {
+                    throw JSError.message("hawk.actions[\(i)].title 须为非空字符串")
+                }
+                guard let handler = a["handler"] as? String,
+                      handlerRe?.firstMatch(in: handler,
+                                            range: NSRange(handler.startIndex..., in: handler)) != nil else {
+                    throw JSError.message("hawk.actions[\(i)].handler 不是合法函数名: \(a["handler"] ?? "nil")")
+                }
+                guard i < handlerExists.count, handlerExists[i] else {
+                    throw JSError.message("hawk.actions handler \(handler) 在 globalThis 上不存在")
+                }
+                sanitized.append(["id": aid, "title": title, "handler": handler])
+            }
+            if !sanitized.isEmpty,
+               let data = try? JSONSerialization.data(withJSONObject: sanitized) {
+                actionsJSON = String(data: data, encoding: .utf8)
+            }
+        }
+        return (id, name, (obj["version"] as? String) ?? "1.0.0", obj["icon"] as? String, schemaJSON, caps, envPaths, obj["readme"] as? String, actionsJSON)
+    }
+
+    /// 模块设置页自定义按钮（协议 §2.3）：调用 globalThis[handler]({id}, context)。
+    /// config 为设置页当前配置（未保存的编辑值也算），schema default 由 run() 补齐。
+    func runAction(handler: String, actionId: String, config: [String: Any]) async throws {
+        let re = try? NSRegularExpression(pattern: "^[A-Za-z_$][A-Za-z0-9_$]*$")
+        guard re?.firstMatch(in: handler, range: NSRange(handler.startIndex..., in: handler)) != nil else {
+            throw JSError.message("按钮 handler 不合法: \(handler)")
+        }
+        _ = try await run(entry: "__action", params: [:],
+                          configOverride: config,
+                          action: (handler: handler, id: actionId))
     }
 
     // MARK: - 核心执行
-    private func run(entry: String, params: [String: Any]) async throws -> String {
+    private func run(entry: String, params: [String: Any],
+                     configOverride: [String: Any]? = nil,
+                     action: (handler: String, id: String)? = nil) async throws -> String {
         let module = self.module
         return try await withCheckedThrowingContinuation { cont in
             let queue: DispatchQueue = DispatchQueue(label: "js.host.\(module.id)")
@@ -79,11 +134,16 @@ final class JSModuleHost {
                 }
                 let lock = NSLock()
                 var finished = false
+                // 句柄注册表随本次调用生灭：finish 时清理未保存暂存（协议 §11.1.1）
+                let registry = HamoHandleRegistry()
+                var timer: EntryTimer?
                 let finish: (Result<String, Error>) -> Void = { r in
                     lock.lock()
                     if finished { lock.unlock(); return }
                     finished = true
                     lock.unlock()
+                    timer?.stop()
+                    registry.close()
                     cont.resume(with: r)
                 }
                 // 记录未捕获异常：handler 吞掉后 ctx.exception 可能为空，靠它兜底报错不挂 90 秒
@@ -91,10 +151,19 @@ final class JSModuleHost {
                 ctx.exceptionHandler = { _, exc in
                     recordedException = exc?.toString() ?? "未知 JS 异常"
                 }
-                DispatchQueue.global().asyncAfter(deadline: .now() + 90) {
-                    finish(.failure(JSError.message("入口超时（90 秒）")))
+                // 入口时限默认 90 秒；resolve 首次 $http.download 时剩余时限重设为 15 分钟
+                let entryTimer = EntryTimer { message in
+                    finish(.failure(JSError.message(message)))
                 }
-                self.installBridges(ctx: ctx, queue: queue)
+                timer = entryTimer
+                entryTimer.start(after: 90, message: "入口超时（90 秒）")
+                self.installBridges(ctx: ctx, queue: queue, registry: registry,
+                                    onFirstDownload: {
+                                        if entry == "resolve" {
+                                            entryTimer.extendOnce(after: 15 * 60,
+                                                                  message: "入口超时（15 分钟，download 延时后）")
+                                        }
+                                    })
                 ctx.evaluateScript(Self.shim)
                 // 网盘 Cookie 全集（NetdiskProvider 同口径）：canonical 名 + 常用别名
                 var panCookies: [String: String] = [:]
@@ -113,7 +182,12 @@ final class JSModuleHost {
                         let parts = p.split(separator: ".", maxSplits: 1).map(String.init)
                         guard parts.count == 2 else { continue }
                         if parts[0] == "cookies" {
-                            let v: String? = panCookies[parts[1]]
+                            // 先查网盘 cookie.xxx；八家之外（如 cookies.netease、
+                            // cookies.cf_clearance）回落设置页统一填的 env.custom.xxx
+                            var v: String? = panCookies[parts[1]]
+                            if v?.isEmpty != false {
+                                v = UserDefaults.standard.string(forKey: "env.custom.\(parts[1])")
+                            }
                             cookies[parts[1]] = (v?.isEmpty == false) ? v! : NSNull()
                         } else {
                             let v = UserDefaults.standard.string(forKey: "env.custom.\(parts[1])")
@@ -126,7 +200,8 @@ final class JSModuleHost {
                     envObj = ["cookies": [String: Any](), "custom": [String: Any]()]
                 }
                 let envJSON = (try? JSONSerialization.data(withJSONObject: envObj)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
-                var cfgObj = UserDefaults.standard.dictionary(forKey: "moduleConfig.\(module.id)") ?? [:]
+                var cfgObj = configOverride
+                    ?? UserDefaults.standard.dictionary(forKey: "moduleConfig.\(module.id)") ?? [:]
                 // configSchema default 未打开配置页也注入（已保存值优先）
                 if let schemaJSON = module.configSchemaJSON,
                    let data = schemaJSON.data(using: .utf8),
@@ -166,7 +241,11 @@ final class JSModuleHost {
                       if (!h || h.apiVersion !== 3 || h.type !== 'source') throw new Error('不是 apiVersion 3 source 模块');
                       var names=['home','category','search','detail','resolve','lyrics','lazyImage','person','personCredits'];
                       var present=names.filter(function(n){return typeof h[n]==='function';});
-                      return JSON.stringify({id:h.meta.id, name:h.meta.name, version:h.meta.version, icon:h.meta.icon||null, configSchema:h.configSchema||null, capabilities:h.capabilities||null, env:h.env||null, readme:(h.meta&&h.meta.readme)||h.readme||null, present:present});
+                      var actions = (h.actions === undefined ? null : h.actions);
+                      var actionHandlers = Array.isArray(actions) ? actions.map(function(a){
+                        return !!(a && typeof a.handler === 'string' && typeof globalThis[a.handler] === 'function');
+                      }) : null;
+                      return JSON.stringify({id:h.meta.id, name:h.meta.name, version:h.meta.version, icon:h.meta.icon||null, configSchema:h.configSchema||null, capabilities:h.capabilities||null, env:h.env||null, readme:(h.meta&&h.meta.readme)||h.readme||null, present:present, actions:actions, actionHandlers:actionHandlers});
                     })()
                     """
                     ctx.exception = nil
@@ -182,24 +261,44 @@ final class JSModuleHost {
                     }
                     return
                 }
-                let allowedEntries: Set<String> = ["home", "category", "search", "detail", "resolve", "lyrics", "lazyImage", "person", "personCredits", "__meta"]
+                let allowedEntries: Set<String> = ["home", "category", "search", "detail", "resolve", "lyrics", "lazyImage", "person", "personCredits", "__meta", "__action"]
                 guard allowedEntries.contains(entry) else {
                     finish(.failure(JSError.message("入口不合法: \(entry)")))
                     return
                 }
                 let entryJSON = (try? JSONSerialization.data(withJSONObject: entry, options: [.fragmentsAllowed]))
                     .flatMap { String(data: $0, encoding: .utf8) } ?? "\"\""
-                script = """
-                (async function(){
-                  var h = globalThis.hawk;
-                  var __entry = \(entryJSON);
-                  if (!h || typeof h[__entry] !== 'function') throw new Error('模块没有 ' + __entry + ' 入口');
-                  var params = \(paramsJSON);
-                  var context = {config:__config, instanceId:'default', requestId:'r'+Date.now(), forceRefresh:false};
-                  var r = await h[__entry](params, context);
-                  return JSON.stringify(r === undefined ? null : r);
-                })()
-                """
+                if let action {
+                    // 自定义按钮：globalThis[handler]({id}, context)，错误经 promise 抛回设置页显示
+                    let handlerJSON = (try? JSONSerialization.data(withJSONObject: action.handler,
+                                                                   options: [.fragmentsAllowed]))
+                        .flatMap { String(data: $0, encoding: .utf8) } ?? "\"\""
+                    let actionIdJSON = (try? JSONSerialization.data(withJSONObject: action.id,
+                                                                    options: [.fragmentsAllowed]))
+                        .flatMap { String(data: $0, encoding: .utf8) } ?? "\"\""
+                    script = """
+                    (async function(){
+                      var __handler = \(handlerJSON);
+                      var fn = globalThis[__handler];
+                      if (typeof fn !== 'function') throw new Error('按钮 handler 不存在: ' + __handler);
+                      var context = {config:__config, instanceId:'default', requestId:'r'+Date.now(), forceRefresh:false};
+                      await fn({id: \(actionIdJSON)}, context);
+                      return JSON.stringify(null);
+                    })()
+                    """
+                } else {
+                    script = """
+                    (async function(){
+                      var h = globalThis.hawk;
+                      var __entry = \(entryJSON);
+                      if (!h || typeof h[__entry] !== 'function') throw new Error('模块没有 ' + __entry + ' 入口');
+                      var params = \(paramsJSON);
+                      var context = {config:__config, instanceId:'default', requestId:'r'+Date.now(), forceRefresh:false};
+                      var r = await h[__entry](params, context);
+                      return JSON.stringify(r === undefined ? null : r);
+                    })()
+                    """
+                }
                 ctx.exception = nil
                 recordedException = nil
                 guard let promise = ctx.evaluateScript(script) else {
@@ -234,7 +333,9 @@ final class JSModuleHost {
     }
 
     // MARK: - 原生桥
-    private func installBridges(ctx: JSContext, queue: DispatchQueue) {
+    private func installBridges(ctx: JSContext, queue: DispatchQueue,
+                                registry: HamoHandleRegistry,
+                                onFirstDownload: @escaping () -> Void) {
         let moduleId = module.id
         let moduleVersion = module.version
         // __native(name, payloadJSON, callback) callback(errString, resultJSON)
@@ -297,48 +398,173 @@ final class JSModuleHost {
                     NotificationCenter.default.post(name: Notification.Name("MerlinToast"), object: msg)
                 }
                 done(nil, ["ok": true], sync: true)
-            case "openURL":
+            case "appCopy":
+                // $app.copyToClipboard(text) → null；写入剪贴板并提示已复制
+                guard let text = obj["text"] as? String else {
+                    done("$app.copyToClipboard 参数须为字符串", nil, sync: true); break
+                }
+                DispatchQueue.main.async {
+                    UIPasteboard.general.string = text
+                    NotificationCenter.default.post(name: Notification.Name("MerlinToast"),
+                                                    object: "已复制")
+                    done(nil, ["value": NSNull()])
+                }
+            case "appOpenURL":
+                // $app.openURL(url, {mode}) → null；inApp 内置网页关闭后回，browser 系统打开成功后回
                 guard let u = URL(string: obj["url"] as? String ?? ""),
                       let scheme = u.scheme?.lowercased(), scheme == "http" || scheme == "https",
                       let host = u.host, !host.isEmpty, u.user == nil, u.password == nil else {
-                    done("不支持的 URL（只许带 host、无账密的 http/https）", nil, sync: true)
+                    done("$app.openURL 地址无效（只许带 host、无账密的 http/https）", nil, sync: true)
                     break
                 }
-                DispatchQueue.main.async { UIApplication.shared.open(u) }
-                done(nil, ["ok": true], sync: true)
+                let mode = obj["mode"] as? String ?? "inApp"
+                guard mode == "inApp" || mode == "browser" else {
+                    done("$app.openURL mode 只许 inApp/browser", nil, sync: true); break
+                }
+                AppBridgeUI.shared.openURL(u, mode: mode) { err in
+                    done(err, ["value": NSNull()])
+                }
+            case "appAlert", "appConfirm", "appPrompt":
+                // $app.alert/confirm/prompt({title, message?, placeholder?, defaultValue?})
+                guard let title = obj["title"] as? String,
+                      !title.trimmingCharacters(in: .whitespaces).isEmpty else {
+                    done("$app 对话框 title 须为非空字符串", nil, sync: true); break
+                }
+                let message = obj["message"] as? String
+                if name == "appAlert" {
+                    AppBridgeUI.shared.alert(title: title, message: message) { err, value in
+                        done(err, ["value": value])
+                    }
+                } else if name == "appConfirm" {
+                    AppBridgeUI.shared.confirm(title: title, message: message) { err, value in
+                        done(err, ["value": value])
+                    }
+                } else {
+                    AppBridgeUI.shared.prompt(title: title, message: message,
+                                              placeholder: obj["placeholder"] as? String,
+                                              defaultValue: obj["defaultValue"] as? String) { err, value in
+                        done(err, ["value": value])
+                    }
+                }
             case "httpDownload":
-                // $http.download(url, {key, ext, headers}) → {url: file://...}
-                let key = obj["key"] as? String ?? (obj["url"] as? String ?? "")
-                let ext = obj["ext"] as? String ?? "mp4"
-                if let hit = HamoFile.cachedURL(moduleId: moduleId, version: moduleVersion, key: key, ext: ext) {
-                    done(nil, ["url": hit, "cached": true]); break
+                onFirstDownload()
+                if obj["key"] != nil || obj["ext"] != nil {
+                    // 旧自创形态 $http.download(url, {key, ext, headers}) → {url, cached}（兼容保留）
+                    let key = obj["key"] as? String ?? (obj["url"] as? String ?? "")
+                    let ext = obj["ext"] as? String ?? "mp4"
+                    if let hit = HamoFile.cachedURL(moduleId: moduleId, version: moduleVersion, key: key, ext: ext) {
+                        done(nil, ["url": hit, "cached": true]); break
+                    }
+                    var dl = obj
+                    dl["responseType"] = "base64"
+                    dl["maxBytes"] = HamoFile.maxBytes
+                    Self.http(dl) { err, res in
+                        if let err { done(err, nil); return }
+                        let r = res as? [String: Any] ?? [:]
+                        guard let b64 = r["dataBase64"] as? String,
+                              let data = Data(base64Encoded: b64) else {
+                            done("下载为空", nil); return
+                        }
+                        if data.count > HamoFile.maxBytes {
+                            done("文件超过 4MiB 上限", nil); return
+                        }
+                        if let saved = HamoFile.save(moduleId: moduleId, version: moduleVersion,
+                                                     key: key, ext: ext, data: data) {
+                            done(nil, ["url": saved, "cached": false])
+                        } else {
+                            done("保存失败（扩展名不在白名单？）", nil)
+                        }
+                    }
+                } else {
+                    // 协议形态 $http.download(url, {headers, params, timeout}) → {file, size}
+                    // 流式写磁盘暂存，不整包进内存、无 4MiB 上限
+                    Self.downloadToStaging(obj, registry: registry) { err, res in
+                        done(err, res)
+                    }
                 }
-                var dl = obj
-                dl["responseType"] = "base64"
-                dl["maxBytes"] = HamoFile.maxBytes
-                Self.http(dl) { err, res in
-                    if let err { done(err, nil); return }
-                    let r = res as? [String: Any] ?? [:]
-                    guard let b64 = r["dataBase64"] as? String,
-                          let data = Data(base64Encoded: b64) else {
-                        done("下载为空", nil); return
-                    }
-                    if data.count > HamoFile.maxBytes {
-                        done("文件超过 4MiB 上限", nil); return
-                    }
-                    if let saved = HamoFile.save(moduleId: moduleId, version: moduleVersion,
-                                                 key: key, ext: ext, data: data) {
-                        done(nil, ["url": saved, "cached": false])
-                    } else {
-                        done("保存失败（扩展名不在白名单？）", nil)
-                    }
+            case "fileCreateHandle":
+                // $file.create() → 空的可读写暂存句柄
+                let url = registry.newStagingURL()
+                guard FileManager.default.createFile(atPath: url.path, contents: nil) else {
+                    done("$file.create 创建暂存文件失败", nil, sync: true); break
                 }
+                if let id = registry.register(url: url, writable: true) {
+                    done(nil, ["handle": id], sync: true)
+                } else {
+                    try? FileManager.default.removeItem(at: url)
+                    done("调用已结束，句柄不可用", nil, sync: true)
+                }
+            case "fileReadHandle":
+                guard let entry = registry.entry(obj["handle"] as? String ?? "") else {
+                    done("文件句柄无效或已失效", nil, sync: true); break
+                }
+                guard let offset = Self.int64Value(obj["offset"]),
+                      let length = Self.int64Value(obj["length"]) else {
+                    done("file.read offset/length 须为非负整数", nil, sync: true); break
+                }
+                do {
+                    let data = try HamoFile.readRange(url: entry.url, offset: offset, length: length)
+                    done(nil, ["dataBase64": data.base64EncodedString()], sync: true)
+                } catch {
+                    done(error.localizedDescription, nil, sync: true)
+                }
+            case "fileWriteHandle":
+                guard let entry = registry.entry(obj["handle"] as? String ?? "") else {
+                    done("文件句柄无效或已失效", nil, sync: true); break
+                }
+                guard entry.writable else {
+                    done("download 句柄只读，file.write 只许 $file.create() 句柄", nil, sync: true); break
+                }
+                guard let offset = Self.int64Value(obj["offset"]) else {
+                    done("file.write offset 须为非负整数", nil, sync: true); break
+                }
+                guard let b64 = obj["dataBase64"] as? String,
+                      let data = Data(base64Encoded: b64) else {
+                    done("file.write bytes 无效", nil, sync: true); break
+                }
+                do {
+                    try HamoFile.writeRange(url: entry.url, offset: offset, data: data)
+                    done(nil, ["ok": true], sync: true)
+                } catch {
+                    done(error.localizedDescription, nil, sync: true)
+                }
+            case "fileSaveHandle":
+                // $file.save(file, {key, extension}) → file:// URL；成功后句柄失效
+                let handleId = obj["handle"] as? String ?? ""
+                guard let entry = registry.entry(handleId) else {
+                    done("文件句柄无效或已失效", nil, sync: true); break
+                }
+                do {
+                    let saved = try HamoFile.saveHandleFile(
+                        staging: entry.url, moduleId: moduleId, version: moduleVersion,
+                        key: obj["key"] as? String ?? "",
+                        ext: obj["extension"] as? String ?? "")
+                    registry.unregister(handleId)
+                    done(nil, ["url": saved], sync: true)
+                } catch {
+                    done(error.localizedDescription, nil, sync: true)
+                }
+            case "fileRemoveHandle":
+                // $file.remove(file)：提前释放暂存；句柄已失效（如 save 后）报错不静默
+                let handleId = obj["handle"] as? String ?? ""
+                guard let entry = registry.unregister(handleId) else {
+                    done("文件句柄无效或已失效", nil, sync: true); break
+                }
+                try? FileManager.default.removeItem(at: entry.url)
+                done(nil, ["ok": true], sync: true)
             case "fileCachedURL":
-                let hit = HamoFile.cachedURL(moduleId: moduleId, version: moduleVersion,
-                                             key: obj["key"] as? String ?? "",
-                                             ext: obj["ext"] as? String ?? "mp4")
+                // 带 ext 为旧形态 cachedURL(key, ext)；不带 ext 为协议 cachedURL(key) 按映射查
+                let hit: String?
+                if let ext = obj["ext"] as? String {
+                    hit = HamoFile.cachedURL(moduleId: moduleId, version: moduleVersion,
+                                             key: obj["key"] as? String ?? "", ext: ext)
+                } else {
+                    hit = HamoFile.cachedURLByKey(moduleId: moduleId, version: moduleVersion,
+                                                  key: obj["key"] as? String ?? "")
+                }
                 done(nil, ["url": hit ?? NSNull()] as [String: Any], sync: true)
             case "fileRead":
+                // 旧形态 $file.read(key, ext)
                 if let data = HamoFile.read(moduleId: moduleId, version: moduleVersion,
                                             key: obj["key"] as? String ?? "",
                                             ext: obj["ext"] as? String ?? "mp4") {
@@ -347,6 +573,7 @@ final class JSModuleHost {
                     done(nil, ["dataBase64": NSNull()], sync: true)
                 }
             case "fileWrite", "fileSave", "fileCreate":
+                // 旧形态 $file.write/save/create(key, data, ext)
                 guard let b64 = obj["dataBase64"] as? String,
                       let data = Data(base64Encoded: b64) else {
                     done("dataBase64 无效", nil); break
@@ -359,6 +586,7 @@ final class JSModuleHost {
                     done("保存失败（超 4MiB 或扩展名不在白名单）", nil)
                 }
             case "fileRemove":
+                // 旧形态 $file.remove(key, ext)
                 HamoFile.remove(moduleId: moduleId, version: moduleVersion,
                                 key: obj["key"] as? String ?? "",
                                 ext: obj["ext"] as? String ?? "mp4")
@@ -383,9 +611,20 @@ final class JSModuleHost {
     }
 
     // MARK: - HTTP
-    private static func http(_ o: [String: Any], completion: @escaping (String?, Any?) -> Void) {
+    /// JSON 数字 → Int64：非整数/负数/超范围回 nil（句柄 offset/length 校验用）
+    private static func int64Value(_ v: Any?) -> Int64? {
+        guard let n = v as? NSNumber else { return nil }
+        let d = n.doubleValue
+        guard d >= 0, d == d.rounded(), d <= 9_007_199_254_740_991 else { return nil }
+        return n.int64Value
+    }
+
+    /// $http 与 $http.download 共用请求构造：params 拼 query、headers、data 编码。
+    /// data 为字符串 + dataEncoding:"base64" 时解码为二进制体（shim 把
+    /// Uint8Array/ArrayBuffer 转成此形态过桥）；base64 无效直接报错不静默发空体。
+    private static func makeRequest(_ o: [String: Any], method: String? = nil) throws -> URLRequest {
         guard let urlStr = o["url"] as? String, var comps = URLComponents(string: urlStr) else {
-            completion("URL 无效", nil); return
+            throw JSError.message("URL 无效")
         }
         if let params = o["params"] as? [String: Any], !params.isEmpty {
             var items = comps.queryItems ?? []
@@ -402,17 +641,20 @@ final class JSModuleHost {
             }
             comps.queryItems = items
         }
-        guard let url = comps.url else { completion("URL 无效", nil); return }
+        guard let url = comps.url else { throw JSError.message("URL 无效") }
         var req = URLRequest(url: url)
-        req.httpMethod = (o["method"] as? String ?? "GET").uppercased()
+        req.httpMethod = (method ?? (o["method"] as? String ?? "GET")).uppercased()
         req.timeoutInterval = min(max(((o["timeout"] as? NSNumber)?.doubleValue ?? 30000) / 1000, 1), 60)
         if let headers = o["headers"] as? [String: Any] {
             for (k, v) in headers { req.setValue("\(v)", forHTTPHeaderField: k) }
         }
-        if let data = o["data"] {
+        if let data = o["data"], !(data is NSNull) {
             if let s = data as? String {
                 if (o["dataEncoding"] as? String) == "base64" {
-                    req.httpBody = Data(base64Encoded: s)
+                    guard let body = Data(base64Encoded: s) else {
+                        throw JSError.message("data 不是合法 base64")
+                    }
+                    req.httpBody = body
                 } else {
                     req.httpBody = s.data(using: .utf8)
                 }
@@ -428,6 +670,17 @@ final class JSModuleHost {
                     req.setValue("application/json", forHTTPHeaderField: "Content-Type")
                 }
             }
+        }
+        return req
+    }
+
+    private static func http(_ o: [String: Any], completion: @escaping (String?, Any?) -> Void) {
+        let urlStr = o["url"] as? String ?? ""
+        let req: URLRequest
+        do {
+            req = try makeRequest(o)
+        } catch {
+            completion(error.localizedDescription, nil); return
         }
         let config = URLSessionConfiguration.ephemeral
         config.httpShouldSetCookies = false
@@ -467,6 +720,64 @@ final class JSModuleHost {
                 }
             }
             completion(nil, result)
+        }.resume()
+    }
+
+    /// 协议形态 $http.download：URLSession downloadTask 流式写磁盘暂存，
+    /// 不整包进内存、无 4MiB 上限；非 200/空文件/网络错误拒绝。
+    /// timeout（毫秒，钳 1000–60000，默认 30000）为请求无数据超时，
+    /// 资源总时限放宽到 15 分钟与 resolve 延时后的入口时限对齐。
+    private static func downloadToStaging(_ o: [String: Any], registry: HamoHandleRegistry,
+                                          completion: @escaping (String?, Any?) -> Void) {
+        guard let urlStr = o["url"] as? String,
+              let u = URL(string: urlStr),
+              let scheme = u.scheme?.lowercased(), scheme == "http" || scheme == "https",
+              let host = u.host, !host.isEmpty else {
+            completion("$http.download 地址无效（只许带 host 的 http/https）", nil); return
+        }
+        var opts = o
+        opts.removeValue(forKey: "data")
+        opts.removeValue(forKey: "dataEncoding")
+        let req: URLRequest
+        do {
+            req = try makeRequest(opts, method: "GET")
+        } catch {
+            completion(error.localizedDescription, nil); return
+        }
+        let config = URLSessionConfiguration.ephemeral
+        config.httpShouldSetCookies = false
+        config.timeoutIntervalForRequest = req.timeoutInterval
+        config.timeoutIntervalForResource = 15 * 60
+        let session = URLSession(configuration: config)
+        session.downloadTask(with: req) { tmpURL, resp, err in
+            defer { session.finishTasksAndInvalidate() }
+            if let err {
+                if let tmpURL { try? FileManager.default.removeItem(at: tmpURL) }
+                completion(err.localizedDescription, nil); return
+            }
+            let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
+            guard status == 200, let tmpURL else {
+                if let tmpURL { try? FileManager.default.removeItem(at: tmpURL) }
+                completion("$http.download 失败 HTTP \(status)", nil); return
+            }
+            // downloadTask 的临时文件在回调返回后即被系统删除，必须同步移走
+            let staging = registry.newStagingURL()
+            do {
+                try FileManager.default.moveItem(at: tmpURL, to: staging)
+            } catch {
+                try? FileManager.default.removeItem(at: tmpURL)
+                completion("$http.download 落盘失败: \(error.localizedDescription)", nil); return
+            }
+            let size = HamoFile.fileSize(atPath: staging.path)
+            guard size > 0 else {
+                try? FileManager.default.removeItem(at: staging)
+                completion("$http.download 下载为空", nil); return
+            }
+            guard let handle = registry.register(url: staging, writable: false) else {
+                try? FileManager.default.removeItem(at: staging)
+                completion("调用已结束，下载结果已丢弃", nil); return
+            }
+            completion(nil, ["handle": handle, "size": NSNumber(value: size)])
         }.resume()
     }
 
@@ -608,18 +919,83 @@ final class JSModuleHost {
           });
         });
       }
+      // 二进制识别：Uint8Array/ArrayBuffer/其它 TypedArray/DataView 一律转
+      // base64 + dataEncoding 过桥，避免 JSON.stringify 把字节变成 {"0":..} 对象
+      function isBytes(v){
+        return v instanceof Uint8Array || v instanceof ArrayBuffer ||
+               (typeof ArrayBuffer !== 'undefined' && ArrayBuffer.isView && ArrayBuffer.isView(v));
+      }
+      function bytesView(v){
+        if (v instanceof ArrayBuffer) return new Uint8Array(v);
+        if (ArrayBuffer.isView(v)) return new Uint8Array(v.buffer, v.byteOffset, v.byteLength);
+        return new Uint8Array(v);
+      }
+      function bytesToB64(v){
+        var bytes = bytesView(v);
+        var bin = '';
+        for (var i = 0; i < bytes.length; i += 8192) {
+          bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 8192));
+        }
+        return btoa(bin);
+      }
+      function b64ToBytes(b64){
+        var bin = atob(b64);
+        var bytes = new Uint8Array(bin.length);
+        for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        return bytes;
+      }
       function httpReq(o){
+        o = o || {};
+        if (isBytes(o.data)) {
+          // 拷贝一份再改写，不动调用方的 opts 对象；post(url, bytes) 与
+          // post(url, undefined, {data: bytes}) / request({data: bytes}) 同路
+          var req = {};
+          for (var k in o) req[k] = o[k];
+          req.data = bytesToB64(o.data);
+          req.dataEncoding = 'base64';
+          o = req;
+        }
         return call('http', o).then(function(r){
           if (r && r.dataBase64 !== undefined) {
-            var bin = atob(r.dataBase64);
-            var bytes = new Uint8Array(bin.length);
-            for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-            r.data = bytes;
+            r.data = b64ToBytes(r.dataBase64);
             delete r.dataBase64;
           }
           r.config = o;
           return r;
         });
+      }
+      function makeFileHandle(id){
+        return {
+          __hamoFileHandle: id,
+          read: function(offset, length){
+            if (!Number.isInteger(offset) || offset < 0 ||
+                !Number.isInteger(length) || length < 0) {
+              return Promise.reject(new RangeError('file.read offset/length 须为非负整数'));
+            }
+            if (length > 4 * 1024 * 1024) {
+              return Promise.reject(new RangeError('file.read 单次最多 4MiB'));
+            }
+            return call('fileReadHandle', {handle: id, offset: offset, length: length})
+              .then(function(r){ return b64ToBytes(r.dataBase64); });
+          },
+          write: function(offset, bytes){
+            if (!Number.isInteger(offset) || offset < 0) {
+              return Promise.reject(new RangeError('file.write offset 须为非负整数'));
+            }
+            if (!isBytes(bytes)) {
+              return Promise.reject(new TypeError('file.write bytes 须为 Uint8Array'));
+            }
+            if (bytesView(bytes).length > 4 * 1024 * 1024) {
+              return Promise.reject(new RangeError('file.write 单次最多 4MiB'));
+            }
+            return call('fileWriteHandle', {handle: id, offset: offset, dataBase64: bytesToB64(bytes)})
+              .then(function(){ return undefined; });
+          }
+        };
+      }
+      function handleId(f){
+        return (f && typeof f === 'object' && typeof f.__hamoFileHandle === 'string')
+          ? f.__hamoFileHandle : null;
       }
       globalThis.$http = {
         request: function(o){ return httpReq(o || {}); },
@@ -629,31 +1005,74 @@ final class JSModuleHost {
         post: function(url, data, o){ o = o || {}; o.url = url; o.method = 'POST'; if (data !== undefined) o.data = data; return httpReq(o); },
         put: function(url, data, o){ o = o || {}; o.url = url; o.method = 'PUT'; if (data !== undefined) o.data = data; return httpReq(o); },
         patch: function(url, data, o){ o = o || {}; o.url = url; o.method = 'PATCH'; if (data !== undefined) o.data = data; return httpReq(o); },
-        download: function(url, o){ o = o || {}; o.url = url; return call('httpDownload', o); }
+        download: function(url, o){
+          o = o || {};
+          var req = {url: String(url)};
+          if (o.headers !== undefined) req.headers = o.headers;
+          if (o.params !== undefined) req.params = o.params;
+          if (o.timeout !== undefined) req.timeout = o.timeout;
+          if (o.key !== undefined || o.ext !== undefined) {
+            // 旧自创形态 download(url, {key, ext}) → {url, cached}，兼容保留
+            if (o.key !== undefined) req.key = o.key;
+            if (o.ext !== undefined) req.ext = o.ext;
+            return call('httpDownload', req);
+          }
+          // 协议形态 download(url, {headers, params, timeout}) → {file, size}
+          return call('httpDownload', req).then(function(r){
+            return {file: makeFileHandle(r.handle), size: r.size};
+          });
+        }
       };
       function toB64(data){
         if (typeof data === 'string') return btoa(unescape(encodeURIComponent(data)));
-        var bytes = (data instanceof Uint8Array) ? data : new Uint8Array(data);
-        var bin = '';
-        for (var i = 0; i < bytes.length; i += 8192) {
-          bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 8192));
-        }
-        return btoa(bin);
+        return bytesToB64(data);
       }
       globalThis.$file = {
-        cachedURL: function(key, ext){ return call('fileCachedURL', {key: String(key), ext: ext || 'mp4'}).then(function(r){ return r ? r.url : null; }); },
+        cachedURL: function(key, ext){
+          // 协议 cachedURL(key) 按 key→扩展名映射查；旧形态 cachedURL(key, ext) 直查
+          var payload = {key: String(key)};
+          if (ext !== undefined) payload.ext = String(ext);
+          return call('fileCachedURL', payload).then(function(r){ return r ? r.url : null; });
+        },
+        create: function(key, data, ext){
+          if (arguments.length === 0) {
+            // 协议 $file.create() → 空的可读写句柄
+            return call('fileCreateHandle', {}).then(function(r){ return makeFileHandle(r.handle); });
+          }
+          // 旧形态 create(key, data, ext)
+          return call('fileCreate', {key: String(key), ext: ext || 'mp4', dataBase64: toB64(data || '')});
+        },
+        save: function(a, b, ext){
+          var id = handleId(a);
+          if (id !== null) {
+            // 协议 $file.save(file, {key, extension}) → file:// URL 字符串，句柄随之失效
+            var opts = b || {};
+            return call('fileSaveHandle', {
+              handle: id,
+              key: (opts.key === undefined || opts.key === null) ? '' : String(opts.key),
+              extension: (opts.extension === undefined || opts.extension === null) ? '' : String(opts.extension)
+            }).then(function(r){ return r.url; });
+          }
+          // 旧形态 save(key, data, ext) → {url}
+          return call('fileSave', {key: String(a), ext: ext || 'mp4', dataBase64: toB64(b)});
+        },
+        remove: function(a, ext){
+          var id = handleId(a);
+          if (id !== null) {
+            // 协议 $file.remove(file)
+            return call('fileRemoveHandle', {handle: id}).then(function(){ return undefined; });
+          }
+          // 旧形态 remove(key, ext)
+          return call('fileRemove', {key: String(a), ext: ext || 'mp4'});
+        },
+        // 以下为旧自创形态，协议无此 API，兼容保留
         read: function(key, ext){
           return call('fileRead', {key: String(key), ext: ext || 'mp4'}).then(function(r){
             if (!r || r.dataBase64 == null) return null;
-            var bin = atob(r.dataBase64), bytes = new Uint8Array(bin.length);
-            for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-            return bytes;
+            return b64ToBytes(r.dataBase64);
           });
         },
-        write: function(key, data, ext){ return call('fileWrite', {key: String(key), ext: ext || 'mp4', dataBase64: toB64(data)}); },
-        save: function(key, data, ext){ return call('fileSave', {key: String(key), ext: ext || 'mp4', dataBase64: toB64(data)}); },
-        create: function(key, data, ext){ return call('fileCreate', {key: String(key), ext: ext || 'mp4', dataBase64: toB64(data || '')}); },
-        remove: function(key, ext){ return call('fileRemove', {key: String(key), ext: ext || 'mp4'}); }
+        write: function(key, data, ext){ return call('fileWrite', {key: String(key), ext: ext || 'mp4', dataBase64: toB64(data)}); }
       };
       globalThis.$sleep = function(ms){
         if (typeof ms !== 'number' || !isFinite(ms) || ms < 0 || ms > 60000) {
@@ -974,15 +1393,240 @@ final class JSModuleHost {
           return roots.length ? convert(roots[0]) : {name:'', attributes:{}, text:'', children:[]};
         }
       };
-      globalThis.$app = {
-        openURL: function(url){ return call('openURL', {url: String(url || '')}); },
-        toast: function(msg){ return call('toast', {msg: String(msg || '')}); },
-        alert: function(msg){ return call('toast', {msg: String(msg || '')}); },
-        confirm: function(){ return Promise.resolve(false); },
-        prompt: function(){ return Promise.resolve(null); }
-      };
+      // $app（协议 §2.3）：协议说仅自定义按钮可用，现行模块（如 AVDB）在
+      // resolve 等入口里也用 prompt/alert/copy，宿主放宽到全入口可用，兼容优先。
+      globalThis.$app = (function(){
+        function appCall(name, payload){
+          return call(name, payload).then(function(r){ return r ? r.value : null; });
+        }
+        function dialogPayload(arg, extraKeys){
+          // 对象参数为协议形态；字符串为旧形态兼容（alert('x') → {title:'x'}）
+          if (typeof arg === 'string') arg = {title: arg};
+          if (!arg || typeof arg.title !== 'string' || !arg.title.trim()) {
+            return null;
+          }
+          var payload = {title: arg.title};
+          if (arg.message !== undefined && arg.message !== null) payload.message = String(arg.message);
+          (extraKeys || []).forEach(function(k){
+            if (arg[k] !== undefined && arg[k] !== null) payload[k] = String(arg[k]);
+          });
+          return payload;
+        }
+        return {
+          copyToClipboard: function(text){
+            if (typeof text !== 'string') {
+              return Promise.reject(new TypeError('$app.copyToClipboard 参数须为字符串'));
+            }
+            return appCall('appCopy', {text: text});
+          },
+          openURL: function(url, opts){
+            var mode = (opts && opts.mode !== undefined) ? opts.mode : 'inApp';
+            if (mode !== 'inApp' && mode !== 'browser') {
+              return Promise.reject(new RangeError('$app.openURL mode 只许 inApp/browser'));
+            }
+            return appCall('appOpenURL', {url: String(url || ''), mode: mode});
+          },
+          alert: function(arg){
+            var payload = dialogPayload(arg);
+            if (!payload) return Promise.reject(new TypeError('$app.alert title 须为非空字符串'));
+            return appCall('appAlert', payload);
+          },
+          confirm: function(arg){
+            var payload = dialogPayload(arg);
+            if (!payload) return Promise.reject(new TypeError('$app.confirm title 须为非空字符串'));
+            return appCall('appConfirm', payload);
+          },
+          prompt: function(arg){
+            var payload = dialogPayload(arg, ['placeholder', 'defaultValue']);
+            if (!payload) return Promise.reject(new TypeError('$app.prompt title 须为非空字符串'));
+            return appCall('appPrompt', payload);
+          },
+          // 非协议旧形态，兼容保留
+          toast: function(msg){ return call('toast', {msg: String(msg || '')}); }
+        };
+      })();
     })();
     """#
+}
+
+// MARK: - 入口时限
+/// 入口超时计时器：默认 90 秒，resolve 首次 $http.download 时剩余时限
+/// 重设为 15 分钟（extendOnce，只延一次，协议 §11.1.1）。
+final class EntryTimer: @unchecked Sendable {
+    private let lock = NSLock()
+    private var workItem: DispatchWorkItem?
+    private var extended = false
+    private var stopped = false
+    private let fire: (String) -> Void
+
+    init(fire: @escaping (String) -> Void) { self.fire = fire }
+
+    func start(after seconds: TimeInterval, message: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        scheduleLocked(after: seconds, message: message)
+    }
+
+    @discardableResult
+    func extendOnce(after seconds: TimeInterval, message: String) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        if extended || stopped { return false }
+        extended = true
+        workItem?.cancel()
+        scheduleLocked(after: seconds, message: message)
+        return true
+    }
+
+    func stop() {
+        lock.lock()
+        stopped = true
+        workItem?.cancel()
+        workItem = nil
+        lock.unlock()
+    }
+
+    private func scheduleLocked(after seconds: TimeInterval, message: String) {
+        let item = DispatchWorkItem { [fire] in fire(message) }
+        workItem = item
+        DispatchQueue.global().asyncAfter(deadline: .now() + seconds, execute: item)
+    }
+}
+
+// MARK: - $app 系统弹窗
+/// $app 真实现（协议 §2.3）：系统弹窗从顶层 VC 呈现，串行队列一次只弹一个
+/// （模块并行调 alert/prompt 时排队，不互相顶掉）；inApp 用 SFSafariViewController，
+/// 关闭后才回值。全部状态只在主线程访问。
+/// 注：协议说 $app 仅自定义按钮可用，现行模块在 resolve 等入口也用，
+/// 宿主放宽到全入口可用（兼容优先）。
+final class AppBridgeUI: NSObject, SFSafariViewControllerDelegate {
+    static let shared = AppBridgeUI()
+    private var jobs: [() -> Void] = []
+    private var busy = false
+    private var safariCompletions: [ObjectIdentifier: (String?) -> Void] = [:]
+
+    private func enqueue(_ job: @escaping () -> Void) {
+        DispatchQueue.main.async {
+            self.jobs.append(job)
+            self.pump()
+        }
+    }
+
+    private func pump() {
+        guard !busy, !jobs.isEmpty else { return }
+        busy = true
+        jobs.removeFirst()()
+    }
+
+    private func finishJob() {
+        busy = false
+        pump()
+    }
+
+    private func topViewController() -> UIViewController? {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let scene = scenes.first { $0.activationState == .foregroundActive } ?? scenes.first
+        let window = scene?.windows.first { $0.isKeyWindow } ?? scene?.windows.first
+        var top = window?.rootViewController
+        while let presented = top?.presentedViewController {
+            top = presented
+        }
+        return (top?.view.window != nil) ? top : nil
+    }
+
+    func alert(title: String, message: String?,
+               completion: @escaping (String?, Any) -> Void) {
+        enqueue {
+            guard let top = self.topViewController() else {
+                completion("$app.alert 无可呈现的界面", NSNull())
+                self.finishJob()
+                return
+            }
+            let vc = UIAlertController(title: title, message: message, preferredStyle: .alert)
+            vc.addAction(UIAlertAction(title: "确定", style: .default) { _ in
+                completion(nil, NSNull())
+                self.finishJob()
+            })
+            top.present(vc, animated: true)
+        }
+    }
+
+    func confirm(title: String, message: String?,
+                 completion: @escaping (String?, Any) -> Void) {
+        enqueue {
+            guard let top = self.topViewController() else {
+                completion("$app.confirm 无可呈现的界面", NSNull())
+                self.finishJob()
+                return
+            }
+            let vc = UIAlertController(title: title, message: message, preferredStyle: .alert)
+            vc.addAction(UIAlertAction(title: "取消", style: .cancel) { _ in
+                completion(nil, false)
+                self.finishJob()
+            })
+            vc.addAction(UIAlertAction(title: "确定", style: .default) { _ in
+                completion(nil, true)
+                self.finishJob()
+            })
+            top.present(vc, animated: true)
+        }
+    }
+
+    func prompt(title: String, message: String?, placeholder: String?, defaultValue: String?,
+                completion: @escaping (String?, Any) -> Void) {
+        enqueue {
+            guard let top = self.topViewController() else {
+                completion("$app.prompt 无可呈现的界面", NSNull())
+                self.finishJob()
+                return
+            }
+            let vc = UIAlertController(title: title, message: message, preferredStyle: .alert)
+            vc.addTextField { field in
+                field.placeholder = placeholder
+                field.text = defaultValue
+            }
+            vc.addAction(UIAlertAction(title: "取消", style: .cancel) { _ in
+                completion(nil, NSNull())
+                self.finishJob()
+            })
+            vc.addAction(UIAlertAction(title: "确定", style: .default) { [weak vc] _ in
+                completion(nil, vc?.textFields?.first?.text ?? "")
+                self.finishJob()
+            })
+            top.present(vc, animated: true)
+        }
+    }
+
+    func openURL(_ url: URL, mode: String, completion: @escaping (String?) -> Void) {
+        enqueue {
+            if mode == "browser" {
+                UIApplication.shared.open(url, options: [:]) { ok in
+                    DispatchQueue.main.async {
+                        completion(ok ? nil : "$app.openURL 打开浏览器失败")
+                        self.finishJob()
+                    }
+                }
+                return
+            }
+            guard let top = self.topViewController() else {
+                completion("$app.openURL 无可呈现的界面")
+                self.finishJob()
+                return
+            }
+            let vc = SFSafariViewController(url: url)
+            vc.delegate = self
+            self.safariCompletions[ObjectIdentifier(vc)] = completion
+            top.present(vc, animated: true)
+        }
+    }
+
+    func safariViewControllerDidFinish(_ controller: SFSafariViewController) {
+        let completion = safariCompletions.removeValue(forKey: ObjectIdentifier(controller))
+        controller.dismiss(animated: true) {
+            completion?(nil)
+            self.finishJob()
+        }
+    }
 }
 
 // MARK: - KV 存储

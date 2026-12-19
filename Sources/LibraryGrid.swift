@@ -557,6 +557,8 @@ struct LibraryView: View {
     @State private var openSubscriptionId: String?
     @State private var pendingDeleteSubscription: SubscriptionRecord?
     @State private var updatingAll = false
+    @State private var selectingSubs = false
+    @State private var selectedSubIds: Set<String> = []
     @State private var editing = false
     @State private var draggingToken: String?
     @State private var hoverToken: String?
@@ -861,21 +863,99 @@ struct LibraryView: View {
         }
     }
 
+    // 映匣式订阅分区：分区头「订阅 N」+ 右侧全部更新/添加/选择，逐条成卡。
+    // 全部更新跳过已关闭（ModuleStore.updateAllSubscriptions 已按 enabled 过滤）。
     private func subscriptionCards(_ records: [SubscriptionRecord]) -> some View {
-        VStack(spacing: 12) {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 14) {
+                Text("订阅")
+                    .font(.title3.bold())
+                Text("\(store.subscriptions.count)")
+                    .font(.title3)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button {
+                    updatingAll = true
+                    Task {
+                        alertMessage = await store.updateAllSubscriptions()
+                        updatingAll = false
+                    }
+                } label: {
+                    Label(updatingAll ? "更新中…" : "全部更新",
+                          systemImage: "arrow.triangle.2.circlepath")
+                        .font(.subheadline)
+                }
+                .disabled(updatingAll || store.subscriptions.filter { $0.enabled }.isEmpty)
+                Button { showImport = true } label: {
+                    Label("添加", systemImage: "plus").font(.subheadline)
+                }
+                Button {
+                    selectingSubs.toggle()
+                    if !selectingSubs { selectedSubIds = [] }
+                } label: {
+                    Text(selectingSubs ? "完成" : "选择").font(.subheadline)
+                }
+            }
+            if selectingSubs {
+                HStack(spacing: 16) {
+                    Text("已选 \(selectedSubIds.count) 条")
+                        .font(.footnote).foregroundStyle(.secondary)
+                    Spacer()
+                    Button("启用") {
+                        selectedSubIds.forEach { store.setSubscriptionEnabled($0, true) }
+                    }.disabled(selectedSubIds.isEmpty)
+                    Button("停用") {
+                        selectedSubIds.forEach { store.setSubscriptionEnabled($0, false) }
+                    }.disabled(selectedSubIds.isEmpty)
+                    Button("删除", role: .destructive) {
+                        selectedSubIds.forEach { store.deleteSubscription($0) }
+                        selectedSubIds = []
+                        selectingSubs = false
+                    }.disabled(selectedSubIds.isEmpty)
+                }
+                .font(.subheadline)
+            }
             ForEach(records) { record in
-                SubscriptionCardView(
-                    record: record,
-                    moduleCount: store.modules(in: record).count,
-                    onTap: { openSubscriptionId = record.id },
-                    onToggle: { on in store.setSubscriptionEnabled(record.id, on) },
-                    onUpdate: {
-                        Task {
-                            do { alertMessage = try await store.updateSubscription(record) }
-                            catch { alertMessage = error.localizedDescription }
+                HStack(spacing: 10) {
+                    if selectingSubs {
+                        Button {
+                            if selectedSubIds.contains(record.id) {
+                                selectedSubIds.remove(record.id)
+                            } else {
+                                selectedSubIds.insert(record.id)
+                            }
+                        } label: {
+                            Image(systemName: selectedSubIds.contains(record.id)
+                                  ? "checkmark.circle.fill" : "circle")
+                                .font(.title3)
+                                .foregroundStyle(selectedSubIds.contains(record.id)
+                                                 ? Theme.accent : Color.secondary)
                         }
-                    },
-                    onDelete: { pendingDeleteSubscription = record })
+                        .buttonStyle(PressableButtonStyle())
+                    }
+                    SubscriptionCardView(
+                        record: record,
+                        moduleCount: store.modules(in: record).count,
+                        onTap: {
+                            if selectingSubs {
+                                if selectedSubIds.contains(record.id) {
+                                    selectedSubIds.remove(record.id)
+                                } else {
+                                    selectedSubIds.insert(record.id)
+                                }
+                            } else {
+                                openSubscriptionId = record.id
+                            }
+                        },
+                        onToggle: { on in store.setSubscriptionEnabled(record.id, on) },
+                        onUpdate: {
+                            Task {
+                                do { alertMessage = try await store.updateSubscription(record) }
+                                catch { alertMessage = error.localizedDescription }
+                            }
+                        },
+                        onDelete: { pendingDeleteSubscription = record })
+                }
             }
         }
     }

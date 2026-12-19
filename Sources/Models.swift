@@ -39,6 +39,8 @@ struct JSModule: Codable, Identifiable, Hashable {
     var capabilities: [String]?
     var envPaths: [String]?
     var readme: String?
+    // hawk.actions 自定义按钮声明（JSON 数组 [{id,title,handler}]），旧数据无此字段为 nil
+    var actionsJSON: String?
     var subscriptionId: String?
     var subscriptionName: String?
     var subscriptionURL: String?
@@ -331,10 +333,27 @@ struct ResolveResult: Codable {
     }
     var subtitles: [Subtitle]?
     struct Subtitle: Codable, Identifiable, Hashable {
-        var id: String { url }
+        // 协议必填 id/name/url；旧模块用 label。双读，id 缺失回落 url。
+        var subtitleId: String?
+        var id: String { subtitleId ?? url }
         var label: String?
         var url: String
         var headers: [String: String]?
+        enum CodingKeys: String, CodingKey { case id, name, label, url, headers }
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            subtitleId = c.flexString(.id)
+            label = c.flexString(.name) ?? c.flexString(.label)
+            url = c.flexString(.url) ?? ""
+            headers = c.flexStringDict(.headers)
+        }
+        func encode(to encoder: Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encodeIfPresent(subtitleId, forKey: .id)
+            try c.encodeIfPresent(label, forKey: .name)
+            try c.encode(url, forKey: .url)
+            try c.encodeIfPresent(headers, forKey: .headers)
+        }
     }
     var headers: [String: String]?
     var type: String?

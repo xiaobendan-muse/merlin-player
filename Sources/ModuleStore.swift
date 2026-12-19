@@ -284,14 +284,22 @@ final class ModuleStore: ObservableObject {
             let existing = modules[i]
             guard Self.compareVersions(existing.version, incoming) < 0 else {
                 // 同版订阅重导只补订阅归属（长按更新入口/同步删除），不换代码；旧版不认领
-                if Self.compareVersions(existing.version, incoming) == 0,
-                   let subId = m.subscriptionId {
-                    modules[i].subscriptionId = subId
-                    modules[i].subscriptionName = m.subscriptionName
-                    // 文件/粘贴重导无直链（subscriptionURL=nil）不冲掉已存订阅直链，
-                    // 否则长按「更新订阅」入口丢失（FEAT-04 边界）
-                    if let url = m.subscriptionURL { modules[i].subscriptionURL = url }
-                    save()
+                if Self.compareVersions(existing.version, incoming) == 0 {
+                    var changed = false
+                    if let subId = m.subscriptionId {
+                        modules[i].subscriptionId = subId
+                        modules[i].subscriptionName = m.subscriptionName
+                        // 文件/粘贴重导无直链（subscriptionURL=nil）不冲掉已存订阅直链，
+                        // 否则长按「更新订阅」入口丢失（FEAT-04 边界）
+                        if let url = m.subscriptionURL { modules[i].subscriptionURL = url }
+                        changed = true
+                    }
+                    // 0.3.0 前装的模块无 actionsJSON，同版重导时补上按钮声明（不换代码）
+                    if modules[i].actionsJSON == nil, let actions = m.actionsJSON {
+                        modules[i].actionsJSON = actions
+                        changed = true
+                    }
+                    if changed { save() }
                 }
                 return .skipped(existingVersion: existing.version)
             }
@@ -322,6 +330,7 @@ final class ModuleStore: ObservableObject {
         return JSModule(id: meta.id, name: meta.name, version: meta.version,
                         icon: meta.icon, code: code, sourceURL: sourceURL, configSchemaJSON: meta.configSchemaJSON,
                         capabilities: meta.capabilities, envPaths: meta.envPaths, readme: meta.readme,
+                        actionsJSON: meta.actionsJSON,
                         subscriptionId: subscriptionId, subscriptionName: subscriptionName,
                         subscriptionURL: subscriptionURL)
     }
