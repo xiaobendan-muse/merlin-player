@@ -1262,12 +1262,12 @@ struct PosterImage: View {
         guard let data = Data(base64Encoded: b64) else { return nil }
         return UIImage(data: data)
     }
-    @ViewBuilder private func dataBody(s: String) -> some View {
-        if let ui = Self.decodeDataImage(s) {
+    private func dataBody(s: String) -> AnyView {
+        guard let ui = Self.decodeDataImage(s) else { return AnyView(placeholder) }
+        return AnyView(
             Image(uiImage: ui).resizable().scaledToFill()
                 .frame(maxWidth: .infinity, maxHeight: .infinity).clipped()
-                .contentShape(Rectangle())
-        } else { placeholder }
+                .contentShape(Rectangle()))
     }
     @ViewBuilder private func httpBody(s: String, parsed: (url: URL, headers: [String: String])) -> some View {
         Group {
