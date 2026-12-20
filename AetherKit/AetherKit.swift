@@ -565,6 +565,12 @@ struct AetherTrialView: View {
             if let panel {
                 panelView(panel, width: geo.size.width)
             }
+            if wasPiPActive {
+                PiPPlaceholderView {
+                    AetherPiPSession.shared.controller?.stopPictureInPicture()
+                }
+                .zIndex(25)
+            }
             if gestureLocked {
                 GestureLockOverlay { gestureLocked = false; showControls = true; scheduleHide() }
                     .zIndex(30)
@@ -665,7 +671,12 @@ struct AetherTrialView: View {
                 if !PlayerPrefs.backgroundSound {
                     handleInterruptionBegan(pauseNow: false)
                 }
-            case .active: attemptResume()
+            case .active:
+                // 回 App 自动恢复内嵌：停画中画回播放窗
+                if AetherPiPSession.shared.controller?.isPictureInPictureActive == true {
+                    AetherPiPSession.shared.controller?.stopPictureInPicture()
+                }
+                attemptResume()
             @unknown default: break
             }
         }
@@ -821,15 +832,18 @@ struct AetherTrialView: View {
                         if !suppressFallback && isReady && phase == .stalled(reconnecting: false) {
                             if stalledSince == nil { stalledSince = Date() }
                         } else { stalledSince = nil }
-                        let dead = stalledSince.map { Date().timeIntervalSince($0) > 8 } ?? false
+                        // seek 后 20 秒宽限全判据生效：stalled/error 同样不降档
+                        let inSeekGrace = Date().timeIntervalSince(lastSeekEnd) <= 20
+                        let dead = !inSeekGrace
+                            && (stalledSince.map { Date().timeIntervalSince($0) > 8 } ?? false)
                         var isError = false
-                        if isReady, case .error = phase { isError = true }
+                        if isReady, case .error = phase { isError = !inSeekGrace }
                         // pos 看门狗：已起播后进度冻结 15 秒（phase=playing/rebuffering/
                         // stalled(reconnecting:true) 旧链全抓不到）自动降重封装。
                         // 暂停/seek/片尾不计；黑屏有声 pos 照常推进仍抓不到（边界，靠预探/手动切）。
                         var posFrozen = false
                         // 直播 dur 是已产出量、pos 常贴 dur-2 内，片尾排除会让直播看门狗永不触发
-                        if isReady && sawPlaying && playing && !scrubbing && Date().timeIntervalSince(lastSeekEnd) > 20 && Date().timeIntervalSince(lastSeekEnd) > 20 && (isLive || !(dur > 0 && pos >= dur - 2)) {
+                        if isReady && sawPlaying && playing && !scrubbing && !inSeekGrace && (isLive || !(dur > 0 && pos >= dur - 2)) {
                             switch phase {
                             case .paused, .ended, .idle, .seeking:
                                 lastWatchPos = pos; lastPosAdvance = Date()
@@ -840,6 +854,9 @@ struct AetherTrialView: View {
                                     posFrozen = true
                                 }
                             }
+                        } else if inSeekGrace {
+                            // 宽限内冻结计时锚 seek 落地时刻，不每轮清零拖到 35 秒
+                            lastWatchPos = pos; lastPosAdvance = lastSeekEnd
                         } else {
                             lastWatchPos = pos; lastPosAdvance = Date()
                         }
@@ -1267,8 +1284,10 @@ struct AetherTrialView: View {
     private func seekAndResume(_ target: Double) {
         guard let engine else { return }
         let resume = wantsPlayback
+        lastSeekEnd = Date()  // 统一入口记宽限：手势/快进/遥控/跳片头/双击同口径
         Task {
             await engine.seek(to: target)
+            lastSeekEnd = Date()  // 宽限从定位落地起算
             if resume { engine.play(); playing = true }
         }
     }

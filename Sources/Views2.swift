@@ -48,7 +48,8 @@ enum SettingsKey {
     static let keepControlsVisible = "settings.keepControlsVisible"
 }
 
-// 自动播放语义（对照映匣审计）：默认开、只单集；剧集等选集不抢播。
+// 自动播放语义（2026-12-21 用户定版）：默认开、都自动播不分单集剧集；
+// 进详情自动播续播集、无历史第1集，推翻剧集等选集。
 // 存量用户显式关过保持关（object判无值才用新默认）。
 enum AutoPlayPref {
     static var enabled: Bool {
@@ -1294,6 +1295,7 @@ struct TMDBDetailView: View {
         source: DetailResult.Source, episode: DetailResult.Episode, item: Item)? = nil
     @State private var inlineEmbyPlayback: (server: EmbyServer, item: EmbyItem)? = nil
     @State private var playerFullscreen = false
+    @State private var didAutoPlay = false
     private var tmdbKey: String { SecureStore.get(SettingsKey.tmdbKey) ?? "" }
     // 切季/首载集数加载期：selectedEpisode 已清、episodes 未到，
     // 资源区只显骨架，不按未选集展开全部集数刷屏
@@ -1550,6 +1552,9 @@ struct TMDBDetailView: View {
             async let b: Void = matchModules()
             _ = await (a, b)
         }
+        .onChange(of: matches.count) { _, _ in tryAutoPlay() }
+        .onChange(of: embyMatches.count) { _, _ in tryAutoPlay() }
+        .onChange(of: selectedEpisode?.id) { _, _ in tryAutoPlay() }
     }
 
 
@@ -1580,6 +1585,17 @@ struct TMDBDetailView: View {
                 canPlay: firstPlayable != nil || !embyMatches.isEmpty,
                 onPlay: { startFirstPlayable() })
         }
+    }
+
+    // 进详情自动播（用户定版不分单集剧集）：资源一到即播续播/首集，
+    // 只自动一次，用户手动停/换集后不抢
+    private func tryAutoPlay() {
+        guard AutoPlayPref.enabled, !didAutoPlay,
+              inlineModulePlayback == nil, inlineEmbyPlayback == nil,
+              !item.isTV || selectedEpisode != nil,
+              firstPlayable != nil || !embyMatches.isEmpty else { return }
+        didAutoPlay = true
+        startFirstPlayable()
     }
 
     private func startFirstPlayable() {
@@ -1975,21 +1991,37 @@ struct TMDBDetailView: View {
                 }
                 return v.components(separatedBy: CharacterSet.alphanumerics.inverted).joined()
             }
+            // 两侧长度守卫：结果名归一为空/1字时 contains("") 恒真全命中，必须挡
+            guard normalizeTitle.count >= 2 else { return nil }
             let exact = r.items.filter { norm($0.title) == normalizeTitle }
-            // 豆瓣标题常带季/别名后缀，TMDB名与源名不完全一致：放宽到
-            // 互相包含（短名防误配要求>=2字），exact优先排序不变
+            // 豆瓣标题常带季/别名后缀：放宽互相包含，两侧都 >=2 字才算
             let loose = r.items.filter { it in
                 let nt = norm(it.title)
-                guard normalizeTitle.count >= 2, nt != normalizeTitle else { return false }
+                guard nt.count >= 2, nt != normalizeTitle else { return false }
                 return nt.contains(normalizeTitle) || normalizeTitle.contains(nt)
             }
-            for hit in (exact + loose).prefix(3) {
+            // 年份作排序键不硬拒：同名翻拍年份近者先试，无年份居中
+            func yearRank(_ it: Item) -> Int {
+                // Item 无 year 字段：从标题/状态/简介里抠 4 位年份作排序参考
+                let text = it.title + " " + (it.status ?? "") + " " + (it.summary ?? "")
+                let iy = text.range(of: #"(19|20)\d{2}"#, options: .regularExpression)
+                    .flatMap { Int(text[$0]) }
+                guard let y = Int(year), let iy else { return 1 }
+                return abs(iy - y) <= 1 ? 0 : 2
+            }
+            // exact 全试（不截 prefix(3) 丢第4条），loose 按年份+接近度排序后试3条
+            let looseSorted = loose.sorted {
+                let a = yearRank($0), b = yearRank($1)
+                if a != b { return a < b }
+                return abs(norm($0.title).count - normalizeTitle.count)
+                    < abs(norm($1.title).count - normalizeTitle.count)
+            }
+            for hit in exact.sorted(by: { yearRank($0) < yearRank($1) })
+                + Array(looseSorted.prefix(3)) {
                 var params: [String: Any] = ["itemId": hit.id, "extra": [:]]
                 params["ref"] = hit.ref?.foundation ?? [:]
                 guard let detail: DetailResult = try? await host.call("detail", params: params, timeout: 8),
                       !detail.sources.isEmpty else { continue }
-                // 年份只作排序参考不硬拒（豆瓣年份与源站常差季播年）
-                _ = year
                 return (module, detail, hit)
             }
             return nil
@@ -2641,7 +2673,7 @@ struct PlaybackSettingsView: View {
             }
             if show("自动播放 下一集 详情小窗 auto") {
                 Section("自动播放") {
-                    Toggle("进入详情自动播放（单集，顶部小窗）", isOn: $autoPlayOnDetail)
+                    Toggle("进入详情自动播放（顶部小窗）", isOn: $autoPlayOnDetail)
                     Toggle("剧集自动播放下一集", isOn: $autoNextEpisode)
                     Text("点播先在详情小窗播；开「开始全屏」后起播自动扩满。")
                         .font(.caption2).foregroundStyle(.secondary)
@@ -3715,7 +3747,8 @@ resolveInitialURL: { try await client.playbackURL(itemId: item.Id, mediaSourceId
             selectedSeason = seasonNumbers.first
             selectedEpisodeId = seasonEpisodes.first?.Id ?? episodes.first?.Id
         }
-        // 剧集不自动抢播（对照映匣）：停封面等选集，续播集已定位选中
+        // 剧集同样自动播（用户定版）：续播集已定位选中，无历史首集
+        if AutoPlayPref.enabled, selectedEpisode != nil { inlinePlay = true }
     }
 
     private var resumeEpisode: EmbyItem? {
@@ -3858,6 +3891,26 @@ struct DirectPlayerPage: View {
     @State private var probeDoneURL: String? = nil
     // AV 直连失败自动降 Aether 只降一次（按 URL 记，防环）
     @State private var nativeFallbackURL: String? = nil
+    @State private var aetherFailedURL: String? = nil
+    @State private var triedVariantIdx: Set<Int> = []
+    @State private var terminalError: String? = nil
+    // 三内核全败自动换未试档，全试完显形终局错误可重试/换线
+    private func advanceDirectAfterFailure() {
+        let cur = variantIndex ?? startVariant
+        triedVariantIdx.insert(cur)
+        if let next = activeVariantURLs.indices.first(where: { !triedVariantIdx.contains($0) }) {
+            fsFailedURL = nil; nativeFallbackURL = nil; aetherFailedURL = nil
+            kernel = nil
+            NotificationCenter.default.post(
+                name: Notification.Name("MerlinToast"),
+                object: "当前档连不上，自动换档")
+            selectVariant(next)
+            return
+        }
+        terminalError = "播放失败：三内核都连不上"
+            + (URL(string: activeURL)?.host.map { "（\($0)）" } ?? "")
+            + "。可重试或换线。"
+    }
     // 直连页只有 Emby/猫源点播，isLive 不靠标题猜（含「直播」二字的片名会误判）。
     // isLiveInput 目前无调用方传 true（Emby/猫源三处均默认 false），保留入参供将来直播直连，
     // 下方 onTime/startAt 已按 !isLive 守卫与 App 路一致，接线时不需再改进度逻辑。
@@ -4014,10 +4067,12 @@ struct DirectPlayerPage: View {
                         skipOutro: isLive ? 0 : Double(UserDefaults.standard.integer(forKey: "skipOutro." + showName)),
                         failedKernels: failedKernelList,
                         onFailure: fsFailedURL == activeURL ? nil : { _ in
-                            // FS 失败自动降重封装；重封装也失败过则降 Aether，链有界不互踢
                             fsFailedURL = activeURL
                             StallMemory.record(line: stallLine, badKernel: "fsplayer")
-                            kernel = "avplayer"
+                            if aetherFailedURL == activeURL
+                                && nativeFallbackURL == activeURL {
+                                advanceDirectAfterFailure()
+                            } else { kernel = "avplayer" }
                         }, inline: inlineWindow,
                         isFavorite: isFavorite, onToggleFavorite: { toggleFavorite() })
                         .id(activeURL + "|fsplayer|\(curEp)")
@@ -4048,9 +4103,14 @@ struct DirectPlayerPage: View {
                             kernel = k
                         },
                         onAutoFailure: {
-                            // Aether 黑屏/失败自动切 FS；FS 已失败过的 URL 改降重封装防环
+                            aetherFailedURL = activeURL
                             StallMemory.record(line: stallLine, badKernel: "aether")
-                            kernel = fsFailedURL == activeURL ? "avplayer" : "fsplayer"
+                            if fsFailedURL == activeURL
+                                && nativeFallbackURL == activeURL {
+                                advanceDirectAfterFailure()
+                            } else {
+                                kernel = fsFailedURL == activeURL ? "avplayer" : "fsplayer"
+                            }
                         },
                         onTime: { t in
                             if abs(t - aetherTime) >= 1 {
@@ -4092,12 +4152,19 @@ struct DirectPlayerPage: View {
                                  kernel: Binding(get: { displayKernel }, set: { StallMemory.clear(line: stallLine, ifBadKernel: $0); kernel = $0 }),
                                  progressKey: (progressKey.isEmpty ? "direct|\(title)|\(urlString)" : progressKey) + "|\(curEp)",
                                  onPlaybackFailure: {
-                                     // AV 直连失败自动降 Aether 一次，不只剩错误文字困死
-                                     guard nativeFallbackURL != activeURL else { return }
+                                     if nativeFallbackURL == activeURL {
+                                         if fsFailedURL == activeURL
+                                             && aetherFailedURL == activeURL {
+                                             advanceDirectAfterFailure()
+                                         }
+                                         return
+                                     }
                                      nativeFallbackURL = activeURL
                                      StallMemory.record(line: stallLine, badKernel: "avplayer")
-                                     // 链尾 AV 也失败且 FS/重封装都失败过：停错误页手动选，不回 Aether 互踢
-                                     if fsFailedURL != activeURL {
+                                     if fsFailedURL == activeURL
+                                         && aetherFailedURL == activeURL {
+                                         advanceDirectAfterFailure()
+                                     } else {
                                          kernel = "aether"
                                      }
                                  },
@@ -4159,6 +4226,39 @@ struct DirectPlayerPage: View {
             }
             if showDanmakuPanel {
                 DanmakuPanel(controller: danmaku) { showDanmakuPanel = false }
+            }
+            if let terminalError {
+                VStack(spacing: 14) {
+                    Image(systemName: "wifi.exclamationmark")
+                        .font(.largeTitle).foregroundStyle(.orange)
+                    Text(terminalError).font(.footnote)
+                        .foregroundStyle(.white.opacity(0.9))
+                        .multilineTextAlignment(.center).padding(.horizontal, 28)
+                    HStack(spacing: 12) {
+                        Button("重试") {
+                            self.terminalError = nil
+                            triedVariantIdx = []
+                            fsFailedURL = nil; nativeFallbackURL = nil
+                            aetherFailedURL = nil; kernel = nil
+                            selectVariant(variantIndex ?? startVariant)
+                        }
+                        if activeVariantURLs.count > 1 {
+                            Button("换线") {
+                                self.terminalError = nil
+                                triedVariantIdx = [variantIndex ?? startVariant]
+                                fsFailedURL = nil; nativeFallbackURL = nil
+                                aetherFailedURL = nil; kernel = nil
+                                advanceDirectAfterFailure()
+                            }
+                        }
+                        Button("取消") { closeDirectPlayer() }
+                    }
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 18).padding(.vertical, 9)
+                    .background(.ultraThinMaterial, in: Capsule())
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(Color.black.opacity(0.88))
             }
         }
         .overlay(alignment: .topLeading) {
@@ -4813,6 +4913,10 @@ struct MerlinPlayerView: View {
             }
             if let panel {
                 panelView(panel)
+            }
+            if coordinator.isPiPActive {
+                PiPPlaceholderView { coordinator.restoreFromPiPIfNeeded() }
+                    .zIndex(25)
             }
             if gestureLocked {
                 GestureLockOverlay { gestureLocked = false; showControls = true; scheduleHide() }

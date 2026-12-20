@@ -89,6 +89,7 @@ final class NativePlayerCoordinator: NSObject, ObservableObject, AVPictureInPict
     var onFailure: (() -> Void)?
     private var failureFired = false
     private var pendingStartAt: Double = 0
+    private var resumeSeekInFlight = false  // 续播定位中：play() 不许提前解静音出0秒声
     private var updateTick = 0
     // BUG-21 外界干扰续播：用户意图与系统暂停分离。play()/pause() 改意图；
     // 系统中断/切后台只改真实状态，恢复时按意图+快照补播，不从头不报错。
@@ -108,6 +109,12 @@ final class NativePlayerCoordinator: NSObject, ObservableObject, AVPictureInPict
     var pipSupported: Bool { AVPictureInPictureController.isPictureInPictureSupported() }
     // 看门狗抑制判据：小窗活跃时进度冻结多半是小窗里暂停/系统挂起，不许误判卡死切内核
     var isPictureInPictureActive: Bool { pipController?.isPictureInPictureActive == true }
+    @Published var isPiPActive = false
+    // 回到 App 自动恢复内嵌：停画中画，画面回播放层（didStop 按意图续播）
+    func restoreFromPiPIfNeeded() {
+        guard pipController?.isPictureInPictureActive == true else { return }
+        pipController?.stopPictureInPicture()
+    }
     private weak var pipLayer: AVPlayerLayer?
 
     func attach(layer: AVPlayerLayer) {
@@ -150,7 +157,10 @@ final class NativePlayerCoordinator: NSObject, ObservableObject, AVPictureInPict
             // 同 URL 重入：不重载，但 startAt 要生效（旧版直接 return 丢续播点）
             if startAt > 5, abs(player.currentTime().seconds - startAt) > 3 {
                 pendingStartAt = startAt
+                player.isMuted = true  // 同URL重入续播同样先静音定位
                 applyPendingStartAt()
+            } else if pendingStartAt <= 5 && !resumeSeekInFlight {
+                player.isMuted = isMutedUser  // 重入不清旧静音会永久无声
             }
             if player.currentItem?.status == .failed { retryPlayback() } else { play() }
             return
@@ -282,6 +292,7 @@ final class NativePlayerCoordinator: NSObject, ObservableObject, AVPictureInPict
         // 续播点接近结尾不误跳：放弃定位正常起播
         if total.isFinite, total > 0, pendingStartAt >= total - 10 {
             pendingStartAt = 0
+            player.isMuted = isMutedUser  // 近结尾放弃定位也须解续播静音
             if wantsPlayback { play() }
             return
         }
@@ -289,14 +300,20 @@ final class NativePlayerCoordinator: NSObject, ObservableObject, AVPictureInPict
         if end > 0 && pendingStartAt > max(0, end - 1) { return }
         let target = pendingStartAt
         pendingStartAt = 0
+        resumeSeekInFlight = true
+        lastSeekAt = Date()  // 续播定位同样计 seek 宽限，看门狗不误降
+        let item = player.currentItem
         // seek 完成才 play，定位前不出 0 秒画面/声音
         player.seek(to: CMTime(seconds: target, preferredTimescale: 600),
                     toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
             Task { @MainActor in
-                guard let self, self.wantsPlayback else { return }
+                guard let self, self.player.currentItem === item else { return }
+                self.resumeSeekInFlight = false
+                self.lastSeekAt = Date()  // 宽限从定位落地起算，长 seek 不吃宽限
                 self.currentTime = Int(target)
+                // 用户定位期间暂停：不误播，但必须解静音，之后 play 不永久无声
                 self.player.isMuted = self.isMutedUser
-                self.play()
+                if self.wantsPlayback { self.play() }
             }
         }
     }
@@ -403,6 +420,9 @@ final class NativePlayerCoordinator: NSObject, ObservableObject, AVPictureInPict
             return
         }
         isPaused = false
+        if pendingStartAt <= 5 && !resumeSeekInFlight {
+            player.isMuted = isMutedUser
+        }
         player.playImmediately(atRate: rate)
     }
 
@@ -449,7 +469,10 @@ final class NativePlayerCoordinator: NSObject, ObservableObject, AVPictureInPict
 
     // scenePhase 驱动（Views2 .onChange）：与通知同口径，幂等
     func handleScenePhaseBackground() { handleInterruptionBegan(.appBackground) }
-    func handleScenePhaseActive() { attemptResume(reason: .appBackground) }
+    func handleScenePhaseActive() {
+        restoreFromPiPIfNeeded()  // 回 App 自动恢复内嵌，不留小窗飘着
+        attemptResume(reason: .appBackground)
+    }
 
     private func attemptResume(reason: PlaybackInterruptionReason) {
         guard wantsPlayback, let snapshot = resumeSnapshot, snapshot.wasPlaying else {
@@ -576,11 +599,13 @@ final class NativePlayerCoordinator: NSObject, ObservableObject, AVPictureInPict
     }
 
     func pictureInPictureControllerWillStartPictureInPicture(_ controller: AVPictureInPictureController) {
+        isPiPActive = true
         // 页内开小窗即登记 owner，新页接管时才停得掉（不必等退页 teardown）
         NativePiPSession.shared.activeCoordinator = self
     }
 
     func pictureInPictureControllerDidStopPictureInPicture(_ controller: AVPictureInPictureController) {
+        isPiPActive = false
         if NativePiPSession.shared.activeCoordinator === self {
             NativePiPSession.shared.activeCoordinator = nil
         }

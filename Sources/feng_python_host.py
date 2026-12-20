@@ -76,23 +76,67 @@ def _http(method, url, headers=None, data=None, timeout=20, verify=True, **kw):
         return _Response(raw.decode("utf-8", "ignore"), e.code,
                          dict(e.headers or {}), url, raw)
     except Exception as first:
-        # 子解释器/证书链差异下 https 可能整类失败（弟大勿勃真机分类空、
-        # 映匣同源正常）：降级未验证上下文重试一次，仍败留痕显形
+        # 子解释器/证书链差异下 https 可能整类失败（弟大勿勃真机 SSL 证书
+        # 验证失败取页空、映匣同源正常）：先 certifi 证书包验证重试（治
+        # 本机 CA 缺失/链不全，带凭据也安全），仍 SSL 败且无凭据才降级
+        # 未验证重试一次。握手期 SSLError 被 urllib 包成
+        # URLError(reason=SSLError)，必须解包判，裸判永远命中不了。
         import ssl as _ssl
-        _has_cred = any(k.lower() in ("cookie", "authorization") for k in hd)
-        if (verify and url.lower().startswith("https:")
-                and isinstance(first, _ssl.SSLError) and not _has_cred):
+        def _is_ssl(e, depth=0):
+            if isinstance(e, _ssl.SSLError):
+                return True
+            reason = getattr(e, "reason", None)
+            return depth < 3 and reason is not None and _is_ssl(reason, depth + 1)
+        def _has_cred():
+            marks = ("cookie", "authorization", "auth", "token", "api-key",
+                     "apikey", "secret", "session", "password")
+            for k in hd:
+                lk = str(k).lower()
+                if any(m in lk for m in marks):
+                    return True
             try:
-                import ssl
-                ctx2 = ssl._create_unverified_context()
-                with urllib.request.urlopen(req, timeout=timeout, context=ctx2) as resp:
-                    raw = resp.read()
-                    charset = resp.headers.get_content_charset() or "utf-8"
-                    return _Response(raw.decode(charset, "ignore"), resp.status,
-                                     dict(resp.headers), resp.geturl(), raw)
+                parts = urllib.parse.urlsplit(url)
+                if parts.username or parts.password:
+                    return True
+                q = urllib.parse.parse_qsl(parts.query)
+                if any(any(m in str(k).lower() for m in marks + ("key", "sign"))
+                       for k, _v in q):
+                    return True
+            except Exception:
+                return True
+            if body:
+                text = body.decode("utf-8", "ignore").lower()
+                if any(m in text for m in ("password", "passwd", "token",
+                                           "authorization", "cookie")):
+                    return True
+            return False
+        if verify and url.lower().startswith("https:") and _is_ssl(first):
+            contexts = []
+            try:
+                import certifi
+                contexts.append(_ssl.create_default_context(
+                    cafile=certifi.where()))
             except Exception:
                 pass
-        _LAST_FETCH_ERROR = "%s %s" % (type(first).__name__, first)
+            if not _has_cred():
+                contexts.append(_ssl._create_unverified_context())
+            for ctx2 in contexts:
+                try:
+                    req2 = urllib.request.Request(
+                        url, data=body, headers=hd, method=method)
+                    with urllib.request.urlopen(
+                            req2, timeout=timeout, context=ctx2) as resp:
+                        raw = resp.read()
+                        charset = resp.headers.get_content_charset() or "utf-8"
+                        return _Response(raw.decode(charset, "ignore"),
+                                         resp.status, dict(resp.headers),
+                                         resp.geturl(), raw)
+                except Exception:
+                    continue
+        reason = getattr(first, "reason", None)
+        _LAST_FETCH_ERROR = "%s %s%s" % (
+            type(first).__name__, first,
+            (" reason=%s %s" % (type(reason).__name__, reason)) if reason else "")
         raise
 
 

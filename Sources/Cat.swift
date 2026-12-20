@@ -1293,8 +1293,9 @@ struct CatDetailView: View {
                 // 默认选中续播集（历史 progressKey 集序对位），无则第 1 集
                 selectedEpisodeKey = resumeEpisodeKey ?? episodeChoices.first?.key
             }
-            // 自动播放开关真生效（猫源同口径）
-            if AutoPlayPref.enabled, episodeChoices.count <= 1,
+            // 自动播放开关真生效（猫源同口径，都播不分单集剧集，
+            // selectedEpisodeKey 已定位续播集/第1集）
+            if AutoPlayPref.enabled,
                let choice = selectedChoice, let hit = bestPlayHit(choice: choice) {
                 groupIndex = hit.0
                 beginPlay(hit.1)

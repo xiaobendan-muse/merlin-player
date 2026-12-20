@@ -599,6 +599,25 @@ enum PlaybackInfoFormat {
     }
 }
 
+// MARK: - 画中画中文占位（三内核共用，盖系统英文占位）
+struct PiPPlaceholderView: View {
+    var onRestore: () -> Void
+    var body: some View {
+        VStack(spacing: 12) {
+            Image(systemName: "pip.fill").font(.largeTitle).foregroundStyle(.white)
+            Text("正在画中画播放").font(.headline).foregroundStyle(.white)
+            Text("回到应用将自动恢复到播放窗")
+                .font(.footnote).foregroundStyle(.white.opacity(0.75))
+            Button("立即恢复") { onRestore() }
+                .font(.subheadline.bold()).foregroundStyle(.white)
+                .padding(.horizontal, 20).padding(.vertical, 9)
+                .background(.ultraThinMaterial, in: Capsule())
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color.black)
+    }
+}
+
 // MARK: - 锁屏 Now Playing 桥（照映匣行为）
 // 各内核每秒上报状态（通知），主 App 统一写 MPNowPlayingInfoCenter 并注册
 // 远程命令，命令再以通知转发回当前内核视图执行。四内核同貌、切集自动更新。

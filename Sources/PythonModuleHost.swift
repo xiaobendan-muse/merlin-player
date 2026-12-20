@@ -219,12 +219,39 @@ final class PythonModuleHost {
         return text2
     }
 
+    // 回环地址归一：spider 按 TVBox 本地服务拼 127.0.0.1:<旧端口>/proxy?do=py&…
+    // 或自起清洗服务带 url= 直链参数，旧端口在本机无服务必 -1004 连不上。
+    // proxy 形态转本机 PythonProxyServer 注册；带嵌入直链的取直链。
+    private func normalizeLoopback(_ raw: String) async throws -> String? {
+        guard let u = URL(string: raw), let host = u.host,
+              host == "127.0.0.1" || host == "localhost" else { return nil }
+        let items = URLComponents(url: u, resolvingAgainstBaseURL: false)?
+            .queryItems ?? []
+        if u.path.contains("proxy") {
+            let q = items.map {
+                "\($0.name)=\( $0.value?.addingPercentEncoding(
+                    withAllowedCharacters: .urlQueryAllowed) ?? "")"
+            }.joined(separator: "&")
+            return try await PythonProxyServer.shared.register(
+                module: module, proxyURL: "proxy://do=py&" + q)
+        }
+        for item in items where ["url", "u", "src"].contains(item.name) {
+            if let v = item.value, v.hasPrefix("http") { return v }
+        }
+        return nil
+    }
+
     private func rewriteProxyURLs(_ json: String) async throws -> String {
-        guard json.contains("proxy://"),
+        guard json.contains("proxy://") || json.contains("127.0.0.1")
+                || json.contains("localhost"),
               var obj = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any]
         else { return json }
         if let url = obj["url"] as? String, url.hasPrefix("proxy://") {
             obj["url"] = try await PythonProxyServer.shared.register(module: module, proxyURL: url)
+            obj["parse"] = "0"
+        } else if let url = obj["url"] as? String,
+                  let fixed = try await normalizeLoopback(url) {
+            obj["url"] = fixed
             obj["parse"] = "0"
         }
         if var variants = obj["variants"] as? [[String: Any]] {
@@ -232,6 +259,9 @@ final class PythonModuleHost {
                 if let url = variants[i]["url"] as? String, url.hasPrefix("proxy://") {
                     variants[i]["url"] = try await PythonProxyServer.shared
                         .register(module: module, proxyURL: url)
+                } else if let url = variants[i]["url"] as? String,
+                          let fixed = try await normalizeLoopback(url) {
+                    variants[i]["url"] = fixed
                 }
             }
             obj["variants"] = variants

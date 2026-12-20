@@ -193,6 +193,7 @@ private struct FSPlayerTrialView: View {
     @State private var lastWatchPos: Double = 0
     @State private var videoSize: CGSize = .zero
     @State private var pipSupported = false
+    @State private var pipActive = false
     @State private var tracks: [FSTrack] = []
     @State private var selectedAudio: Int? = nil
     @State private var selectedSubtitle: Int? = nil
@@ -259,6 +260,10 @@ private struct FSPlayerTrialView: View {
                                alignment: .topLeading)
                 }
                 if showControls && !gestureLocked && !failed { controlsLayer(geo: geo) }
+                if pipActive {
+                    PiPPlaceholderView { holder.player?.stopPictureInPicture() }
+                        .zIndex(25)
+                }
                 if gestureLocked {
                     GestureLockOverlay { gestureLocked = false; showControls = true; scheduleHide() }
                         .zIndex(30)
@@ -302,6 +307,10 @@ private struct FSPlayerTrialView: View {
                     resumeSnapshot = pos
                 }
             case .active:
+                // 回 App 自动恢复内嵌：停画中画回播放窗
+                if holder.player?.isPictureInPictureActive == true {
+                    holder.player?.stopPictureInPicture()
+                }
                 attemptResume()
             @unknown default: break
             }
@@ -1164,6 +1173,7 @@ private struct FSPlayerTrialView: View {
 
     private func seek(to target: Double) {
         guard !isLive else { return }
+        lastSeekEnd = Date()  // seek 宽限锚点，看门狗真读（旧版只写不读）
         holder.player?.currentPlaybackTime = max(0, target)
         // 拖后恢复播放，不定在暂停帧
         if wantsPlayback { holder.player?.play(); playing = true; onPlayingChange(true) }
@@ -1549,6 +1559,8 @@ private struct FSPlayerTrialView: View {
                 pos = (!didSeekStart && !isLive && seekTarget > 5)
                     ? seekTarget : p.currentPlaybackTime
             }
+            let pipNow = p.isPictureInPictureActive
+            if pipNow != pipActive { pipActive = pipNow }
             let nowPlaying = p.isPlaying()
             if nowPlaying != playing {
                 playing = nowPlaying
@@ -1569,16 +1581,22 @@ private struct FSPlayerTrialView: View {
                 if let onNext, UserDefaults.standard.object(forKey: "settings.autoNextEpisode") as? Bool ?? true { onNext() } else { seek(to: dur) }
             }
             // 看门狗：无首帧 20 秒降档（用户定版） / 起播后进度冻结（点播 15 秒、直播 8 秒）自动回退
+            // seek 后 20 秒宽限：冻结判据不触发，计时锚 seek 时刻不每轮清零
+            let inSeekGrace = Date().timeIntervalSince(lastSeekEnd) <= 20
             if wantsPlayback && !scrubbing {
-                if !sawPlaying && loadElapsed >= 20 {
+                if !sawPlaying && loadElapsed >= 20 && !inSeekGrace {
                     autoFail("FSPlayer 20 秒无首帧，自动降档")
                     return
                 }
                 if sawPlaying {
+                    if inSeekGrace && abs(pos - lastWatchPos) <= 0.5 {
+                        lastPosAdvance = lastSeekEnd
+                    }
                     if abs(pos - lastWatchPos) > 0.5 {
                         lastWatchPos = pos
                         lastPosAdvance = Date()
-                    } else if Date().timeIntervalSince(lastPosAdvance) > (isLive ? 8 : 15) {
+                    } else if !inSeekGrace
+                        && Date().timeIntervalSince(lastPosAdvance) > (isLive ? 8 : 15) {
                         autoFail(isLive ? "FSPlayer 直播冻结，可重试或切内核"
                                         : "FSPlayer 进度冻结，可重试或切内核")
                         return

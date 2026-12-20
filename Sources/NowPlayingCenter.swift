@@ -2,16 +2,14 @@ import Foundation
 import MediaPlayer
 import UIKit
 
-// 锁屏 Now Playing 全套（照映匣行为）：主 App 统一持有信息中心与远程命令，
-// 四内核经 NowPlayingBridge 上报状态、接收命令转发，切集自动更新标题进度。
-// 封面由宿主在进播放页时存 UserDefaults nowPlaying.artworkURL，拉到后缓存。
+// 远程命令中心：四内核经 NowPlayingBridge 接收命令转发（耳机/车机控制保留）。
+// 用户定版关灵动岛播放显示：不发布 MPNowPlayingInfo（封面+波形即由此来，
+// 系统无单独关岛开关）；代价是锁屏 Now Playing 卡片一并消失——锁屏卡与
+// 灵动岛同源、不可拆，这是最小改动。后台音频/PiP 不受影响。
 @MainActor
 final class NowPlayingCenter {
     static let shared = NowPlayingCenter()
     private var installed = false
-    private var artworkURL: String?
-    private var artwork: MPMediaItemArtwork?
-    private var lastTitle = ""
 
     func install() {
         guard !installed else { return }
@@ -46,43 +44,12 @@ final class NowPlayingCenter {
     }
 
     private func apply(_ info: [AnyHashable: Any]) {
-        let title = info["title"] as? String ?? ""
-        let pos = info["pos"] as? Double ?? 0
-        let dur = info["dur"] as? Double ?? 0
-        let playing = info["playing"] as? Bool ?? false
-        let rate = info["rate"] as? Double ?? 1
-        var dict: [String: Any] = [
-            MPMediaItemPropertyTitle: title,
-            MPNowPlayingInfoPropertyElapsedPlaybackTime: max(0, pos),
-            MPNowPlayingInfoPropertyPlaybackRate: playing ? rate : 0,
-            MPNowPlayingInfoPropertyDefaultPlaybackRate: rate,
-            MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.video.rawValue,
-        ]
-        if dur > 0 { dict[MPMediaItemPropertyPlaybackDuration] = dur }
-        if let artwork { dict[MPMediaItemPropertyArtwork] = artwork }
-        MPNowPlayingInfoCenter.default().nowPlayingInfo = dict
-        MPNowPlayingInfoCenter.default().playbackState = playing ? .playing : .paused
-        if title != lastTitle {
-            lastTitle = title
-            loadArtworkIfNeeded()
+        // 不发布 Now Playing 信息：灵动岛不显封面/波形。清一次残留，
+        // 之后内核每秒上报直接忽略（远程命令注册与转发不受影响）。
+        if MPNowPlayingInfoCenter.default().nowPlayingInfo != nil {
+            MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+            MPNowPlayingInfoCenter.default().playbackState = .stopped
         }
     }
 
-    private func loadArtworkIfNeeded() {
-        let urlString = UserDefaults.standard.string(forKey: "nowPlaying.artworkURL") ?? ""
-        guard !urlString.isEmpty, urlString != artworkURL,
-              let url = URL(string: urlString) else { return }
-        artworkURL = urlString
-        Task.detached(priority: .utility) {
-            guard let (data, _) = try? await URLSession.shared.data(from: url),
-                  let image = UIImage(data: data) else { return }
-            await MainActor.run {
-                self.artwork = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
-                if var dict = MPNowPlayingInfoCenter.default().nowPlayingInfo {
-                    dict[MPMediaItemPropertyArtwork] = self.artwork
-                    MPNowPlayingInfoCenter.default().nowPlayingInfo = dict
-                }
-            }
-        }
-    }
 }

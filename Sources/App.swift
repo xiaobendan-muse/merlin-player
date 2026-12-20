@@ -1483,9 +1483,9 @@ struct DetailView: View {
         return nil
     }
     private func isAutoPlay(_ d: DetailResult) -> Bool {
-        (forceInlinePlay || (AutoPlayPref.enabled
-            && d.sources.indices.contains(sourceIndex)
-            && d.sources[sourceIndex].episodes.count <= 1))
+        // 都自动播不分单集剧集（用户定版）：episodeIndex 已由
+        // restoreSelection 定位续播集、无历史为第1集
+        (forceInlinePlay || AutoPlayPref.enabled)
             && d.sources.indices.contains(sourceIndex)
             && d.sources[sourceIndex].episodes.indices.contains(episodeIndex)
     }
@@ -2129,6 +2129,10 @@ struct PlayerPage: View {
     @State private var probeDoneURL: String? = nil
     // AV 直连失败自动降档只降一次（按 URL 记，防环）
     @State private var nativeFallbackURL: String? = nil
+    @State private var aetherFailedURL: String? = nil
+    @State private var triedSourceIds: Set<String> = []
+    @State private var triedVariantIdx: Set<Int> = []
+    @State private var terminalError: String? = nil
     // 重封装失败回退状态位（按 URL 记）：压过分离音轨强制重封装条件，
     // 否则失败只改 kernel、useRemux 仍 true，停在 spinner 假出口。手动再选重封装时清除重试
     @State private var resolveGen = 0
@@ -2403,6 +2407,43 @@ struct PlayerPage: View {
                 if showDanmakuPanel {
                     DanmakuPanel(controller: danmaku) { showDanmakuPanel = false }
                 }
+                if let terminalError {
+                    VStack(spacing: 14) {
+                        Image(systemName: "wifi.exclamationmark")
+                            .font(.largeTitle).foregroundStyle(.orange)
+                        Text(terminalError).font(.footnote)
+                            .foregroundStyle(.white.opacity(0.9))
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 28)
+                        HStack(spacing: 12) {
+                            Button("重试") {
+                                self.terminalError = nil
+                                triedSourceIds = []; triedVariantIdx = []
+                                fsFailedURL = nil; nativeFallbackURL = nil
+                                aetherFailedURL = nil
+                                kernel = "auto"; kernelManuallySet = false
+                                Task { await resolve() }
+                            }
+                            if detail.sources.count > 1 {
+                                Button("换线") {
+                                    self.terminalError = nil
+                                    triedSourceIds = [source.id]
+                                    fsFailedURL = nil; nativeFallbackURL = nil
+                                    aetherFailedURL = nil
+                                    if let cur = currentURL {
+                                        advanceAfterAllKernelsFailed(url: cur)
+                                    }
+                                }
+                            }
+                            Button("取消") { closePlayerPage() }
+                        }
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 18).padding(.vertical, 9)
+                        .background(.ultraThinMaterial, in: Capsule())
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(Color.black.opacity(0.88))
+                }
             }
                 .animation(Theme.Motion.drawer, value: showDanmakuPanel)
                 .statusBarHidden(!inline)  // 内嵌显状态栏，只全屏隐藏
@@ -2516,12 +2557,15 @@ struct PlayerPage: View {
                             skipOutro: isLiveStream ? 0 : Double(UserDefaults.standard.integer(forKey: "skipOutro." + detail.title)),
                             failedKernels: failedKernelList,
                             onFailure: fsFailedURL == url.absoluteString ? nil : { _ in
-                                // FS 失败自动降重封装（分离音轨已强制重封装不会进 FS）；
-                                // 重封装也失败过则降 Aether，链有界不互踢
                                 fsFailedURL = url.absoluteString
                                 StallMemory.record(line: stallLine, badKernel: "fsplayer")
-                                kernelManuallySet = true
-                                kernel = "avplayer"
+                                if aetherFailedURL == url.absoluteString
+                                    && nativeFallbackURL == url.absoluteString {
+                                    advanceAfterAllKernelsFailed(url: url)
+                                } else {
+                                    kernelManuallySet = true
+                                    kernel = "avplayer"
+                                }
                             }, inline: inline,
                             isFavorite: isFavorite, onToggleFavorite: { toggleFavorite() },
                             decryptKey: resolved?.decryptKey)
@@ -2566,10 +2610,15 @@ struct PlayerPage: View {
                                                 kernel = k
                                             },
                                             onAutoFailure: {
-                                                // Aether 黑屏/失败自动切 FS；FS 已失败过的 URL 改降重封装防环
+                                                aetherFailedURL = url.absoluteString
                                                 StallMemory.record(line: stallLine, badKernel: "aether")
-                                                kernelManuallySet = true
-                                                kernel = fsFailedURL == url.absoluteString ? "avplayer" : "fsplayer"
+                                                if fsFailedURL == url.absoluteString
+                                                    && nativeFallbackURL == url.absoluteString {
+                                                    advanceAfterAllKernelsFailed(url: url)
+                                                } else {
+                                                    kernelManuallySet = true
+                                                    kernel = fsFailedURL == url.absoluteString ? "avplayer" : "fsplayer"
+                                                }
                                             },
                                             onTime: { [key = progressKey, live = isLiveStream] t in
                                                 aetherTimeKey = key
@@ -2622,13 +2671,23 @@ struct PlayerPage: View {
                                       }),
                                       progressKey: progressKey,
                                       onPlaybackFailure: {
-                                          // AV 直连失败自动降档一次：分离音轨降重封装合流，其余降 Aether
-                                          guard nativeFallbackURL != url.absoluteString else { return }
+                                          guard nativeFallbackURL != url.absoluteString else {
+                                              // 原生再败且 FS/Aether 都试过：换档/换线，不停失败页
+                                              if fsFailedURL == url.absoluteString
+                                                  && aetherFailedURL == url.absoluteString {
+                                                  advanceAfterAllKernelsFailed(url: url)
+                                              }
+                                              return
+                                          }
                                           nativeFallbackURL = url.absoluteString
                                           StallMemory.record(line: stallLine, badKernel: "avplayer")
-                                          kernelManuallySet = true
-                                          // 直播自动降档不进重封装（手动错误页出口保留）
-                                          kernel = "aether"
+                                          if fsFailedURL == url.absoluteString
+                                              && aetherFailedURL == url.absoluteString {
+                                              advanceAfterAllKernelsFailed(url: url)
+                                          } else {
+                                              kernelManuallySet = true
+                                              kernel = "aether"
+                                          }
                                       },
                                       episodeNames: source.episodes.map { $0.name },
                                       currentEpisode: source.episodes.firstIndex { $0.id == episode.id } ?? 0,
@@ -2813,6 +2872,42 @@ struct PlayerPage: View {
             currentURL = cleaned
         }
     }
+    // 三内核全败不许停失败页（花千色 -1004：FS/原生都连不上）：先自动
+    // 换未试清晰度档，再换未试线路同集续播，全试完才显形终局错误
+    // （带主机名）给重试/换线出口。
+    private func advanceAfterAllKernelsFailed(url: URL) {
+        if let variants = resolved?.variants, variants.count > 1 {
+            triedVariantIdx.insert(currentVariant)
+            if let next = variants.indices.first(where: { !triedVariantIdx.contains($0) }) {
+                fsFailedURL = nil; nativeFallbackURL = nil; aetherFailedURL = nil
+                kernel = "auto"; kernelManuallySet = false
+                NotificationCenter.default.post(
+                    name: Notification.Name("MerlinToast"),
+                    object: "当前档连不上，自动换档：\(variants[next].label)")
+                selectVariant(next)
+                return
+            }
+        }
+        triedSourceIds.insert(source.id)
+        let epIdx = source.episodes.firstIndex { $0.id == episode.id } ?? 0
+        if let next = detail.sources.first(where: {
+            !triedSourceIds.contains($0.id) && !$0.episodes.isEmpty
+        }) {
+            source = next
+            episode = next.episodes[min(epIdx, next.episodes.count - 1)]
+            fsFailedURL = nil; nativeFallbackURL = nil; aetherFailedURL = nil
+            triedVariantIdx = []
+            kernel = "auto"; kernelManuallySet = false
+            NotificationCenter.default.post(
+                name: Notification.Name("MerlinToast"),
+                object: "当前线路连不上，自动换线：\(next.name)")
+            Task { await resolve() }
+            return
+        }
+        terminalError = "播放失败：三内核都连不上\(url.host.map { "（\($0)）" } ?? "")，"
+            + "已试 \(triedSourceIds.count) 条线路。可重试或手动换线。"
+    }
+
     private func resolve() async {
         resolveGen += 1; let gen = resolveGen
         loading = true; error = nil; currentURL = nil; resolved = nil; aetherTime = 0
