@@ -674,7 +674,7 @@ struct LibraryView: View {
             .navigationDestination(item: $navEntry) { entry in
                 libraryEntryDestination(entry)
             }
-            .fullScreenCover(isPresented: $showImport) { ImportView()  // 只留页内取消/完成，不叠悬浮返回 }
+            .fullScreenCover(isPresented: $showImport) { ImportView() }  // 只留页内取消/完成，不叠悬浮返回
             .fullScreenCover(isPresented: $showEnvVars) { EnvVarsView().fullScreenBack(floating: false) }
             .fullScreenCover(isPresented: $showAddEmby) { AddEmbyView().fullScreenBack(floating: false) }
             .fullScreenCover(isPresented: $showAddCat) { AddCatView().fullScreenBack(floating: false) }
