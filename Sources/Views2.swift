@@ -3272,7 +3272,7 @@ struct DirectPlayerPage: View {
         if startKernel == "fsplayer" { return "fsplayer" }
         if userDefault != "auto", StallMemory.preferredKernel(line: stallLine) == nil {
             // 用户默认封装遇直播改 Aether（手动切仍可进重封装）
-            return (isLive && userDefault == "remux") ? "aether" : userDefault
+            return userDefault == "remux" ? "aether" : userDefault  // 重封装不作默认首选
         }
         return StallMemory.preferredKernel(line: stallLine) ?? startKernel
     }

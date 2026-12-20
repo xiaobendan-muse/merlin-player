@@ -1496,8 +1496,8 @@ private struct FSPlayerTrialView: View {
             }
             // 看门狗：首帧 30 秒零进展 / 起播后进度冻结（点播 15 秒、直播 8 秒）自动回退
             if wantsPlayback && !scrubbing {
-                if !sawPlaying && loadElapsed > 15 {
-                    autoFail("FSPlayer 15 秒无首帧，自动降档")
+                if !sawPlaying && loadElapsed > 8 {
+                    autoFail("FSPlayer 8 秒无首帧，自动降档")
                     return
                 }
                 if sawPlaying {

@@ -1845,7 +1845,7 @@ struct PlayerPage: View {
     // 不再映射成 aether 导致菜单勾 Aether（真机：设置选自动、播放里显 Aether）
     @State private var kernel: String = {
         let d = UserDefaults.standard.string(forKey: "settings.defaultKernel") ?? "auto"
-        return ["auto", "aether", "fsplayer", "avplayer", "remux"].contains(d) ? d : "auto"
+        return d == "remux" ? "auto" : (["auto", "aether", "fsplayer", "avplayer"].contains(d) ? d : "auto")  // 重封装不作默认首选
     }()
     // 用户手动切过（含自动回退降档）后，resolve 的模块自报 kernel 不得再覆盖；
     @State private var kernelManuallySet = false

@@ -670,7 +670,7 @@ struct AetherTrialView: View {
                     let e = Int(Date().timeIntervalSince(loadStart))
                     if e != loadElapsed { loadElapsed = e }
                     // 快速降档预算：15 秒无首帧自动降档，不干等
-                    if e > 15 && wantsPlayback && !failed { fallbackToRemux(); return }
+                    if e > 8 && wantsPlayback && !failed { fallbackToRemux(); return }
                 }
                 if let engine, loadingURL == url {
                     // BUG-21 小窗进出：页内关小窗系统可能顺手暂停，按意图续播
