@@ -1993,6 +1993,7 @@ struct PlayerPage: View {
                 // 旧版全屏走 fullScreenCover 新建第二份播放器，进出全屏必重连源站、
                 // 进度先归0再缓冲续回（真机录屏 0:39→0:00→缓冲→0:39）。
                 kernelPlayerContent(inline: !showFullscreen)
+                    .id("kernelPlayerSingleInstance")
                     // 固定显式尺寸：aspectRatio fit 会随安全区/控件显隐的
                     // proposed size 变化重算，画面大小跳
                     .frame(width: geo.size.width,
@@ -2091,6 +2092,12 @@ struct PlayerPage: View {
             if !showFullscreen { OrientationResolver.exitPlayer() }
         }
         .onChange(of: showFullscreen) { shown in
+            // 切屏瞬间落盘实时进度：万一宿主重建，续播位是当前秒不是旧落盘值
+            if !isLiveStream && aetherTime > 5 && aetherTimeKey == progressKey {
+                var dict = UserDefaults.standard.dictionary(forKey: SettingsKey.progress) as? [String: Int] ?? [:]
+                dict[progressKey] = Int(aetherTime)
+                UserDefaults.standard.set(dict, forKey: SettingsKey.progress)
+            }
             // 退全屏回小窗竖屏继续播（映匣形态），不退出页面、不重建播放器；
             // 全屏态才允许按全屏方向自动旋转，小窗绝不自动横屏
             onFullscreenChange?(shown)
