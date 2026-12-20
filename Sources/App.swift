@@ -400,16 +400,56 @@ struct PlayerLoadingView: View {
     }
 }
 
+
+// 详情文本清洗：源把元信息+简介糊成一串（年份/时间/简介/语言/地区重复两遍）
+// 时拆开——简介只留正文一份，元信息行只留短状态，不原样糊。
+enum DetailTextCleaner {
+    static func summary(_ raw: String) -> String {
+        var t = raw.replacingOccurrences(of: "<[^>]+>", with: " ",
+                                         options: .regularExpression)
+        // 有「简介：」取最后一段正文（前面多是元信息拼接）
+        if let r = t.range(of: "简介[:：]", options: .regularExpression) {
+            // 若正文里又出现第二份元信息标记，截到标记前
+            var body = String(t[r.upperBound...])
+            for marker in ["剧情", "语言[:：]", "地区[:：]", "年份[:：]", "时间[:：]"] {
+                if let m = body.range(of: marker, options: .regularExpression),
+                   m.lowerBound > body.startIndex {
+                    body = String(body[..<m.lowerBound])
+                }
+            }
+            t = body
+        }
+        t = t.replacingOccurrences(of: "\s+", with: " ",
+                                   options: .regularExpression)
+            .trimmingCharacters(in: .whitespaces)
+        // 正文自重复（后半与前半相同）只留一份
+        if t.count > 40 {
+            let half = t.index(t.startIndex, offsetBy: t.count / 2)
+            let first = String(t[..<half]).trimmingCharacters(in: .whitespaces)
+            if t.hasSuffix(first) { return first }
+        }
+        return t
+    }
+    // 元信息行里的状态：长串/含简介拼接的不要，只留短状态（如更新至第8集）
+    static func status(_ raw: String?) -> String? {
+        guard let raw, !raw.isEmpty else { return nil }
+        if raw.count > 24 || raw.contains("简介") || raw.contains("时间：")
+            || raw.contains("语言：") { return nil }
+        return raw
+    }
+}
+
 // 简介展开：3 行截断 + 展开/收起，高度动画。TMDB/Emby/猫源/Hamo 详情共用。
 struct ExpandableText: View {
     let text: String
     var color: Color = .primary
     @State private var expanded = false
     var body: some View {
+        let cleaned = DetailTextCleaner.summary(text)
         VStack(alignment: .leading, spacing: 4) {
-            Text(text).font(.subheadline).foregroundStyle(color)
+            Text(cleaned).font(.subheadline).foregroundStyle(color)
                 .lineLimit(expanded ? nil : 3)
-            if text.count > 90 {
+            if cleaned.count > 90 {
                 Button(expanded ? "收起" : "更多") {
                     withAnimation(Theme.Motion.base) { expanded.toggle() }
                 }
@@ -1458,7 +1498,7 @@ struct DetailView: View {
         if let year = d.year, !year.isEmpty { parts.append(year) }
         let genres = (d.genres?.isEmpty == false ? d.genres : item.genres) ?? []
         if !genres.isEmpty { parts.append(genres.prefix(3).joined(separator: " / ")) }
-        if let status = d.status, !status.isEmpty { parts.append(status) }
+        if let status = DetailTextCleaner.status(d.status) { parts.append(status) }
         // 来源：模块名（如 CN影院），标题下明示从哪个源来
         if !module.name.isEmpty { parts.append(module.name) }
         return parts.joined(separator: " · ")

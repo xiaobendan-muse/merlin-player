@@ -1298,7 +1298,7 @@ struct CatDetailView: View {
         let d = detail ?? item
         var parts: [String] = []
         if let y = d.vod_year, !y.isEmpty { parts.append(y) }
-        if let r = d.vod_remarks, !r.isEmpty { parts.append(r) }
+        if let r = DetailTextCleaner.status(d.vod_remarks) { parts.append(r) }
         parts.append(site.name)
         return parts.joined(separator: " · ")
     }
