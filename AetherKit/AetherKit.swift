@@ -219,7 +219,7 @@ struct AetherTrialView: View {
     @State private var entryBrightness: CGFloat? = nil  // 进播放前亮度，退出恢复
     @State private var pos: Double = 0
     @State private var dur: Double = 0
-    @State private var scrubbing = false; lastSeekEnd = Date()
+    @State private var scrubbing = false
     @State private var lastSeekEnd = Date.distantPast
     @State private var loadStart = Date()
     @State private var loadElapsed = 0

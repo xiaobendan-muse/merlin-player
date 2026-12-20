@@ -170,7 +170,7 @@ private struct FSPlayerTrialView: View {
     @State private var timerTick = 0
     @AppStorage("settings.showVideoInfo") private var infoOverlayOn = true
     @State private var scrubTime: Double? = nil
-    @State private var scrubbing = false; lastSeekEnd = Date()
+    @State private var scrubbing = false
     @State private var lastSeekEnd = Date.distantPast
     @State private var seekHintText: String? = nil
     @State private var hintOnRight = false  // 手势指示对侧边，不被手指挡
