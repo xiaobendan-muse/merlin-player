@@ -1081,69 +1081,80 @@ struct DetailView: View {
                 DetailSkeletonView(posterURL: item.backdrop ?? item.poster, module: module, title: item.title)
                     .ignoresSafeArea(edges: .top)
             } else if let detail {
-                // 照映匣 watchBody 结构（SitesView.swift:4969-4988 实查）：
-                // ZStack 顶对齐，VStack 里 Color.clear 占位 playerHeight + 下方 ScrollView，
-                // 播放器 overlay 固定 frame(height: playerHeight)；状态栏条由黑底
-                // background ignoresSafeArea(.top) 填，播放器本体在安全区内贴状态栏下。
-                // 控件显隐只在播放器内部 overlay，不参与外层布局，画面不跳。
-                let playerHeight = playerFullscreen
-                    ? UIScreen.main.bounds.height
-                    : UIScreen.main.bounds.width * 9 / 16
-                ZStack(alignment: .top) {
-                    VStack(spacing: 0) {
-                        if isAutoPlay(detail) && !playerFullscreen {
-                            Color.clear.frame(height: playerHeight)
+                // 尺寸一律由 GeometryReader 驱动，不用 UIScreen.main.bounds：
+                // bounds 不是可观察量，旋转后 DetailView body 不重算，外框停在
+                // 旋转前尺寸——横屏全屏只占中间一块、详情露四周；退回竖屏又
+                // 按横屏宽排版，播放窗过高、简介左右裁字（0.3.57 真机截图）。
+                // geo 随旋转实时更新；ignoresSafeArea 后 geo 即整屏，
+                // 内嵌小窗手动让出状态栏高度，全屏则整屏铺满。
+                GeometryReader { geo in
+                    let safeTop = geo.safeAreaInsets.top
+                    let playerHeight = playerFullscreen
+                        ? geo.size.height
+                        : geo.size.width * 9 / 16
+                    ZStack(alignment: .top) {
+                        if playerFullscreen {
+                            Color.black
                         }
-                        ScrollView {
-                            VStack(alignment: .leading, spacing: 20) {
-                                if !isAutoPlay(detail) {
-                                    header(detail)
-                                }
-                                VStack(alignment: .leading, spacing: 20) {
-                                    if isAutoPlay(detail) {
-                                        titleBlock(detail)
-                                    }
-                                    actionRow(detail)
-                                    if let summary = detail.summary, !summary.isEmpty {
-                                        ExpandableText(text: summary)
-                                    }
-                                    DetailRatingRow(primaryLabel: "站方评分",
-                                                    primaryValue: detail.rating,
-                                                    doubanValue: detail.doubanRating)
-                                    episodesSection(detail)
-                                    castSection(detail)
-                                    genreSection(detail)
-                                    stillsSection(detail)
-                                }
-                                .padding(.horizontal, 20)
-                                .padding(.top, isAutoPlay(detail) ? 16 : 0)
-                                .padding(.bottom, 32)
+                        VStack(spacing: 0) {
+                            if isAutoPlay(detail) && !playerFullscreen {
+                                Color.clear.frame(height: safeTop + playerHeight)
                             }
+                            ScrollView {
+                                VStack(alignment: .leading, spacing: 20) {
+                                    if !isAutoPlay(detail) {
+                                        header(detail, containerSize: geo.size)
+                                    }
+                                    VStack(alignment: .leading, spacing: 20) {
+                                        if isAutoPlay(detail) {
+                                            titleBlock(detail)
+                                        }
+                                        actionRow(detail)
+                                        if let summary = detail.summary, !summary.isEmpty {
+                                            ExpandableText(text: summary)
+                                        }
+                                        DetailRatingRow(primaryLabel: "站方评分",
+                                                        primaryValue: detail.rating,
+                                                        doubanValue: detail.doubanRating)
+                                        episodesSection(detail)
+                                        castSection(detail)
+                                        genreSection(detail)
+                                        stillsSection(detail)
+                                    }
+                                    .padding(.horizontal, 20)
+                                    .padding(.top, isAutoPlay(detail) ? 16 : 0)
+                                    .padding(.bottom, 32 + geo.safeAreaInsets.bottom)
+                                    // 内容宽锁容器宽（含左右边距），简介不裁字
+                                    .frame(width: geo.size.width, alignment: .leading)
+                                }
+                                .frame(width: geo.size.width, alignment: .leading)
+                            }
+                            .refreshable { await load() }
+                            // 全屏时详情层藏干净：不露选集/线路，不吃触摸
+                            .opacity(playerFullscreen ? 0 : 1)
+                            .allowsHitTesting(!playerFullscreen)
                         }
-                        .refreshable { await load() }
+                        if isAutoPlay(detail) {
+                            header(detail, containerSize: geo.size)
+                                // 贴边全宽；全屏外框即整屏，同一实例只改 frame
+                                .frame(width: geo.size.width, height: playerHeight)
+                                .padding(.top, playerFullscreen ? 0 : safeTop)
+                        }
                     }
-                    if isAutoPlay(detail) {
-                        header(detail)
-                            // 贴边全宽：显式屏宽，不吃父级留白/安全区横向 inset；
-                            // 全屏时外框扩满整屏（横屏 bounds 已是横向尺寸）
-                            .frame(width: UIScreen.main.bounds.width, height: playerHeight)
-                            .frame(maxWidth: .infinity, alignment: .top)
+                    .background(alignment: .top) {
+                        if isAutoPlay(detail) && !playerFullscreen {
+                            Color.black.frame(height: safeTop + playerHeight)
+                        }
                     }
-                }
-                .background(alignment: .top) {
-                    if isAutoPlay(detail) {
-                        Color.black.frame(height: playerHeight).ignoresSafeArea(edges: .top)
-                    }
-                }
-                .ignoresSafeArea(edges: playerFullscreen ? .all
-                                     : (isAutoPlay(detail) ? [] : .top))
-                .overlay(alignment: .topLeading) {
-                    if !isAutoPlay(detail) {
-                        FloatingBackButton { dismissDetail() }
-                            .padding(.leading, 12)
-                            .padding(.top, 54)
+                    .overlay(alignment: .topLeading) {
+                        if !isAutoPlay(detail) {
+                            FloatingBackButton { dismissDetail() }
+                                .padding(.leading, 12)
+                                .padding(.top, 54)
+                        }
                     }
                 }
+                .ignoresSafeArea()
             } else if let error {
                 VStack(spacing: 12) {
                     Image(systemName: "exclamationmark.triangle").font(.largeTitle).foregroundStyle(.orange)
@@ -1168,7 +1179,7 @@ struct DetailView: View {
             && d.sources[sourceIndex].episodes.indices.contains(episodeIndex)
     }
 
-    private func header(_ d: DetailResult) -> some View {
+    private func header(_ d: DetailResult, containerSize: CGSize) -> some View {
         // 自动播放开：播放窗固定顶部（状态栏下）内嵌小窗播，不跟滚、不带标题
         if isAutoPlay(d) {
             return AnyView(
@@ -1179,16 +1190,17 @@ struct DetailView: View {
                            onFullscreenChange: { playerFullscreen = $0 })
                     // 切线路/集重建播放器（episode 是 @State 初值，不重建不换流）
                     .id("\(sourceIndex)|\(episodeIndex)")
-                    .frame(height: playerFullscreen
-                               ? UIScreen.main.bounds.height
-                               : UIScreen.main.bounds.width * 9 / 16)
+                    .frame(width: containerSize.width,
+                           height: playerFullscreen
+                               ? containerSize.height
+                               : containerSize.width * 9 / 16)
                     .clipped()
                     .background(Color.black)
             )
         }
         return AnyView(ZStack(alignment: .bottom) {
             // 沉浸式大背景：占大半屏（屏高 62%），标题压图下沿、渐变过渡到页面底色
-            Color.clear.frame(height: UIScreen.main.bounds.height * 0.62)
+            Color.clear.frame(height: containerSize.height * 0.62)
                 .overlay {
                     PosterImage(urlString: item.backdrop ?? d.backdrop ?? d.poster ?? item.poster, module: module)
                 }
