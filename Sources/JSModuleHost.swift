@@ -1262,7 +1262,7 @@ final class JSModuleHost {
           return 'fengproxy://proxy?module=' + encodeURIComponent(id);
         };
       }
-      // 映匣 drpy prelude 兼容：同步 req / local / ENV（pdfa/pdfh 未实现明报错）
+      // 映匣 drpy prelude 兼容：同步 req / local / ENV / pdfa / pdfh / pd
       if (typeof globalThis.req !== 'function') {
         globalThis.req = function(url, opts){
           opts = opts || {};
@@ -1338,11 +1338,42 @@ final class JSModuleHost {
         };
       }
       if (typeof globalThis.pdfa !== 'function') {
-        globalThis.pdfa = function(){
-          throw new Error('该映匣模块用了 pdfa 选择器，Fengplayer 暂不支持');
+        // drpy pdfa/pdfh/pd：映匣网盘源（玩偶/虎斑/多多）列表/详情全靠它解析，
+        // 旧版抛错被源内 try 吞掉，列表恒空、分类点开没内容（0.3.55 修）。
+        // 基于下方 $html 实现：pdfa 回 outerHTML 数组，pdfh 回首个命中
+        // 的属性/&&Text/&&Html，无命中回空串（drpy 口径）。
+        function pdfParts(selector){
+          var s = String(selector || '');
+          var at = s.indexOf('&&');
+          if (at < 0) return {sel: s.trim(), attr: ''};
+          return {sel: s.slice(0, at).trim(), attr: s.slice(at + 2).trim()};
+        }
+        function pdfValue($, found, attr){
+          if (!found.length) return '';
+          if (!attr || attr === 'Html') return found.html() || '';
+          if (attr === 'Text') return found.text().trim();
+          var v = found.attr(attr);
+          return v === undefined || v === null ? '' : String(v);
+        }
+        globalThis.pdfa = function(html, selector){
+          var p = pdfParts(selector);
+          if (!p.sel) return [];
+          var $ = globalThis.$html.load(String(html || ''));
+          return $(p.sel).get().map(function(n){
+            return p.attr ? pdfValue($, $(n), p.attr) : $(n).outerHtml();
+          });
         };
-        globalThis.pdfh = function(){
-          throw new Error('该映匣模块用了 pdfh 选择器，Fengplayer 暂不支持');
+        globalThis.pdfh = function(html, selector){
+          var p = pdfParts(selector);
+          var $ = globalThis.$html.load(String(html || ''));
+          return pdfValue($, p.sel ? $(p.sel) : $.root(), p.attr);
+        };
+        globalThis.pd = function(html, selector, baseUrl){
+          var v = globalThis.pdfh(html, selector);
+          if (v && baseUrl && !/^(https?:)?\/\//i.test(v) && v.indexOf('data:') !== 0) {
+            try { return new URL(v, String(baseUrl)).href; } catch (e) { return v; }
+          }
+          return v;
         };
       }
       // 二进制识别：Uint8Array/ArrayBuffer/其它 TypedArray/DataView 一律转
@@ -1839,7 +1870,7 @@ final class JSModuleHost {
         function outerHtml(node){
           if (node.tag === '#text') return node.text;
           if (node.tag === '#root') return node.children.map(outerHtml).join('');
-          var a = Object.keys(node.attrs).map(function(k){ return ' ' + k + '="' + node.attrs[k] + '"'; }).join('');
+          var a = Object.keys(node.attrs).map(function(k){ return ' ' + k + '="' + String(node.attrs[k]).replace(/&/g, '&amp;').replace(/"/g, '&quot;') + '"'; }).join('');
           return '<' + node.tag + a + '>' + node.children.map(outerHtml).join('') + '</' + node.tag + '>';
         }
         function matchSimple(node, sel){

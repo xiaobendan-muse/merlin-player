@@ -4,8 +4,7 @@ import Foundation
 // 映匣订阅（yingxia.json sites 列表）与 drpy 模块（export default
 // {init,home,homeVod,category,detail,search,play}，同步 req prelude）
 // 与 Hamo 宿主协议不同。导入时包一层翻译：入口形态互转、req/local/ENV
-// 由宿主 shim 提供（同步 req 走原生阻塞桥）。pdfa/pdfh 选择器未实现，
-// 用到它们的模块运行时会明报错，不假装支持。
+// 由宿主 shim 提供（同步 req 走原生阻塞桥，pdfa/pdfh/pd 基于 $html）。
 
 enum DrpyAdapter {
     static func isDrpy(_ code: String) -> Bool {
