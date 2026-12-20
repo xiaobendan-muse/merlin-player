@@ -186,6 +186,7 @@ enum DanmakuSearch {
         comps?.queryItems = [URLQueryItem(name: "keyword", value: "test")]
         guard let url = comps?.url else { return "地址不合法：拼不出搜索接口" }
         var req = URLRequest(url: url)
+        if url.absoluteString.hasPrefix(CatNode.base) { CatNode.authorize(&req) }
         req.timeoutInterval = 8
         do {
             let (data, resp) = try await URLSession.shared.data(for: req)

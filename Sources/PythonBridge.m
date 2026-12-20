@@ -85,11 +85,23 @@ static BOOL FengPythonInitialize(NSString *bootstrap) {
 static BOOL FengEndSubInterpreter(PyThreadState *tstate) {
     PyEval_RestoreThread(tstate);
     long threads = 1;
+    // threading.active_count 漏 _thread 起的裸线程（4号复核），用
+    // _thread._count 兜底取大者，防 EndInterpreter abort
     PyObject *mod = PyImport_ImportModule("threading");
     if (mod) {
         PyObject *count = PyObject_CallMethod(mod, "active_count", NULL);
         if (count) { threads = PyLong_AsLong(count); Py_DECREF(count); }
         Py_DECREF(mod);
+    }
+    PyObject *raw = PyImport_ImportModule("_thread");
+    if (raw) {
+        PyObject *count = PyObject_CallMethod(raw, "_count", NULL);
+        if (count) {
+            long n = PyLong_AsLong(count) + 1;
+            if (n > threads) threads = n;
+            Py_DECREF(count);
+        }
+        Py_DECREF(raw);
     }
     PyErr_Clear();
     if (threads > 1) { PyEval_SaveThread(); return NO; }

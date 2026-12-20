@@ -1941,22 +1941,20 @@ struct TMDBDetailView: View {
                 return v.components(separatedBy: CharacterSet.alphanumerics.inverted).joined()
             }
             let exact = r.items.filter { norm($0.title) == normalizeTitle }
+            // 豆瓣标题常带季/别名后缀，TMDB名与源名不完全一致：放宽到
+            // 互相包含（短名防误配要求>=2字），exact优先排序不变
             let loose = r.items.filter { it in
                 let nt = norm(it.title)
-                guard nt.hasPrefix(normalizeTitle), nt.count > normalizeTitle.count else { return false }
-                let rest = String(nt.dropFirst(normalizeTitle.count))
-                return rest.hasPrefix("第") || rest.hasPrefix(":") || rest.hasPrefix("：")
-                    || rest.hasPrefix("(") || rest.hasPrefix("（") || rest.hasPrefix(" ")
+                guard normalizeTitle.count >= 2, nt != normalizeTitle else { return false }
+                return nt.contains(normalizeTitle) || normalizeTitle.contains(nt)
             }
             for hit in (exact + loose).prefix(3) {
                 var params: [String: Any] = ["itemId": hit.id, "extra": [:]]
                 params["ref"] = hit.ref?.foundation ?? [:]
                 guard let detail: DetailResult = try? await host.call("detail", params: params, timeout: 8),
                       !detail.sources.isEmpty else { continue }
-                if !year.isEmpty, let dy = detail.year, !dy.isEmpty,
-                   let a = Int(year.prefix(4)), let b = Int(dy.prefix(4)), abs(a - b) > 1 {
-                    continue
-                }
+                // 年份只作排序参考不硬拒（豆瓣年份与源站常差季播年）
+                _ = year
                 return (module, detail, hit)
             }
             return nil
@@ -4783,7 +4781,7 @@ struct MerlinPlayerView: View {
                     let suppressStall = coordinator.isPictureInPictureActive
                         || coordinator.isInterruptionSuppressed
                         || UIApplication.shared.applicationState != .active
-                    if !suppressStall && (!coordinator.isPaused || coordinator.isWaiting) {
+                    if !suppressStall && Date().timeIntervalSince(coordinator.lastSeekAt) > 20 && (!coordinator.isPaused || coordinator.isWaiting) {
                         if cur == lastStallCheckTime { stallSeconds += 1 } else { stallSeconds = 0 }
                         lastStallCheckTime = cur
                         let stallLimit = isLive ? 8 : (!sawMidPlayback ? 20 : 15) // 无首帧20秒定版（续播位同样）

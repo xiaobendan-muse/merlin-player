@@ -113,18 +113,20 @@ enum BackupService {
         let field: String
         switch fileName {
         case "subscriptions.json": field = "url"
-        case "modules.json": field = "subscriptionURL"
+        case "modules.json": field = "subscriptionURL" // sourceURL 下方同剥
         default: return text
         }
         guard let obj = try? JSONSerialization.jsonObject(with: Data(text.utf8)),
               var list = obj as? [[String: Any]] else { return text }
         for i in list.indices {
-            guard let raw = list[i][field] as? String,
-                  var c = URLComponents(string: raw),
-                  c.query != nil || c.fragment != nil || c.user != nil || c.password != nil
-            else { continue }
-            c.query = nil; c.fragment = nil; c.user = nil; c.password = nil
-            if let clean = c.string { list[i][field] = clean }
+            for f in [field, "sourceURL"] {
+                guard let raw = list[i][f] as? String,
+                      var c = URLComponents(string: raw),
+                      c.query != nil || c.fragment != nil || c.user != nil || c.password != nil
+                else { continue }
+                c.query = nil; c.fragment = nil; c.user = nil; c.password = nil
+                if let clean = c.string { list[i][f] = clean }
+            }
         }
         guard let data = try? JSONSerialization.data(
                 withJSONObject: list, options: [.sortedKeys]),

@@ -219,7 +219,8 @@ struct AetherTrialView: View {
     @State private var entryBrightness: CGFloat? = nil  // 进播放前亮度，退出恢复
     @State private var pos: Double = 0
     @State private var dur: Double = 0
-    @State private var scrubbing = false
+    @State private var scrubbing = false; lastSeekEnd = Date()
+    @State private var lastSeekEnd = Date.distantPast
     @State private var loadStart = Date()
     @State private var loadElapsed = 0
     @State private var sawPlaying = false
@@ -817,7 +818,7 @@ struct AetherTrialView: View {
                         // 暂停/seek/片尾不计；黑屏有声 pos 照常推进仍抓不到（边界，靠预探/手动切）。
                         var posFrozen = false
                         // 直播 dur 是已产出量、pos 常贴 dur-2 内，片尾排除会让直播看门狗永不触发
-                        if isReady && sawPlaying && playing && !scrubbing && (isLive || !(dur > 0 && pos >= dur - 2)) {
+                        if isReady && sawPlaying && playing && !scrubbing && Date().timeIntervalSince(lastSeekEnd) > 20 && Date().timeIntervalSince(lastSeekEnd) > 20 && (isLive || !(dur > 0 && pos >= dur - 2)) {
                             switch phase {
                             case .paused, .ended, .idle, .seeking:
                                 lastWatchPos = pos; lastPosAdvance = Date()
@@ -1007,7 +1008,7 @@ struct AetherTrialView: View {
                             }
                         }
                         scrubTime = nil
-                        scrubbing = false
+                        scrubbing = false; lastSeekEnd = Date()
                         scheduleHide()
                     })
                 .overlay(alignment: .topLeading) {
@@ -1725,7 +1726,7 @@ struct AetherTrialView: View {
         scrubTime = nil
         pos = startAt > 5 ? startAt : 0
         dur = 0
-        scrubbing = false
+        scrubbing = false; lastSeekEnd = Date()
         loadStart = Date()
         sawPlaying = false
         fellBack = false

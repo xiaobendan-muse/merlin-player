@@ -166,6 +166,7 @@ final class NativePlayerCoordinator: NSObject, ObservableObject, AVPictureInPict
         try? AVAudioSession.sharedInstance().setActive(true)
         player.replaceCurrentItem(with: item)
         player.volume = volume
+        player.isMuted = startAt > 5 // 续播seek落地前静音，防先出0秒声
         player.automaticallyWaitsToMinimizeStalling = false
 
         statusObservation?.invalidate()
@@ -275,6 +276,7 @@ final class NativePlayerCoordinator: NSObject, ObservableObject, AVPictureInPict
             Task { @MainActor in
                 guard let self, self.wantsPlayback else { return }
                 self.currentTime = Int(target)
+                self.player.isMuted = false
                 self.play()
             }
         }
@@ -518,7 +520,9 @@ final class NativePlayerCoordinator: NSObject, ObservableObject, AVPictureInPict
              knownDuration: knownDuration)
     }
 
+    var lastSeekAt = Date.distantPast
     func seek(time: TimeInterval) {
+        lastSeekAt = Date()
         var clamped = max(0, time)
         if knownDuration > 0 { clamped = min(clamped, knownDuration) }
         // 重封装 EVENT 清单：只能 seek 到已产出分片范围内，拖到未产出处

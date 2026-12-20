@@ -170,7 +170,8 @@ private struct FSPlayerTrialView: View {
     @State private var timerTick = 0
     @AppStorage("settings.showVideoInfo") private var infoOverlayOn = true
     @State private var scrubTime: Double? = nil
-    @State private var scrubbing = false
+    @State private var scrubbing = false; lastSeekEnd = Date()
+    @State private var lastSeekEnd = Date.distantPast
     @State private var seekHintText: String? = nil
     @State private var hintOnRight = false  // 手势指示对侧边，不被手指挡
     @State private var entryBrightness: CGFloat? = nil  // 进播放前亮度，退出恢复
@@ -712,7 +713,7 @@ private struct FSPlayerTrialView: View {
                     .onEnded { _ in
                         if let target = scrubTime { seek(to: target) }
                         scrubTime = nil
-                        scrubbing = false
+                        scrubbing = false; lastSeekEnd = Date()
                         scheduleHide()
                     })
                 .overlay(alignment: .topLeading) {
