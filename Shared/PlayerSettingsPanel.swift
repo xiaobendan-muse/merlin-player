@@ -23,16 +23,16 @@ enum PictureMode {
         if let v = UserDefaults.standard.object(forKey: "settings.fillMode") as? Int { return min(2, max(0, v)) }
         return UserDefaults.standard.bool(forKey: "settings.aspectFill") ? 1 : 0
     }
-    // 默认 16:9 填满（用户定）：新键 v2 无值一律 16:9，旧键存的原始比例不带过来；
-    // 用户手动改回原始/4:3 后写 v2 持久化，不再被默认顶掉。
+    // 默认原始比例（用户改定，不固定 16:9）：v3 键无值一律原始，
+    // 不带 v2 时期默认 16:9 的残留；手动选 16:9/4:3 后写 v3 持久化。
     static func loadAspect() -> Int {
-        guard let v = UserDefaults.standard.object(forKey: "settings.aspectMode.v2") as? Int
-        else { return 1 }
+        guard let v = UserDefaults.standard.object(forKey: "settings.aspectMode.v3") as? Int
+        else { return 0 }
         return min(2, max(0, v))
     }
     static func save(fill: Int, aspect: Int) {
         UserDefaults.standard.set(fill, forKey: "settings.fillMode")
-        UserDefaults.standard.set(aspect, forKey: "settings.aspectMode.v2")
+        UserDefaults.standard.set(aspect, forKey: "settings.aspectMode.v3")
     }
     // 画面盒：原始比例=整个容器；显式比例（16:9/4:3）真生效填满窗：
     // 按所选比例放大到盖满容器（cover），溢出部分由宿主裁掉、上下左右不留黑边。
@@ -42,6 +42,14 @@ enum PictureMode {
         if fill == 2 { return container } // 拉伸：直接满窗
         let w = max(container.width, container.height * r)
         return CGSize(width: w, height: w / r)
+    }
+    // 渲染缩放：宿主画面层先铺满容器，再按 cover 盒/容器比放大裁切。
+    // 只给画面层设超大 frame 在部分内核表面（Metal/FS）会被内部布局钳回，
+    // 选 16:9 看着没生效；scaleEffect 是真变换，三内核同口径必生效。
+    static func coverScale(container: CGSize, fill: Int, aspect: Int) -> CGSize {
+        guard container.width > 0, container.height > 0 else { return CGSize(width: 1, height: 1) }
+        let b = box(container: container, fill: fill, aspect: aspect)
+        return CGSize(width: b.width / container.width, height: b.height / container.height)
     }
 }
 

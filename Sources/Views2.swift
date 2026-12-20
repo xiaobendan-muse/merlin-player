@@ -4234,8 +4234,9 @@ struct MerlinPlayerView: View {
             GeometryReader { geo in
                 NativePlayerLayerView(coordinator: coordinator)
                     .id(url.absoluteString)
-                    .frame(width: pictureBox(geo.size).width,
-                           height: pictureBox(geo.size).height)
+                    .frame(width: geo.size.width, height: geo.size.height)
+                    .scaleEffect(x: PictureMode.coverScale(container: geo.size, fill: coordinator.fillMode, aspect: coordinator.aspectMode).width,
+                                 y: PictureMode.coverScale(container: geo.size, fill: coordinator.fillMode, aspect: coordinator.aspectMode).height)
                     .rotationEffect(.degrees(Double(videoRotation)))
                     .position(x: geo.size.width / 2, y: geo.size.height / 2)
             }

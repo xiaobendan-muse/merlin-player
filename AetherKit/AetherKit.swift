@@ -286,10 +286,11 @@ struct AetherTrialView: View {
                     // （进度照走、控件照显）。方向翻转只重建画面层视图、
                     // 引擎与进度不动，画面层重新挂载恢复出图。
                     .id(geo.size.width > geo.size.height ? "aether-surface-land" : "aether-surface-port")
-                    .frame(width: PictureMode.box(container: geo.size, fill: fillMode, aspect: aspectMode).width,
-                           height: PictureMode.box(container: geo.size, fill: fillMode, aspect: aspectMode).height)
-                    .scaleEffect(x: pictureScale(container: geo.size, engine: engine).x,
-                                 y: pictureScale(container: geo.size, engine: engine).y)
+                    .frame(width: geo.size.width, height: geo.size.height)
+                    .scaleEffect(x: pictureScale(container: geo.size, engine: engine).x
+                                    * PictureMode.coverScale(container: geo.size, fill: fillMode, aspect: aspectMode).width,
+                                 y: pictureScale(container: geo.size, engine: engine).y
+                                    * PictureMode.coverScale(container: geo.size, fill: fillMode, aspect: aspectMode).height)
                     .position(x: geo.size.width / 2, y: geo.size.height / 2)
                     .frame(width: geo.size.width, height: geo.size.height)
                     .clipped()
@@ -1667,18 +1668,17 @@ struct AetherTrialView: View {
     private func pictureScale(container: CGSize, engine: AetherEngine) -> (x: CGFloat, y: CGFloat) {
         guard engine.nativePlayerLayer == nil, container.width > 0, container.height > 0
         else { return (1, 1) }
-        let box = PictureMode.box(container: container, fill: fillMode, aspect: aspectMode)
         let videoAspect: CGFloat = videoSize.width > 0 && videoSize.height > 0
             ? videoSize.width / videoSize.height : 16.0 / 9.0
-        // 内容适配进盒后的尺寸
-        var cw = box.width, ch = cw / videoAspect
-        if ch > box.height { ch = box.height; cw = ch * videoAspect }
+        // 内容适配进容器后的尺寸（显式比例的 cover 放大由 coverScale 另乘）
+        var cw = container.width, ch = cw / videoAspect
+        if ch > container.height { ch = container.height; cw = ch * videoAspect }
         guard cw > 0, ch > 0 else { return (1, 1) }
         if aspectMode != 0 || fillMode == 2 {
-            return (box.width / cw, box.height / ch)
+            return (container.width / cw, container.height / ch)
         }
         if fillMode == 1 {
-            let s = min(2, max(box.width / cw, box.height / ch))
+            let s = min(2, max(container.width / cw, container.height / ch))
             return (s, s)
         }
         return (1, 1)

@@ -317,10 +317,9 @@ private struct FSPlayerTrialView: View {
         FSPlayerSurface(holder: holder, url: url, headers: headers, isLive: isLive, startAt: startAt,
                         size: CGSize(width: width, height: height), decryptKey: decryptKey)
             .id(reloadTick)
-            .frame(width: PictureMode.box(container: CGSize(width: width, height: height),
-                                           fill: fillMode, aspect: aspectMode).width,
-                   height: PictureMode.box(container: CGSize(width: width, height: height),
-                                            fill: fillMode, aspect: aspectMode).height)
+            .frame(width: width, height: height)
+            .scaleEffect(x: PictureMode.coverScale(container: CGSize(width: width, height: height), fill: fillMode, aspect: aspectMode).width,
+                         y: PictureMode.coverScale(container: CGSize(width: width, height: height), fill: fillMode, aspect: aspectMode).height)
             .position(x: width / 2, y: height / 2)
             .frame(width: width, height: height)
             .clipped()
