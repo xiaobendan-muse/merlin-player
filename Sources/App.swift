@@ -419,7 +419,7 @@ enum DetailTextCleaner {
             }
             t = body
         }
-        t = t.replacingOccurrences(of: "\s+", with: " ",
+        t = t.replacingOccurrences(of: "\\s+", with: " ",
                                    options: .regularExpression)
             .trimmingCharacters(in: .whitespaces)
         // 正文自重复（后半与前半相同）只留一份
@@ -1312,7 +1312,7 @@ struct DetailView: View {
                         Color.black.opacity(playerFullscreen ? 1 : 0)
                         VStack(spacing: 0) {
                             Color.clear.frame(height: !playerFullscreen
-                                              ? safeTop + playerHeight : 0)
+                                              ? max(safeTop - 11, 44) + playerHeight : 0)
                             ScrollView {
                                 VStack(alignment: .leading, spacing: 20) {
                                     VStack(alignment: .leading, spacing: 20) {
@@ -1346,12 +1346,12 @@ struct DetailView: View {
                             header(detail, containerSize: geo.size)
                                 // 贴边全宽；全屏外框即整屏，同一实例只改 frame
                                 .frame(width: geo.size.width, height: playerHeight)
-                                .padding(.top, playerFullscreen ? 0 : safeTop)
+                                .padding(.top, playerFullscreen ? 0 : max(safeTop - 11, 44))
                         }
                     }
                     .background(alignment: .top) {
                         Color.black.frame(height: !playerFullscreen
-                                          ? safeTop + playerHeight : 0)
+                                          ? max(safeTop - 11, 44) + playerHeight : 0)
                     }
                     .overlay(alignment: .topLeading) {
                         if !playerFullscreen {

@@ -1207,7 +1207,7 @@ struct TMDBDetailView: View {
             ZStack(alignment: .top) {
                 Color.black.opacity(playerFullscreen ? 1 : 0)
                 VStack(spacing: 0) {
-                    Color.clear.frame(height: playerFullscreen ? 0 : safeTop + playerHeight)
+                    Color.clear.frame(height: playerFullscreen ? 0 : max(safeTop - 11, 44) + playerHeight)
                     ScrollView {
                         VStack(alignment: .leading, spacing: 20) {
                             VStack(alignment: .leading, spacing: 6) {
@@ -1408,10 +1408,10 @@ struct TMDBDetailView: View {
                 }
                 tmdbWindow
                     .frame(width: geo.size.width, height: playerHeight)
-                    .padding(.top, playerFullscreen ? 0 : safeTop)
+                    .padding(.top, playerFullscreen ? 0 : max(safeTop - 11, 44))
             }
             .background(alignment: .top) {
-                Color.black.frame(height: playerFullscreen ? 0 : safeTop + playerHeight)
+                Color.black.frame(height: playerFullscreen ? 0 : max(safeTop - 11, 44) + playerHeight)
             }
             .overlay(alignment: .topLeading) {
                 if !playerFullscreen {
@@ -3176,7 +3176,7 @@ struct EmbyDetailView: View {
             ZStack(alignment: .top) {
                 Color.black.opacity(playerFullscreen ? 1 : 0)
                 VStack(spacing: 0) {
-                    Color.clear.frame(height: playerFullscreen ? 0 : safeTop + playerHeight)
+                    Color.clear.frame(height: playerFullscreen ? 0 : max(safeTop - 11, 44) + playerHeight)
                     ScrollView {
                         VStack(alignment: .leading, spacing: 20) {
                             VStack(alignment: .leading, spacing: 6) {
@@ -3321,10 +3321,10 @@ struct EmbyDetailView: View {
                 }
                 embyWindow
                     .frame(width: geo.size.width, height: playerHeight)
-                    .padding(.top, playerFullscreen ? 0 : safeTop)
+                    .padding(.top, playerFullscreen ? 0 : max(safeTop - 11, 44))
             }
             .background(alignment: .top) {
-                Color.black.frame(height: playerFullscreen ? 0 : safeTop + playerHeight)
+                Color.black.frame(height: playerFullscreen ? 0 : max(safeTop - 11, 44) + playerHeight)
             }
             .overlay(alignment: .topLeading) {
                 if !playerFullscreen {
