@@ -242,6 +242,49 @@ struct SubscriptionDetailView: View {
     @State private var moduleHealth: [String: ModuleProbe] = [:]
     @State private var detecting = false
     @State private var detectTask: Task<Void, Never>?
+    @State private var healthCheckedAt: Date?
+    @State private var healthLoaded = false
+
+    // 检测结果持久化：状态+原因+时间落盘，重进回显上次结果不许清零
+    private struct HealthEntry: Codable {
+        var ok: Bool
+        var reason: String?
+        var at: Double
+    }
+    private var healthKey: String { "moduleHealth.v1.\(recordId)" }
+    private func loadHealth() {
+        guard !healthLoaded else { return }
+        healthLoaded = true
+        guard let data = UserDefaults.standard.data(forKey: healthKey),
+              let entries = try? JSONDecoder().decode([String: HealthEntry].self,
+                                                       from: data)
+        else { return }
+        for (id, e) in entries {
+            moduleHealth[id] = e.ok ? .ok : .bad(e.reason ?? "异常")
+        }
+        if let latest = entries.values.map(\.at).max() {
+            healthCheckedAt = Date(timeIntervalSince1970: latest)
+        }
+    }
+    private func saveHealth() {
+        var entries: [String: HealthEntry] = [:]
+        if let data = UserDefaults.standard.data(forKey: healthKey),
+           let old = try? JSONDecoder().decode([String: HealthEntry].self, from: data) {
+            entries = old
+        }
+        let now = Date().timeIntervalSince1970
+        for (id, probe) in moduleHealth {
+            switch probe {
+            case .ok: entries[id] = HealthEntry(ok: true, reason: nil, at: now)
+            case .bad(let r): entries[id] = HealthEntry(ok: false, reason: r, at: now)
+            case .checking: break
+            }
+        }
+        if let data = try? JSONEncoder().encode(entries) {
+            UserDefaults.standard.set(data, forKey: healthKey)
+        }
+        healthCheckedAt = Date()
+    }
 
     private var record: SubscriptionRecord? {
         store.subscriptions.first { $0.id == recordId }
@@ -257,6 +300,7 @@ struct SubscriptionDetailView: View {
                 }
             }
             .background(Theme.bg)
+            .onAppear { loadHealth() }
             .navigationTitle(record?.name ?? "订阅")
             .navigationBarTitleDisplayMode(.inline)
         }
@@ -454,6 +498,10 @@ struct SubscriptionDetailView: View {
             }
             .font(.caption)
             .lineLimit(1)
+            if let healthCheckedAt, !detecting {
+                Text("上次检测 \(healthCheckedAt.formatted(date: .abbreviated, time: .shortened))")
+                    .font(.caption2).foregroundStyle(.secondary)
+            }
         }
         .padding(16)
         .background(Theme.card, in: RoundedRectangle(cornerRadius: Theme.Radius.xl))
@@ -480,6 +528,7 @@ struct SubscriptionDetailView: View {
                     running -= 1
                     if Task.isCancelled { group.cancelAll(); break }
                     moduleHealth[id] = result
+                    saveHealth()
                     addNext()
                 }
             }

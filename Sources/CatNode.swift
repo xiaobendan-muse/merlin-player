@@ -27,10 +27,10 @@ final class CatNode: ObservableObject {
     static let base = "http://127.0.0.1:9988"
     // F-02：每启动轮换随机令牌，核心路由（非 GET、/config、/website、/spider）
     // 须带 X-Cat-Token 头或 _ct 查询参数；服务只绑 127.0.0.1 并校验 Host。
-    static var token: String {
+    nonisolated static var token: String {
         UserDefaults.standard.string(forKey: "cat.token") ?? ""
     }
-    static func authorize(_ req: inout URLRequest) {
+    nonisolated static func authorize(_ req: inout URLRequest) {
         if !token.isEmpty { req.setValue(token, forHTTPHeaderField: "X-Cat-Token") }
     }
 
