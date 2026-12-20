@@ -12,8 +12,9 @@ struct ModuleHost {
     func call<T: Decodable>(_ entry: String, params: [String: Any], timeout: Double = 90,
                             forceRefresh: Bool = false) async throws -> T {
         if isPython {
+            // py 入口超时封顶 30 秒（串行解释器，拖太久整条队列堵死）
             return try await PythonModuleHost(module: module)
-                .call(entry, params: params, timeout: timeout)
+                .call(entry, params: params, timeout: min(timeout, 30))
         }
         return try await JSModuleHost(module: module)
             .call(entry, params: params, timeout: timeout, forceRefresh: forceRefresh)
@@ -75,10 +76,11 @@ final class PythonModuleHost {
     }
 
     func call<T: Decodable>(_ entry: String, params: [String: Any],
-                            timeout: Double = 90) async throws -> T {
+                            timeout: Double = 30) async throws -> T {
         var json = try await run(entry: entry, params: params, timeout: timeout)
         if entry == "resolve" {
             json = try await rewriteProxyURLs(json)
+            json = await sniffParsePage(json)
         }
         guard let data = json.data(using: .utf8) else {
             throw JSError.message("Python 源返回为空")
@@ -116,7 +118,7 @@ final class PythonModuleHost {
     /// localProxy 原始调用（回环代理服务器用）：status/mime/body/headers
     func localProxy(params: [String: Any]) async throws
         -> (status: Int, mime: String, body: Data, headers: [String: String]) {
-        let json = try await run(entry: "__proxy", params: params, timeout: 60)
+        let json = try await run(entry: "__proxy", params: params, timeout: 30)
         let obj = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any] ?? [:]
         let status = (obj["status"] as? NSNumber)?.intValue ?? 200
         let mime = obj["mimeType"] as? String ?? "application/octet-stream"
@@ -126,6 +128,69 @@ final class PythonModuleHost {
             for (k, v) in raw { headers[k] = "\(v)" }
         }
         return (status, mime, body, headers)
+    }
+
+
+    /// py env 注入：只注入代码里以引号字面量引用过的键（同 JS 声明口径，
+    /// 不把全部网盘 Cookie 塞给任意源）；值取 env.custom.<key>，
+    /// 网盘名回落 cookie.<name>。probe（__meta）不注入，顶层代码拿不到凭据。
+    private func referencedEnv(entry: String) -> [String: String] {
+        guard entry != "__meta" else { return [:] }
+        var out: [String: String] = [:]
+        let keys = UserDefaults.standard.stringArray(forKey: "env.customKeys") ?? []
+        for key in keys where module.code.contains("\"\(key)\"")
+            || module.code.contains("'\(key)'") {
+            if let v = SecureStore.get("env.custom.\(key)"), !v.isEmpty {
+                out[key] = v
+            }
+        }
+        for name in ["uc", "xunlei", "quark", "baidu", "aliyun", "pan115",
+                     "pan123", "tianyi", "woniu", "pikpak"] where out[name] == nil
+            && (module.code.contains("\"\(name)\"")
+                || module.code.contains("'\(name)'")) {
+            if let v = SecureStore.get("cookie.\(name)"), !v.isEmpty {
+                out[name] = v
+            }
+        }
+        return out
+    }
+
+    /// parse=1 嗅探：url 是播放页不是流，拉页抠 m3u8/mp4 直链；
+    /// 抠不到保留原样（下游仍按 parse=1 显形，不假装直链）。
+    private func sniffParsePage(_ json: String) async -> String {
+        guard var obj = (try? JSONSerialization.jsonObject(
+                with: Data(json.utf8))) as? [String: Any],
+              let parse = obj["parse"] as? String, parse == "1",
+              let page = obj["url"] as? String,
+              let pageURL = URL(string: page),
+              pageURL.scheme?.hasPrefix("http") == true else { return json }
+        var req = URLRequest(url: pageURL, timeoutInterval: 15)
+        req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) "
+                     + "AppleWebKit/605.1.15", forHTTPHeaderField: "User-Agent")
+        if let headers = obj["headers"] as? [String: Any] {
+            for (k, v) in headers { req.setValue("\(v)", forHTTPHeaderField: k) }
+        }
+        guard let (data, _) = try? await URLSession.shared.data(for: req),
+              let html = String(data: data, encoding: .utf8) else { return json }
+        let text = html.replacingOccurrences(of: "\\/", with: "/")
+            .replacingOccurrences(of: "\\u0026", with: "&")
+        let pattern = #"https?://[^\s"'<>\\]+?\.(?:m3u8|mp4)(?:\?[^\s"'<>\\]*)?"#
+        guard let re = try? NSRegularExpression(pattern: pattern) else { return json }
+        let range = NSRange(text.startIndex..., in: text)
+        let found = re.matches(in: text, range: range).compactMap {
+            Range($0.range, in: text).map { String(text[$0]) }
+        }
+        guard let stream = found.first(where: { $0.contains(".m3u8") })
+                ?? found.first else { return json }
+        obj["url"] = stream
+        obj["parse"] = "0"
+        if stream.contains(".m3u8") { obj["format"] = "hls" }
+        var headers = obj["headers"] as? [String: Any] ?? [:]
+        if headers["Referer"] == nil { headers["Referer"] = page }
+        obj["headers"] = headers
+        guard let out = try? JSONSerialization.data(withJSONObject: obj),
+              let text2 = String(data: out, encoding: .utf8) else { return json }
+        return text2
     }
 
     private func rewriteProxyURLs(_ json: String) async throws -> String {
@@ -167,6 +232,7 @@ final class PythonModuleHost {
             "params": params,
             "ext": ext,
             "nameHint": module.name,
+            "env": referencedEnv(entry: entry),
         ]
         guard let payloadData = try? JSONSerialization.data(withJSONObject: payload),
               let payloadJSON = String(data: payloadData, encoding: .utf8) else {

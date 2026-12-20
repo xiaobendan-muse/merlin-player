@@ -7,6 +7,7 @@ import hashlib
 import html as _html
 import inspect
 import json
+import os
 import re
 import sys
 import traceback
@@ -639,6 +640,9 @@ def _proxy(spider, params):
             "headers": {str(k): str(v) for k, v in headers.items()}}
 
 
+_injected_env_keys = []
+
+
 def __feng_call(payload_json):
     try:
         payload = json.loads(payload_json)
@@ -667,6 +671,15 @@ def __feng_call(payload_json):
             result = {"name": name or payload.get("nameHint") or "Python 源",
                       "capabilities": caps}
             return json.dumps({"ok": True, "result": result}, ensure_ascii=False)
+        # env 注入（init 前、顶层加载后）：只含宿主按代码引用筛过的键；
+        # 上一源注入的键先清，防串源
+        global _injected_env_keys
+        for _k in _injected_env_keys:
+            os.environ.pop(_k, None)
+        _env = payload.get("env") or {}
+        for _k, _v in _env.items():
+            os.environ[str(_k)] = str(_v)
+        _injected_env_keys = [str(_k) for _k in _env]
         _ensure_init(entry, payload)
         if op == "home":
             result = _home(spider, payload)

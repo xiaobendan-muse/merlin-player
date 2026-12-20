@@ -186,8 +186,8 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.feng.player
-        MARKETING_VERSION: "0.3.88"
-        CURRENT_PROJECT_VERSION: "88"
+        MARKETING_VERSION: "0.3.89"
+        CURRENT_PROJECT_VERSION: "89"
         SWIFT_VERSION: "5.0"
         SWIFT_OBJC_BRIDGING_HEADER: Sources/BridgingHeader.h
         ENABLE_BITCODE: NO
