@@ -525,9 +525,19 @@ final class NativePlayerCoordinator: NSObject, ObservableObject, AVPictureInPict
             if end > 0 { clamped = min(clamped, max(0, end - 1)) }
         }
         let target = CMTime(seconds: clamped, preferredTimescale: 600)
+        // seek 前加大前向缓冲（至少 60 秒），拖后不因缓冲不足定住
+        if let item = player.currentItem {
+            item.preferredForwardBufferDuration = min(120, max(item.preferredForwardBufferDuration, 60))
+        }
         // 容差 0.5 秒:零容差在 HLS 上要等关键帧精确落点,拖动/快进明显卡顿;0.5 秒内误差无感
         let tolerance = CMTime(seconds: 0.5, preferredTimescale: 600)
-        player.seek(to: target, toleranceBefore: tolerance, toleranceAfter: tolerance)
+        let resume = wantsPlayback
+        player.seek(to: target, toleranceBefore: tolerance, toleranceAfter: tolerance) { [weak self] _ in
+            Task { @MainActor in
+                // 拖后恢复播放：seek 落地后若原本在播就 play，不定在暂停帧
+                if resume, self?.wantsPlayback == true { self?.play() }
+            }
+        }
         currentTime = max(0, Int(clamped))
     }
 

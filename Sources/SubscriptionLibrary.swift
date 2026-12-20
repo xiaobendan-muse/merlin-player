@@ -388,7 +388,7 @@ struct SubscriptionDetailView: View {
         .task { await store.probeSubscription(record) }
         .onDisappear { detectTask?.cancel() }
         .fullScreenCover(item: $configModule) { module in
-            ModuleConfigView(module: module).fullScreenBack()
+            ModuleConfigView(module: module).fullScreenBack(floating: false)
         }
         .confirmationDialog(
             "删除订阅「\(record.name)」？",

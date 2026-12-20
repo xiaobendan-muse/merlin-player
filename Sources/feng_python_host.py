@@ -387,8 +387,108 @@ def _install_crypto():
         root.Cipher, root.Util = cipher, util
 
 
+
+# ---------- pyquery 垫片（bs4 选择器面，常用 API） ----------
+class _PyQuery:
+    def __init__(self, arg=None, _els=None):
+        if _els is not None:
+            self._els = list(_els)
+        elif arg is None:
+            self._els = []
+        elif isinstance(arg, _PyQuery):
+            self._els = list(arg._els)
+        elif isinstance(arg, (list, tuple)):
+            self._els = list(arg)
+        elif hasattr(arg, "select"):
+            self._els = [arg]
+        else:
+            from bs4 import BeautifulSoup
+            self._els = [BeautifulSoup(str(arg), "html.parser")]
+    def __call__(self, selector=None):
+        if not selector:
+            return _PyQuery(_els=self._els)
+        out = []
+        for el in self._els:
+            try:
+                out.extend(el.select(selector))
+            except Exception:
+                pass
+        return _PyQuery(_els=out)
+    def __len__(self):
+        return len(self._els)
+    def __iter__(self):
+        return iter([_PyQuery(_els=[e]) for e in self._els])
+    def __bool__(self):
+        return bool(self._els)
+    @property
+    def length(self):
+        return len(self._els)
+    def items(self, selector=None):
+        q = self(selector) if selector else self
+        return iter([_PyQuery(_els=[e]) for e in q._els])
+    def text(self):
+        return " ".join(e.get_text(" ", strip=True) for e in self._els
+                        if hasattr(e, "get_text")).strip()
+    def html(self):
+        if not self._els:
+            return None
+        e = self._els[0]
+        return "".join(str(c) for c in e.contents) if hasattr(e, "contents") else str(e)
+    def attr(self, name, value=None):
+        if value is not None:
+            for e in self._els:
+                if hasattr(e, "__setitem__"):
+                    e[name] = value
+            return self
+        if not self._els:
+            return None
+        v = self._els[0].get(name) if hasattr(self._els[0], "get") else None
+        return " ".join(v) if isinstance(v, list) else v
+    def find(self, selector):
+        return self(selector)
+    def children(self, selector=None):
+        out = []
+        for e in self._els:
+            kids = [c for c in getattr(e, "children", []) if getattr(c, "name", None)]
+            out.extend(kids)
+        q = _PyQuery(_els=out)
+        return q(selector) if selector else q
+    def parent(self):
+        return _PyQuery(_els=[e.parent for e in self._els if getattr(e, "parent", None)])
+    def eq(self, i):
+        return _PyQuery(_els=self._els[i:i + 1] if i >= 0 else self._els[i:i + 1 or None])
+    def first(self):
+        return self.eq(0)
+    def last(self):
+        return _PyQuery(_els=self._els[-1:])
+    def remove(self):
+        for e in self._els:
+            if hasattr(e, "decompose"):
+                e.decompose()
+        return self
+    def each(self, fn):
+        for i, q in enumerate(self.items()):
+            fn(i, q)
+        return self
+    def __str__(self):
+        return "".join(str(e) for e in self._els)
+
+
+def _install_pyquery():
+    try:
+        import pyquery  # noqa
+        return
+    except Exception:
+        pass
+    m = types.ModuleType("pyquery")
+    m.PyQuery = _PyQuery
+    m.__all__ = ["PyQuery"]
+    sys.modules["pyquery"] = m
+
+
 _install_base_module()
 _install_crypto()
+_install_pyquery()
 
 
 def _load_spider(payload):
@@ -646,6 +746,17 @@ _injected_env_keys = []
 def __feng_call(payload_json):
     try:
         payload = json.loads(payload_json)
+        # env 先清后注、再 load：上一源 Cookie 不许被新源顶层代码读走；
+        # __meta 不注入（只清旧）。本源 env 在 load 前注入，顶层可读自己那份。
+        global _injected_env_keys
+        for _k in _injected_env_keys:
+            os.environ.pop(_k, None)
+        _injected_env_keys = []
+        if payload.get("entry") != "__meta":
+            _env = payload.get("env") or {}
+            for _k, _v in _env.items():
+                os.environ[str(_k)] = str(_v)
+            _injected_env_keys = [str(_k) for _k in _env]
         entry = _load_spider(payload)
         spider = entry["spider"]
         op = payload["entry"]
@@ -671,15 +782,6 @@ def __feng_call(payload_json):
             result = {"name": name or payload.get("nameHint") or "Python 源",
                       "capabilities": caps}
             return json.dumps({"ok": True, "result": result}, ensure_ascii=False)
-        # env 注入（init 前、顶层加载后）：只含宿主按代码引用筛过的键；
-        # 上一源注入的键先清，防串源
-        global _injected_env_keys
-        for _k in _injected_env_keys:
-            os.environ.pop(_k, None)
-        _env = payload.get("env") or {}
-        for _k, _v in _env.items():
-            os.environ[str(_k)] = str(_v)
-        _injected_env_keys = [str(_k) for _k in _env]
         _ensure_init(entry, payload)
         if op == "home":
             result = _home(spider, payload)

@@ -996,7 +996,11 @@ struct AetherTrialView: View {
                     }
                     .onEnded { _ in
                         if let target = scrubTime, let engine {
-                            Task { await engine.seek(to: target) }
+                            let resume = wantsPlayback
+                            Task {
+                                await engine.seek(to: target)
+                                if resume { engine.play() }
+                            }
                         }
                         scrubTime = nil
                         scrubbing = false

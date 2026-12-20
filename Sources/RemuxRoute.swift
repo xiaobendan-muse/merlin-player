@@ -1890,6 +1890,8 @@ struct RemuxPlayerView: View {
     let title: String
     // 弹幕在宿主 controller，本页只透传入口/信息/时钟
     var danmakuInfoText: String = "关"
+    var danmakuOn: Bool = true
+    var onToggleDanmaku: ((Bool) -> Void)? = nil
     var onOpenDanmakuPanel: (() -> Void)? = nil
     var onTime: ((Double) -> Void)? = nil
     var onPlayingChange: ((Bool) -> Void)? = nil
@@ -2015,6 +2017,8 @@ struct RemuxPlayerView: View {
             headers: [:],
             title: title,
             danmakuInfoText: danmakuInfoText,
+            danmakuOn: danmakuOn,
+            onToggleDanmaku: onToggleDanmaku,
             onOpenDanmakuPanel: onOpenDanmakuPanel,
             onTime: { t in lastPlayerTime = t; onTime?(t) },
             onPlayingChange: onPlayingChange,

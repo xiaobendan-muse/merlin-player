@@ -1127,6 +1127,8 @@ private struct FSPlayerTrialView: View {
     private func seek(to target: Double) {
         guard !isLive else { return }
         holder.player?.currentPlaybackTime = max(0, target)
+        // 拖后恢复播放，不定在暂停帧
+        if wantsPlayback { holder.player?.play(); playing = true; onPlayingChange(true) }
         pos = max(0, target)
         lastWatchPos = pos
         lastPosAdvance = Date()

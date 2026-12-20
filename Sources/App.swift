@@ -296,21 +296,25 @@ struct UnifiedDetailWindow: View {
 
 // 全屏页统一返回：fullScreenCover 无系统返回/下滑关闭，左上悬浮返回钮
 struct FullScreenBackModifier: ViewModifier {
+    // 页内已有取消/关闭/完成工具栏时 floating=false，只留那一个；
+    // 无自带出口的页才叠悬浮返回。系统返回一律藏，防双钮重叠。
+    var floating = true
     @Environment(\.dismiss) private var dismiss
     func body(content: Content) -> some View {
-        // 只留自绘返回钮：藏系统返回，防源页两个返回钮重叠（全仓 fullScreenBack 同口径）
         content.navigationBarBackButtonHidden(true)
         .overlay(alignment: .topLeading) {
+            if floating {
             // 安全区已让出状态栏，top 只留 8 与导航行对齐；旧版再加 54
             // 把钮压到卡片上被遮。zIndex 保钮恒在内容之上可点。
             FloatingBackButton { dismiss() }
                 .padding(.leading, 12).padding(.top, 8)
                 .zIndex(10)
+            }
         }
     }
 }
 extension View {
-    func fullScreenBack() -> some View { modifier(FullScreenBackModifier()) }
+    func fullScreenBack(floating: Bool = true) -> some View { modifier(FullScreenBackModifier(floating: floating)) }
 }
 
 // 播放页阶段加载：黑底+顶栏叉立即显可点+中央菊花+阶段文案（不显标题）；
@@ -449,6 +453,7 @@ struct ImportView: View {
     @State private var showFile = false
     @State private var pasteText = ""
     @State private var result: String?
+    @State private var pendingClipboard: (kind: String, text: String)? = nil
 
     var body: some View {
         NavigationStack {
@@ -523,6 +528,20 @@ struct ImportView: View {
                     Button(result == nil ? "取消" : "完成") { dismiss() }
                 }
             }
+            .confirmationDialog("导入剪贴板内容？",
+                                isPresented: Binding(get: { pendingClipboard != nil },
+                                                     set: { if !$0 { pendingClipboard = nil } }),
+                                titleVisibility: .visible) {
+                Button("导入") {
+                    if let p = pendingClipboard {
+                        pendingClipboard = nil
+                        Task { await confirmClipboard(p) }
+                    }
+                }
+                Button("取消", role: .cancel) { pendingClipboard = nil }
+            } message: {
+                Text(pendingClipboard.map { "\($0.kind)：\(String($0.text.prefix(120)))" } ?? "")
+            }
             .sheet(isPresented: $showFile) {
                 DocumentPicker { url in
                     Task { await importFile(url) }
@@ -540,30 +559,37 @@ struct ImportView: View {
         busy = false
     }
     private func importClipboard() async {
-        // 一键识别（Marco 形态）：链接优先，其次订阅清单 JSON / 模块代码；
-        // 只在点按时读剪贴板，不自动读（免系统粘贴提示打扰）。
+        // 一键识别：清单/代码判定在链接抽取之前（真实 .hawk 清单里全是链接，
+        // 先抽链接会把清单误成首个模块直链）；识别后先预览确认再下载/执行。
         guard let raw = UIPasteboard.general.string,
               !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             error = "剪贴板是空的，先复制订阅链接或清单再点"
-            return
-        }
-        if let range = raw.range(of: #"https?://[^\s"'<>]+"#, options: .regularExpression) {
-            var link = String(raw[range])
-            while let last = link.last, ").,，。；;]】".contains(last) { link.removeLast() }
-            urlText = link
-            await importURL()
             return
         }
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         let looksLikeManifest = text.hasPrefix("{") || text.hasPrefix("[")
         let looksLikeCode = text.contains("export default") || text.contains("module.exports")
             || text.contains("apiVersion") || text.contains("class Spider")
-        guard looksLikeManifest || looksLikeCode else {
-            error = "剪贴板里没认出订阅链接、清单或模块代码"
+        if looksLikeManifest || looksLikeCode {
+            pendingClipboard = (looksLikeManifest ? "订阅清单" : "模块代码", raw)
             return
         }
-        pasteText = raw
-        await importPaste()
+        if let range = raw.range(of: #"https?://[^\s"'<>]+"#, options: .regularExpression) {
+            var link = String(raw[range])
+            while let last = link.last, ").,，。；;]】".contains(last) { link.removeLast() }
+            pendingClipboard = ("链接", link)
+            return
+        }
+        error = "剪贴板里没认出订阅链接、清单或模块代码"
+    }
+    private func confirmClipboard(_ p: (kind: String, text: String)) async {
+        if p.kind == "链接" {
+            urlText = p.text
+            await importURL()
+        } else {
+            pasteText = p.text
+            await importPaste()
+        }
     }
     private func importPaste() async {
         busy = true; error = nil; result = nil
@@ -1596,13 +1622,13 @@ struct DetailView: View {
             if seasons.count > 1 {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
-                        Button("全部") { seasonFilter = nil }
+                        Button("全部") { seasonFilter = nil; episodeGroup = nil }
                             .font(.subheadline.weight(seasonFilter == nil ? .bold : .regular))
                             .padding(.horizontal, 14).padding(.vertical, 7)
                             .background(seasonFilter == nil ? AnyShapeStyle(Theme.accent) : AnyShapeStyle(Theme.card), in: Capsule())
                             .foregroundStyle(seasonFilter == nil ? .white : .primary)
                         ForEach(seasons, id: \.self) { sn in
-                            Button("第\(sn)季") { seasonFilter = sn }
+                            Button("第\(sn)季") { seasonFilter = sn; episodeGroup = nil }
                                 .font(.subheadline.weight(seasonFilter == sn ? .bold : .regular))
                                 .padding(.horizontal, 14).padding(.vertical, 7)
                                 .background(seasonFilter == sn ? AnyShapeStyle(Theme.accent) : AnyShapeStyle(Theme.card), in: Capsule())
@@ -1612,6 +1638,8 @@ struct DetailView: View {
                 }
             }
             EpisodeRangeBar(total: epCount, current: episodeIndex, selected: $episodeGroup)
+                .onChange(of: sourceIndex) { _, _ in episodeGroup = nil }
+                .onChange(of: item.id) { _, _ in episodeGroup = nil; seasonFilter = nil }
             if d.sources.count > 1 {
                 sourceChips(d)
             }
@@ -2322,6 +2350,8 @@ struct PlayerPage: View {
                                         audioHeaders: resolved?.audio?.headers ?? [:],
                                         title: "\(detail.title) · \(episode.name)",
                                         danmakuInfoText: danmakuInfoText,
+                                        danmakuOn: danmaku.isOn,
+                                        onToggleDanmaku: { danmaku.isOn = $0 },
                                         onOpenDanmakuPanel: { showDanmakuPanel = true },
                                         onTime: { [key = progressKey] t in aetherTime = t; aetherTimeKey = key },
                                         onPlayingChange: { danmakuPlaying = $0 },
@@ -2517,6 +2547,8 @@ struct PlayerPage: View {
                     MerlinPlayerView(url: url, headers: currentHeaders,
                                       title: "\(detail.title) · \(episode.name)",
                                       danmakuInfoText: danmakuInfoText,
+                                      danmakuOn: danmaku.isOn,
+                                      onToggleDanmaku: { danmaku.isOn = $0 },
                                       onOpenDanmakuPanel: { showDanmakuPanel = true },
                                       onTime: { [key = progressKey] t in aetherTime = t; aetherTimeKey = key },
                                         onPlayingChange: { danmakuPlaying = $0 },

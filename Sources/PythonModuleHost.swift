@@ -55,6 +55,11 @@ final class PythonModuleHost {
     init(module: JSModule) { self.module = module }
 
     private static let queue = DispatchQueue(label: "feng.python.host")
+    // 熔断：连续超时计数（锁保护）；达阈值后新调用快速失败显形，
+    // 不再往堵死的串行队列里排队。已在跑的 CPython 调用无法硬终止。
+    private static let breakerLock = NSLock()
+    private static var consecutiveTimeouts = 0
+    private static var breakerUntil = Date.distantPast
     private static var bootstrap: String? = {
         guard let url = Bundle.main.url(forResource: "feng_python_host",
                                         withExtension: "py"),
@@ -239,6 +244,12 @@ final class PythonModuleHost {
             throw JSError.message("Python 调用参数序列化失败")
         }
         let moduleName = module.name
+        Self.breakerLock.lock()
+        let breakerOpen = Date() < Self.breakerUntil
+        Self.breakerLock.unlock()
+        if breakerOpen {
+            throw JSError.message("Python 宿主熔断中（连续超时，解释器可能被某源堵死）；稍后再试，仍不行杀 App 重开")
+        }
         return try await withCheckedThrowingContinuation { cont in
             let lock = NSLock()
             var finished = false
@@ -250,6 +261,9 @@ final class PythonModuleHost {
                 cont.resume(with: result)
             }
             Self.queue.async {
+                // 排队期间已超时放弃的任务不真执行，防僵尸调用堵队列
+                lock.lock(); let alreadyDone = finished; lock.unlock()
+                if alreadyDone { return }
                 var error: NSString?
                 let raw = FengPythonCall(bootstrap, payloadJSON, &error)
                 guard let raw else {
@@ -264,6 +278,7 @@ final class PythonModuleHost {
                     return
                 }
                 if ok {
+                    Self.breakerLock.lock(); Self.consecutiveTimeouts = 0; Self.breakerLock.unlock()
                     let result = obj["result"] ?? NSNull()
                     if let data = try? JSONSerialization.data(
                             withJSONObject: result, options: [.fragmentsAllowed]),
@@ -280,6 +295,16 @@ final class PythonModuleHost {
                 }
             }
             DispatchQueue.global().asyncAfter(deadline: .now() + timeout) {
+                lock.lock(); let alreadyDone = finished; lock.unlock()
+                if !alreadyDone {
+                    Self.breakerLock.lock()
+                    Self.consecutiveTimeouts += 1
+                    if Self.consecutiveTimeouts >= 3 {
+                        Self.breakerUntil = Date().addingTimeInterval(60)
+                        Self.consecutiveTimeouts = 0
+                    }
+                    Self.breakerLock.unlock()
+                }
                 finish(.failure(JSError.message(
                     "Python 源入口超时（\(Int(timeout)) 秒；解释器串行，后续调用要等它跑完）")))
             }

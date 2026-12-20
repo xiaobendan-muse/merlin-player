@@ -586,10 +586,14 @@ struct TMDBImagesResponse: Codable {
 enum QualityBucket {
     static func bucket(_ text: String) -> String {
         let t = text.lowercased()
-        if t.contains("4k") || t.contains("2160") || t.contains("uhd") { return "4K" }
-        if t.contains("1080") || t.contains("蓝光") || t.contains("原盘")
+        func tok(_ p: String) -> Bool {
+            t.range(of: "(?<![a-z0-9])" + p + "(?![a-z0-9])",
+                    options: .regularExpression) != nil
+        }
+        if tok("4k") || tok("2160p?") || tok("uhd") { return "4K" }
+        if tok("1080p?") || t.contains("蓝光") || t.contains("原盘")
             || t.contains("超清") || t.contains("超高清") { return "1080P" }
-        if t.contains("720") || t.contains("高清") { return "720P" }
+        if tok("720p?") || t.contains("高清") { return "720P" }
         return "其他"
     }
     static let order = ["4K", "1080P", "720P", "其他"]
@@ -631,10 +635,11 @@ enum QualityBucket {
         if atmos { out.append("Atmos") }
         else if token("dd\\+") || token("ddp") || token("eac3") || token("e-ac-3") { out.append("DD+") }
         else if token("dts") { out.append("DTS") }
-        if t.contains("7.1") { out.append("7.1") }
-        else if t.contains("5.1") { out.append("5.1") }
+        if t.range(of: "(?<![0-9.])7\\.1(?![0-9])", options: .regularExpression) != nil { out.append("7.1") }
+        else if t.range(of: "(?<![0-9.])5\\.1(?![0-9])", options: .regularExpression) != nil { out.append("5.1") }
         if !dolby, !hdr, token("sdr") { out.append("SDR") }
-        return out
+        var seen = Set<String>()
+        return out.filter { seen.insert($0).inserted }
     }
     // 同画质格式排序键：杜比 > HDR > SDR > 无标记；Atmos 只挂徽标不参与
     static func formatRank(_ text: String) -> Int {
@@ -1223,6 +1228,7 @@ struct TMDBDetailView: View {
                                         Button(s.name ?? "第\(s.season_number)季") {
                                             guard selectedSeason != s.season_number else { return }
                                             selectedSeason = s.season_number
+                                            episodeGroup = nil
                                             selectedEpisode = nil
                                             episodes = []; episodesLoaded = false
                                             Task { await loadEpisodes() }
@@ -3626,6 +3632,8 @@ struct DirectPlayerPage: View {
                 } else if useRemux {
                     RemuxPlayerView(url: url, headers: effectiveHeaders, title: activeTitle,
                                     danmakuInfoText: danmakuInfoText,
+                                    danmakuOn: danmaku.isOn,
+                                    onToggleDanmaku: { danmaku.isOn = $0 },
                                     onOpenDanmakuPanel: { showDanmakuPanel = true },
                                     onTime: { t in aetherTime = t; if t > 1, historyRecordedEp != curEp { recordHistory(ep: curEp) } }, onPlayingChange: { danmakuPlaying = $0 },
                                     autoRouted: fsFailedURL == activeURL, isLive: isLive,
@@ -3781,6 +3789,8 @@ struct DirectPlayerPage: View {
                 MerlinPlayerView(url: url, headers: effectiveHeaders,
                                  title: activeTitle,
                                  danmakuInfoText: danmakuInfoText,
+                                 danmakuOn: danmaku.isOn,
+                                 onToggleDanmaku: { danmaku.isOn = $0 },
                                  onOpenDanmakuPanel: { showDanmakuPanel = true },
                                  onTime: { t in aetherTime = t; if t > 1, historyRecordedEp != curEp { recordHistory(ep: curEp) } }, onPlayingChange: { danmakuPlaying = $0 },
                                  kernel: Binding(get: { displayKernel }, set: { StallMemory.clear(line: stallLine, ifBadKernel: $0); kernel = $0 }),
@@ -4197,6 +4207,8 @@ struct MerlinPlayerView: View {
     let title: String
     // 弹幕状态/面板在宿主 DanmakuController，本页只剩入口回调+信息快照+时钟上报
     var danmakuInfoText: String = "关"
+    var danmakuOn: Bool = true
+    var onToggleDanmaku: ((Bool) -> Void)? = nil
     var onOpenDanmakuPanel: (() -> Void)? = nil
     var onTime: ((Double) -> Void)? = nil
     var onPlayingChange: ((Bool) -> Void)? = nil
@@ -4779,6 +4791,9 @@ struct MerlinPlayerView: View {
                 }
             }
         case "danmaku":
+            Toggle("弹幕开关", isOn: Binding(get: { danmakuOn },
+                                            set: { onToggleDanmaku?($0) }))
+                .foregroundStyle(.white)
             Text(danmakuInfoText).font(.subheadline).foregroundStyle(.white)
         default:
             panelContent(page)
@@ -5321,7 +5336,7 @@ struct AddCatView: View {
                             }
                         }
                 }
-                .fullScreenBack()
+                .fullScreenBack(floating: false)
             }
         }
     }
@@ -5529,7 +5544,7 @@ struct GlobalSearchView: View {
                     }
                 }
             }
-            .fullScreenCover(isPresented: $showSearchScope) { SearchScopeView().fullScreenBack() }
+            .fullScreenCover(isPresented: $showSearchScope) { SearchScopeView().fullScreenBack(floating: false) }
         }
     }
     private func search() async {
