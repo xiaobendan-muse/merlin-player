@@ -229,9 +229,11 @@ final class ModuleStore: ObservableObject {
                 ? URLError.Code(rawValue: ns.code) : nil
         }
         guard let code else { return false }
-        return [.notConnectedToInternet, .cancelled, .dataNotAllowed,
-                .networkConnectionLost,
-                .cannotFindHost, .dnsLookupFailed].contains(code)
+        // DNS 类（cannotFindHost/dnsLookupFailed 含 NXDOMAIN）不在此豁免：
+        // 死订阅域名永远解析不了，豁免=旧绿永久保留。DNS 单独计数升级。
+        // .cancelled 也不豁免推进 probeAt（取消不压住重探）。
+        return [.notConnectedToInternet, .dataNotAllowed,
+                .networkConnectionLost].contains(code)
     }
 
     /// 离线/DNS 豁免时只推进 probeAt（防进页反复探），不改既有
@@ -259,6 +261,25 @@ final class ModuleStore: ObservableObject {
                 advanceProbeAt(id: sub.id)
                 return
             }
+            if let code = (error as? URLError)?.code,
+               code == .cannotFindHost || code == .dnsLookupFailed {
+                // DNS 连续失败：先撤旧绿降未验，满 3 次标红（真离线走上路不计数）
+                if let i = subscriptions.firstIndex(where: { $0.id == sub.id }) {
+                    let n = (subscriptions[i].probeDNSFailCount ?? 0) + 1
+                    subscriptions[i].probeDNSFailCount = n
+                    subscriptions[i].probeAt = Date()
+                    if n >= 3 {
+                        subscriptions[i].probeOK = false
+                        subscriptions[i].probeError = "域名解析失败（连续 \(n) 次，订阅地址可能已失效）"
+                    } else {
+                        subscriptions[i].probeOK = nil
+                        subscriptions[i].probeError = "域名解析失败（连续 \(n) 次）"
+                    }
+                    saveSubscriptions()
+                }
+                return
+            }
+            if (error as? URLError)?.code == .cancelled { return }
             let msg = (error as? URLError)?.code == .timedOut
                 ? "探活超时（10 秒无响应）" : Self.humanImportError(error)
             setProbe(id: sub.id, ok: false, error: msg)
@@ -270,6 +291,7 @@ final class ModuleStore: ObservableObject {
         subscriptions[i].probeAt = Date()
         subscriptions[i].probeOK = ok
         subscriptions[i].probeError = error
+        if ok { subscriptions[i].probeDNSFailCount = 0 }
         saveSubscriptions()
     }
 

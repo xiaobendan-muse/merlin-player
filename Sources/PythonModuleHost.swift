@@ -226,8 +226,10 @@ final class PythonModuleHost {
     // 该集合不转义 &/=，嵌套签名里 %26 解成 & 后被拆成新参数、签名当场作废。
     // 原样串里 %26 仍是值内字符，注册侧按 & 切分才不会误拆。
     private func normalizeLoopback(_ raw: String) async throws -> String? {
-        guard let u = URL(string: raw), let host = u.host,
-              host == "127.0.0.1" || host == "localhost" else { return nil }
+        guard let u = URL(string: raw), let host = u.host?.lowercased(),
+              ["http", "https"].contains(u.scheme?.lowercased() ?? ""),
+              ["127.0.0.1", "localhost", "::1", "0.0.0.0"].contains(host)
+        else { return nil }
         // 原始 query 子串（? 后、# 前）逐字保留，不解码不重编码
         var rawQuery = ""
         if let q = raw.firstIndex(of: "?") {
@@ -237,7 +239,10 @@ final class PythonModuleHost {
         }
         let items = URLComponents(url: u, resolvingAgainstBaseURL: false)?
             .queryItems ?? []
-        let isPyProxy = u.path.contains("proxy")
+        // 收紧误判：路径段须恰为 proxy（/proxyfoo、/myproxy 不算），
+        // 或 query 明确 do=py；普通回环地址不冒充 py 代理
+        let pathSegs = u.path.split(separator: "/").map(String.init)
+        let isPyProxy = pathSegs.contains("proxy")
             || items.contains { $0.name == "do" && $0.value == "py" }
         if isPyProxy {
             // 已带 do=py 不重复拼；无 query 时只给 do=py
@@ -248,8 +253,11 @@ final class PythonModuleHost {
             return try await PythonProxyServer.shared.register(
                 module: module, proxyURL: proxyURL)
         }
+        // 嵌入直链只认清洗/代理形态路径，普通回环页带 url 参数不误抽
+        if pathSegs.contains(where: { ["clean", "m3u8", "play"].contains($0) }) {
         for item in items where ["url", "u", "src"].contains(item.name) {
             if let v = item.value, v.hasPrefix("http") { return v }
+        }
         }
         // 自起 /play 清单：路径段里嵌百分号编码的直链时解出来用；
         // 只有本机 id 的 /play/<id>.m3u8 无从还原（旧端口无服务），
@@ -262,7 +270,7 @@ final class PythonModuleHost {
                 return decoded
             }
         }
-        if segments.first == "play" || u.path.contains("/play") {
+        if segments.first == "play" {
             let tail = segments.dropFirst().joined(separator: "/")
             var q = "do=py&type=play&path=" + tail
             if !rawQuery.isEmpty { q += "&" + rawQuery }

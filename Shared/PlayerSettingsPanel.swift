@@ -180,6 +180,26 @@ enum PlayerPrefs {
             ud.removeObject(forKey: muteAtKey)
         }
     }
+    // PiP 退场补释放：视图退场时 PiP 活跃跳过 release，didStop/teardown
+    // 时若无新视图 claim（owner 仍旧、alive 残留），恢复系统音量防永久无声。
+    // restore 由调用方做（各内核 SystemVolume 不同）；被新页 claim 则不动。
+    static func releaseOrphanStartMute(source: String,
+                                       restore: @escaping @MainActor (Float?) -> Void) {
+        let ud = UserDefaults.standard
+        guard ud.string(forKey: muteSourceKey) == source,
+              ud.string(forKey: muteOwnerKey) != nil,
+              ud.bool(forKey: muteMutedKey) else { return }
+        let age = Date().timeIntervalSince1970 - ud.double(forKey: muteAtKey)
+        // 视图还活着且近期 touch（页内 PiP 停、视图还在）：不抢恢复
+        guard age > 6 else { return }
+        let saved = ud.object(forKey: muteSavedKey) as? Double != nil
+            ? Float(ud.double(forKey: muteSavedKey)) : nil
+        ud.removeObject(forKey: muteOwnerKey)
+        ud.removeObject(forKey: muteAtKey)
+        ud.set(false, forKey: muteAliveKey)
+        ud.set(false, forKey: muteMutedKey)
+        MainActor.assumeIsolated { restore(saved) }
+    }
     // 后台声音：开=进后台不暂停、不自动 PiP；关=维持原自动 PiP/暂停口径
     static var backgroundSound: Bool {
         UserDefaults.standard.object(forKey: "settings.backgroundSound") as? Bool ?? false

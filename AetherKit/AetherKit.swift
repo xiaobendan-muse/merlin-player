@@ -63,7 +63,14 @@ final class AetherPiPSession: NSObject, @preconcurrency AVPictureInPictureContro
             // 绑定名不用 controller：同名 let 会遮蔽属性，令下方 controller = nil 赋给 let 常量编译不过
             guard let current = controller, ObjectIdentifier(current) == cid else { return }
             engine?.pictureInPictureActive = false
-            if !viewAlive { engine?.stop(); controller = nil; engine = nil; sourceID = nil }
+            if !viewAlive {
+                engine?.stop(); controller = nil; engine = nil; sourceID = nil
+                PlayerPrefs.releaseOrphanStartMute(source: "aether") { saved in
+                    if AVAudioSession.sharedInstance().outputVolume <= 0.01 {
+                        AetherSystemVolume.set((saved ?? 0) > 0.01 ? saved! : 0.5)
+                    }
+                }
+            }
         }
     }
     nonisolated func pictureInPictureController(_ c: AVPictureInPictureController, failedToStartPictureInPictureWithError error: Error) {
@@ -81,6 +88,13 @@ final class AetherPiPSession: NSObject, @preconcurrency AVPictureInPictureContro
         }
     }
     func teardown() {
+        if !viewAlive {
+            PlayerPrefs.releaseOrphanStartMute(source: "aether") { saved in
+                if AVAudioSession.sharedInstance().outputVolume <= 0.01 {
+                    AetherSystemVolume.set((saved ?? 0) > 0.01 ? saved! : 0.5)
+                }
+            }
+        }
         pendingStart?.cancel(); pendingStart = nil
         controller?.stopPictureInPicture()
         engine?.pictureInPictureActive = false

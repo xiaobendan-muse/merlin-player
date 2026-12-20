@@ -113,6 +113,22 @@ private final class FSPlayerHolder {
 // PiP 期间视图消失不杀播放器：静态持有，退出 PiP/关闭时释放
 private enum FSPiPSession {
     static var holder: FSPlayerHolder?
+    // 视图退场后小窗关闭看护：PiP 停了就停播放器+补释放静音，
+    // 否则 holder 永久持有、系统音量压 0 无人恢复（2号复核）
+    static func watchStop(_ h: FSPlayerHolder) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5) {
+            guard holder === h else { return }
+            if h.player?.isPictureInPictureActive == true {
+                watchStop(h); return
+            }
+            h.shutdown(); holder = nil
+            PlayerPrefs.releaseOrphanStartMute(source: "fsplayer") { saved in
+                if AVAudioSession.sharedInstance().outputVolume <= 0.01 {
+                    FSSystemVolume.set((saved ?? 0) > 0.01 ? saved! : 0.5)
+                }
+            }
+        }
+    }
 }
 
 private struct FSPlayerTrialView: View {
@@ -399,9 +415,16 @@ private struct FSPlayerTrialView: View {
             // PiP 活跃时保留播放器（静态持有），其余退出即停，防退页双播/后台出声
             if holder.player?.isPictureInPictureActive == true && !closedExplicitly {
                 FSPiPSession.holder = holder
+                FSPiPSession.watchStop(holder)
             } else {
                 holder.shutdown()
                 if FSPiPSession.holder === holder { FSPiPSession.holder = nil }
+                // PiP 曾活跃跳过 release 的补释放（视图已退场才到这里）
+                PlayerPrefs.releaseOrphanStartMute(source: "fsplayer") { saved in
+                    if AVAudioSession.sharedInstance().outputVolume <= 0.01 {
+                        FSSystemVolume.set((saved ?? 0) > 0.01 ? saved! : 0.5)
+                    }
+                }
             }
         }
         .task { await pollLoop() }

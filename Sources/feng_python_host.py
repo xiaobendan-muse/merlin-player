@@ -119,10 +119,15 @@ def _http(method, url, headers=None, data=None, timeout=20, verify=True, **kw):
                                              "password", "secret")):
                         return True
                     if lk in ("referer", "referrer"):
-                        # Referer 带 query/userinfo 可能夹 token
+                        # Referer 带 query/userinfo/路径 token 可能夹凭据
                         rp = urllib.parse.urlsplit(str(v))
                         if rp.username or rp.password or rp.query \
                                 or rp.fragment:
+                            return True
+                        rsegs = [x for x in urllib.parse.unquote(
+                            rp.path or "").lower().split("/") if x]
+                        if any(any(m in x for m in marks)
+                               or len(x) >= 32 for x in rsegs):
                             return True
                 parts = urllib.parse.urlsplit(url)
                 if parts.username or parts.password:
@@ -131,6 +136,8 @@ def _http(method, url, headers=None, data=None, timeout=20, verify=True, **kw):
                     q = urllib.parse.parse_qsl(raw_q, keep_blank_values=True)
                     if any(any(m in str(k).lower()
                                for m in marks + ("key", "sign", "code"))
+                           or str(k).lower() in ("t", "sid", "jwt", "skey",
+                                                 "st", "authkey")
                            for k, _v in q):
                         return True
                 # 路径内嵌 token：/token/<值>、/auth=值、JWT 形态段、
@@ -144,7 +151,7 @@ def _http(method, url, headers=None, data=None, timeout=20, verify=True, **kw):
                         return True
                     if seg.count(".") == 2 and seg.startswith("eyj"):
                         return True  # JWT
-                    if len(seg) >= 40 and re.fullmatch(
+                    if len(seg) >= 32 and re.fullmatch(
                             r"[a-z0-9_\-]+", seg) and any(
                             c.isdigit() for c in seg) and any(
                             c.isalpha() for c in seg):
@@ -170,6 +177,14 @@ def _http(method, url, headers=None, data=None, timeout=20, verify=True, **kw):
                 if re.search(r"(auth|pwd|captcha|token|secret|password|"
                              r"passwd|otp|credential)[\w.\-]*\s*[=:]", text):
                     return True
+                # 复合键：access_token/user_password/captchaCode/otp_code
+                # 词边界被 _ 挡、camelCase 无边界，逐键抽名归一后查包含
+                for k in re.findall(
+                        r'["\']?([a-z][a-z0-9_.\-]*)["\']?\s*[:=]', text):
+                    nk = re.sub(r"[_.\-]", "", k)
+                    if any(m.replace("_", "") in nk for m in body_marks
+                           if m.isascii()):
+                        return True
             return False
         if verify and url.lower().startswith("https:") and _is_ssl(first):
             contexts = []

@@ -115,31 +115,58 @@ enum BackupService {
         case "subscriptions.json", "modules.json": break
         default: return text
         }
-        guard let obj = try? JSONSerialization.jsonObject(with: Data(text.utf8)),
-              var list = obj as? [[String: Any]] else { return "[]" }
-        for i in list.indices {
-            for f in ["url", "subscriptionURL", "sourceURL", "ext", "icon"] {
-                guard let raw = list[i][f] as? String else {
-                    // 非字符串形态无法核 URL 结构，fail-closed 剥字段
-                    if list[i][f] != nil { list[i].removeValue(forKey: f) }
-                    continue
-                }
-                guard var c = URLComponents(string: raw) else {
-                    list[i].removeValue(forKey: f)
-                    continue
-                }
-                guard c.query != nil || c.fragment != nil
-                        || c.user != nil || c.password != nil else { continue }
-                c.query = nil; c.fragment = nil; c.user = nil; c.password = nil
-                if let clean = c.string {
-                    list[i][f] = clean
-                } else {
-                    list[i].removeValue(forKey: f)
+        guard let obj = try? JSONSerialization.jsonObject(with: Data(text.utf8))
+        else { return "[]" }
+        // ext 整字段剥（2号复核）：ext 形态任意（裸 token/JSON 串/嵌套对象），
+        // 无法核清凭据面，备份默认不带；恢复后模块 ext 为空、配置中心可重填。
+        // url 类字段递归剥嵌套同名字段；路径内嵌 token（长 hex/UUID/
+        // base64 段、token=/auth 段）整字段删，不只剥 query。
+        func pathHasToken(_ path: String) -> Bool {
+            let marks = ["token", "auth", "secret", "password", "passwd",
+                         "cookie", "credential", "apikey", "api_key",
+                         "accesskey", "access_key", "signature", "sign"]
+            for seg in path.lowercased().split(separator: "/").map(String.init) {
+                let key = seg.split(separator: "=").first.map(String.init) ?? seg
+                if marks.contains(where: { key.contains($0) }) { return true }
+                if seg.count >= 32,
+                   seg.range(of: "^[0-9a-f]{32,}$", options: .regularExpression) != nil
+                    || seg.range(of: "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                                 options: .regularExpression) != nil
+                    || (seg.range(of: "^[a-z0-9_\\-]+$", options: .regularExpression) != nil
+                        && seg.contains(where: \.isNumber)
+                        && seg.contains(where: \.isLetter)) {
+                    return true
                 }
             }
+            return false
         }
-        guard let data = try? JSONSerialization.data(
-                withJSONObject: list, options: [.sortedKeys]),
+        func clean(_ value: Any) -> Any {
+            if var dict = value as? [String: Any] {
+                for key in Array(dict.keys) {
+                    if key == "ext" { dict.removeValue(forKey: key); continue }
+                    if ["url", "subscriptionURL", "sourceURL", "icon"].contains(key) {
+                        guard let raw = dict[key] as? String,
+                              var c = URLComponents(string: raw),
+                              !pathHasToken(c.path) else {
+                            dict.removeValue(forKey: key); continue
+                        }
+                        c.query = nil; c.fragment = nil
+                        c.user = nil; c.password = nil
+                        if let v = c.string { dict[key] = v }
+                        else { dict.removeValue(forKey: key) }
+                        continue
+                    }
+                    dict[key] = clean(dict[key]!)
+                }
+                return dict
+            }
+            if let list = value as? [Any] { return list.map(clean) }
+            return value
+        }
+        let cleaned = clean(obj)
+        guard JSONSerialization.isValidJSONObject(cleaned),
+              let data = try? JSONSerialization.data(
+                withJSONObject: cleaned, options: [.sortedKeys]),
               let out = String(data: data, encoding: .utf8) else { return "[]" }
         return out
     }

@@ -277,8 +277,11 @@ final class CatClient {
     /// 不走 URLComponents 重组（query 会被解码重编码，%26 变 & 拆掉嵌套签名）。
     /// 已是 base 本身（host+port 相同）回 nil 表示不用改。
     func normalizeLoopbackURL(_ raw: String) -> String? {
-        guard let u = URL(string: raw), let host = u.host,
-              host == "127.0.0.1" || host == "localhost",
+        // 收紧误判：只认猫源代理形态（路径段恰为 proxy），
+        // 本机其他服务（弹幕等回环地址）不误改到 Node base
+        guard let u = URL(string: raw), let host = u.host?.lowercased(),
+              ["127.0.0.1", "localhost", "::1", "0.0.0.0"].contains(host),
+              u.path.split(separator: "/").contains("proxy"),
               let baseURL = URL(string: base), let baseHost = baseURL.host,
               baseHost != host || baseURL.port != u.port else { return nil }
         var out = (baseURL.scheme ?? "http") + "://" + baseHost

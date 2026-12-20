@@ -121,12 +121,15 @@ final class NativePlayerCoordinator: NSObject, ObservableObject, AVPictureInPict
     private var failureFired = false
     private var pendingStartAt: Double = 0
     private var resumeSeekInFlight = false  // 续播定位中：play() 不许提前解静音出0秒声
+    private var resumeSeekSince: Date? = nil
+    private var pendingStartSince: Date? = nil
     // 续播定位代次：同 item 多次定位/用户 seek/换 item 后，旧 seek 回调
     // 不许清新标志、解静音、误播、覆盖进度显示。
     private var resumeSeekGeneration = 0
     private func cancelResumeSeek() {
         resumeSeekGeneration += 1
         resumeSeekInFlight = false
+        resumeSeekSince = nil; pendingStartSince = nil
         pendingStartAt = 0
         applyMute()
     }
@@ -201,7 +204,7 @@ final class NativePlayerCoordinator: NSObject, ObservableObject, AVPictureInPict
             cancelResumeSeek()
             if player.currentItem?.status != .failed { failureFired = false }
             if startAt > 5, abs(player.currentTime().seconds - startAt) > 3 {
-                pendingStartAt = startAt
+                pendingStartAt = startAt; pendingStartSince = Date()
                 if targetChanged { lastSeekAt = Date() }
                 applyMute()  // 同URL重入续播同样先静音定位
                 applyPendingStartAt()
@@ -216,7 +219,7 @@ final class NativePlayerCoordinator: NSObject, ObservableObject, AVPictureInPict
         // return 不清标志，新集无续播点时标志残留会让 play() 永不解静音。
         resumeSeekGeneration += 1
         resumeSeekInFlight = false
-        pendingStartAt = startAt
+        pendingStartAt = startAt; pendingStartSince = Date()
         // 续播定位从 load 起计 seek 宽限（等产出/等 ready 期间看门狗不误降），
         // 只在 load 记一次，updateTimes 重试不每轮刷新拖长宽限。
         if startAt > 5 { lastSeekAt = Date() }
@@ -370,6 +373,8 @@ final class NativePlayerCoordinator: NSObject, ObservableObject, AVPictureInPict
         let target = pendingStartAt
         pendingStartAt = 0
         resumeSeekInFlight = true
+        resumeSeekSince = Date()
+        pendingStartSince = nil
         resumeSeekGeneration += 1
         let generation = resumeSeekGeneration
         lastSeekAt = Date()  // 续播定位同样计 seek 宽限，看门狗不误降
@@ -377,13 +382,15 @@ final class NativePlayerCoordinator: NSObject, ObservableObject, AVPictureInPict
         applyMute()
         // seek 完成才 play，定位前不出 0 秒画面/声音；代次校验挡旧回调
         player.seek(to: CMTime(seconds: target, preferredTimescale: 600),
-                    toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
+                    toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] finished in
             Task { @MainActor in
                 guard let self, self.player.currentItem === item,
                       generation == self.resumeSeekGeneration else { return }
                 self.resumeSeekInFlight = false
                 self.lastSeekAt = Date()  // 宽限从定位落地起算，长 seek 不吃宽限
-                self.currentTime = Int(target)
+                // finished=false（seek 被打断/失败）：不冒充已定位，
+                // 进度显示以播放器真实位置为准，解静音照常防永久无声
+                if finished { self.currentTime = Int(target) }
                 // 用户定位期间暂停：不误播，但必须解静音，之后 play 不永久无声
                 self.applyMute()
                 if self.wantsPlayback { self.play() }
@@ -429,6 +436,24 @@ final class NativePlayerCoordinator: NSObject, ObservableObject, AVPictureInPict
             }
             let speed = event.observedBitrate > 0 ? event.observedBitrate / 8 : 0
             if speed != downloadSpeed { downloadSpeed = speed }
+        }
+        // 续播 seek 回调永不来超时兜底：inFlight 超 8 秒强制解静音续播，
+        // 不永久静音暂停困死（回调迟到时代次已变、不会二次处理）
+        if resumeSeekInFlight, let since = resumeSeekSince,
+           Date().timeIntervalSince(since) > 8 {
+            resumeSeekGeneration += 1
+            resumeSeekInFlight = false
+            resumeSeekSince = nil
+            applyMute()
+            if wantsPlayback { play() }
+        }
+        // 待定位（等 seekable 追上）超 20 秒放弃定位正常起播，不困死
+        if pendingStartAt > 5, let since = pendingStartSince,
+           Date().timeIntervalSince(since) > 20 {
+            pendingStartAt = 0
+            pendingStartSince = nil
+            applyMute()
+            if wantsPlayback { play() }
         }
         applyPendingStartAt()
         // 降档切原生后自动续播兜底：意图在播、已ready、却暂停且无待定位
