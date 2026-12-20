@@ -231,6 +231,7 @@ struct TMDBHomeView: View {
                                 .padding(.horizontal, 16)
                             }
                             ContinueWatchingView()
+                            DoubanEntryView()
                             ForEach(orderedSections, id: \.0) { section in
                                 VStack(alignment: .leading, spacing: 10) {
                                     NavigationLink {
@@ -940,6 +941,31 @@ struct DetailRatingRow: View {
 
 
 
+// 首页豆瓣推荐入口（内置豆瓣发现，打开就能用；点条目详情里匹配其他源播放）
+struct DoubanEntryView: View {
+    @EnvironmentObject var store: ModuleStore
+    var body: some View {
+        if let m = store.modules.first(where: { $0.id == "lab.douban-discover" }) {
+            NavigationLink { ModuleHomeView(module: m) } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: "star.square.on.square.fill")
+                        .font(.title2).foregroundStyle(Theme.accent)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("豆瓣发现").font(.headline)
+                        Text("热门电影 · 热播剧集 · 分类筛选，点开匹配其他源播放")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Image(systemName: "chevron.right").foregroundStyle(.secondary)
+                }
+                .padding(14)
+                .background(Theme.card, in: RoundedRectangle(cornerRadius: Theme.Radius.m))
+                .padding(.horizontal, 16)
+            }.buttonStyle(.plain)
+        }
+    }
+}
+
 // MARK: - 无 TMDB 首页（源推荐）
 struct SourceHomeView: View {
     @EnvironmentObject var store: ModuleStore
@@ -962,6 +988,7 @@ struct SourceHomeView: View {
                 .background(Theme.card, in: RoundedRectangle(cornerRadius: Theme.Radius.m))
                 .padding(.horizontal, 16)
                 ContinueWatchingView()
+                DoubanEntryView()
                 if loading && sections.isEmpty {
                     ProgressView().controlSize(.large)
                         .frame(maxWidth: .infinity).padding(.top, 60)
@@ -1887,6 +1914,30 @@ struct WatchlistView: View {
     }
 }
 
+// 掩码输入框：SecureField 会禁用第三方输入法（iOS 密码框限制），
+/// 改 TextField + 圆点遮罩，输入法自由切换，值不直接露屏。
+struct MaskedField: View {
+    let placeholder: String
+    @Binding var text: String
+    var revealed = false
+    init(_ placeholder: String, text: Binding<String>, revealed: Bool = false) {
+        self.placeholder = placeholder
+        self._text = text
+        self.revealed = revealed
+    }
+    var body: some View {
+        TextField(placeholder, text: $text)
+            .foregroundStyle(revealed || text.isEmpty ? Color.primary : Color.clear)
+            .overlay(alignment: .leading) {
+                if !revealed && !text.isEmpty {
+                    Text(String(repeating: "•", count: min(text.count, 24)))
+                        .lineLimit(1).allowsHitTesting(false)
+                }
+            }
+            .textInputAutocapitalization(.never)
+    }
+}
+
 // MARK: - 环境变量页（媒体库左上直达）
 struct EnvVarsView: View {
     @EnvironmentObject var store: ModuleStore
@@ -1961,7 +2012,7 @@ struct EnvVarsView: View {
             .alert("添加变量", isPresented: $showAdd) {
                 TextField("键名（如 pan115）", text: $newKey)
                     .textInputAutocapitalization(.never).autocorrectionDisabled()
-                SecureField("值", text: $newValue)
+                MaskedField("值", text: $newValue)
                     .textInputAutocapitalization(.never).autocorrectionDisabled()
                 Button("取消", role: .cancel) {}
                 Button("添加") { addCustom() }
@@ -2033,15 +2084,8 @@ struct EnvValueRow: View {
                 }
                 .buttonStyle(.borderless)
             }
-            if revealed {
-                TextField(hint, text: $value)
-                    .font(.footnote)
-                    .textInputAutocapitalization(.never).autocorrectionDisabled()
-            } else {
-                SecureField(hint, text: $value)
-                    .font(.footnote)
-                    .textInputAutocapitalization(.never).autocorrectionDisabled()
-            }
+            MaskedField(hint, text: $value, revealed: revealed)
+                .font(.footnote)
             Text(sources == ["自己添加"] ? "来源：自己添加" : (sources.isEmpty ? "来源：模块声明" : "来源：\(sources.joined(separator: "、")) 声明"))
                 .font(.caption2).foregroundStyle(.secondary)
             if value.isEmpty {
@@ -2397,7 +2441,7 @@ struct SettingsView: View {
                     NavigationLink("分区排序与显隐") { HomeLayoutView() }
                 }
                 Section("TMDB") {
-                    SecureField("TMDB API Key（首页海报必填）", text: $tmdbKey)
+                    MaskedField("TMDB API Key（首页海报必填）", text: $tmdbKey)
                         .onAppear { tmdbKey = SecureStore.get(SettingsKey.tmdbKey) ?? "" }
                         .onChange(of: tmdbKey) { SecureStore.set($0, forKey: SettingsKey.tmdbKey) }
                         .textInputAutocapitalization(.never)
@@ -2446,10 +2490,9 @@ struct AddEmbyView: View {
                 Section("服务器") {
                     TextField("http://地址:8096", text: $urlText)
                         .textInputAutocapitalization(.never).autocorrectionDisabled()
-                        .keyboardType(.URL)
                     TextField("用户名", text: $username)
                         .textInputAutocapitalization(.never).autocorrectionDisabled()
-                    SecureField("密码", text: $password)
+                    MaskedField("密码", text: $password)
                     if urlText.lowercased().hasPrefix("http://")
                         || (!urlText.isEmpty && !urlText.lowercased().hasPrefix("https://")) {
                         Text("当前是 http 明文连接，密码与 token 在网络上可被窃听；公网服务器建议用 https。")
@@ -4923,7 +4966,6 @@ struct AddCatView: View {
                 Section("猫源脚本 MD5 地址") {
                     TextField("index.js.md5 地址", text: $urlText)
                         .textInputAutocapitalization(.never).autocorrectionDisabled()
-                        .keyboardType(.URL)
                     Text("App 内下载脚本并在本机运行（内嵌 Node），不用外部服务。更新脚本后须重启 App 生效。")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
@@ -4991,7 +5033,12 @@ struct GlobalSearchView: View {
     @State private var showSearchScope = false
     @FocusState private var searchFocused: Bool
     private var scopedModules: [JSModule] {
-        store.enabledModules.filter { MatchScope.includes(moduleId: $0.id) }
+        // 协议 1.2.0：supportSearch=false 聚合搜索跳过；脚本加载后以 capabilities 为准
+        store.enabledModules.filter {
+            MatchScope.includes(moduleId: $0.id)
+                && $0.supportSearch != false
+                && ($0.capabilities == nil || $0.capabilities?.contains("search") == true)
+        }
     }
     var body: some View {
         NavigationStack {
@@ -5205,7 +5252,7 @@ struct ModuleConfigView: View {
                                 ForEach(f.options, id: \.self) { Text($0).tag($0) }
                             }
                         case "secret":
-                            SecureField(f.placeholder ?? f.title, text: Binding(
+                            MaskedField(f.placeholder ?? f.title, text: Binding(
                                 get: { values[f.key] ?? "" },
                                 set: { values[f.key] = $0 }))
                         default:

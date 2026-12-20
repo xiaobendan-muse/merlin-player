@@ -94,6 +94,20 @@ final class ModuleStore: ObservableObject {
         }
         subscriptions = loadJSON([SubscriptionRecord].self, from: subscriptionsURL) ?? []
         migrateSubscriptions()
+        installBuiltinDouban()
+    }
+    /// 内置豆瓣发现（大老板定：打开就能用）：包内脚本首启装入，
+    /// 已有同 id 不覆盖用户版；删掉后下次启动会再装（内置件口径）。
+    private func installBuiltinDouban() {
+        guard !modules.contains(where: { $0.id == "lab.douban-discover" }),
+              let url = Bundle.main.url(forResource: "douban-discover", withExtension: "js"),
+              let code = try? String(contentsOf: url, encoding: .utf8) else { return }
+        modules.append(JSModule(
+            id: "lab.douban-discover", name: "豆瓣发现", version: "1.0.0",
+            icon: nil, code: code, sourceURL: nil,
+            capabilities: ["home", "category", "detail"],
+            supportSections: true, supportSearch: false))
+        save()
     }
     private func save() { saveJSON(modules, to: fileURL) }
     private func saveSubscriptions() { saveJSON(subscriptions, to: subscriptionsURL) }
@@ -413,7 +427,8 @@ final class ModuleStore: ObservableObject {
                         capabilities: meta.capabilities, envPaths: meta.envPaths, readme: meta.readme,
                         actionsJSON: meta.actionsJSON,
                         subscriptionId: subscriptionId, subscriptionName: subscriptionName,
-                        subscriptionURL: subscriptionURL)
+                        subscriptionURL: subscriptionURL,
+                        supportSections: meta.supportSections)
     }
 
     /// 并行 probe（窗口 4）：单模块 meta 可堵 ~90s，串行整订阅会被一个慢模块拖死；
@@ -566,6 +581,8 @@ final class ModuleStore: ObservableObject {
             var apiVersion: Int?
             var category: String?
             var icon: String?
+            var supportSections: Bool?
+            var supportSearch: Bool?
         }
     }
 
@@ -847,6 +864,9 @@ final class ModuleStore: ObservableObject {
                     throw JSError.message("脚本 meta.id \(m.id) 与清单 \(eid) 不一致")
                 }
                 if m.icon == nil { m.icon = entry.icon }
+                // 订阅条目声明（1.2.0）：supportSearch 以条目为准，supportSections 条目补 meta 缺省
+                if let ss = entry.supportSearch { m.supportSearch = ss }
+                if m.supportSections == nil { m.supportSections = entry.supportSections }
                 fetched.append((module: m, manifestVersion: entry.version))
             } catch {
                 result.failures.append("\(entry.name)：\(error.localizedDescription)")

@@ -65,7 +65,7 @@ struct NetdiskView: View {
                 Section(provider.name) {
                     statusRow(cookie(provider), key: provider.key)
                     Button("网页登录") { loginTarget = provider }
-                    SecureField(provider.loginMarks.isEmpty ? "粘贴 Cookie / Token" : "粘贴 Cookie",
+                    MaskedField(provider.loginMarks.isEmpty ? "粘贴 Cookie / Token" : "粘贴 Cookie",
                                 text: pasteBinding(provider))
                         .lineLimit(2...4)
                         .textInputAutocapitalization(.never)

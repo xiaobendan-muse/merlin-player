@@ -51,6 +51,22 @@ enum DrpyAdapter {
         let idJSON = jsonString(id)
         let nameJSON = jsonString(name)
         let extJSON = jsonString(ext)
+        // env 声明按代码实际引用扫（旧版全模块声明八家网盘，环境变量页
+        // 每个变量来源列全部 20 源）：已知键字面量 + cfg("x")/ENV.get("x") 形态
+        var envKeys: [String] = []
+        let known = ["quark_cookie", "pan115_cookie", "baidu_cookie", "uc_cookie",
+                     "woniu_cookie", "javdb_user", "javdb_pass", "cf_clearance"]
+        for k in known where code.contains(k) { envKeys.append("custom." + k) }
+        if let re = try? NSRegularExpression(
+            pattern: #"(?:cfg|ENV\.get)\(\s*["']([a-z][a-z0-9_]{1,40})["']"#) {
+            for m in re.matches(in: code, range: NSRange(code.startIndex..., in: code)) {
+                if let r = Range(m.range(at: 1), in: code) {
+                    let k = String(code[r])
+                    if !envKeys.contains("custom." + k) { envKeys.append("custom." + k) }
+                }
+            }
+        }
+        let envJSON = "[" + envKeys.map { jsonString($0) }.joined(separator: ",") + "]"
         return """
         // Fengplayer drpy 适配层生成：原模块逻辑未改，只翻译入口与返回形态
         \(body)
@@ -107,8 +123,7 @@ enum DrpyAdapter {
             apiVersion: 3,
             type: 'source',
             meta: { id: \(idJSON), name: \(nameJSON), version: \(versionJSON) },
-            env: ['cookies.quark','cookies.pan115','cookies.baidu','cookies.uc',
-                  'custom.quark_cookie','custom.pan115_cookie','custom.baidu_cookie','custom.uc_cookie'],
+            env: \(envJSON),
             capabilities: (function(){
               var caps = [];
               if (typeof D.home === 'function' || typeof D.homeVod === 'function') caps.push('home');
@@ -232,6 +247,9 @@ enum DrpyAdapter {
                 try { headers = JSON.parse(headers); } catch (e) { headers = {}; }
               }
               return { url: url, headers: headers, parse: r.parse, variants: variants,
+                       decryptKey: r.decryptKey || null,
+                       backupUrls: Array.isArray(r.backupUrls) ? r.backupUrls : null,
+                       duration: r.duration || null,
                        format: /\\.m3u8(\\?|$)/i.test(url) ? 'hls' : 'auto' };
             }
           };

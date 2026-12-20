@@ -42,6 +42,9 @@ struct RexOverlay: View {
 
     var body: some View {
         ZStack(alignment: .bottomTrailing) {
+            LinearGradient(colors: [.black.opacity(0.45), .clear, .clear, .black.opacity(0.45)],
+                           startPoint: .top, endPoint: .bottom)
+                .allowsHitTesting(false)
             if inline {
                 VStack(spacing: 0) {
                     topBar
@@ -83,11 +86,6 @@ struct RexOverlay: View {
                 .padding(.horizontal, 16)
                 .padding(.top, topInset)
                 .padding(.bottom, 10)
-            }
-            .background {
-                LinearGradient(colors: [.black.opacity(0.45), .clear, .clear, .black.opacity(0.45)],
-                               startPoint: .top, endPoint: .bottom)
-                    .allowsHitTesting(false)
             }
             if showSpeed {
                 // 点外关闭层避开顶栏区：浮层开着时叉仍可点（旧版全屏层先吃掉叉的点按）

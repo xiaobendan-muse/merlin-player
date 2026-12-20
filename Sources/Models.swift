@@ -72,6 +72,9 @@ struct JSModule: Codable, Identifiable, Hashable {
     // 模块级开关：旧数据无此字段，nil 视为启用（兼容解码）
     var enabled: Bool?
     var isEnabled: Bool { enabled ?? true }
+    // 协议 1.2.0：meta.supportSections（栏目布局）/ 订阅条目 supportSearch
+    var supportSections: Bool?
+    var supportSearch: Bool?
 }
 
 // 订阅记录（映匣式一条订阅一张卡）：模块靠 subscriptionId 归属到这里，
@@ -232,22 +235,36 @@ struct Item: Codable, Identifiable, Hashable {
     }
 }
 
+struct HomeSection: Codable, Identifiable, Hashable {
+    var id: String
+    var title: String
+    var layout: String?
+    var categoryId: String?
+    var limit: Int?
+    var items: [Item]?
+}
 struct HomeResult: Codable {
     var categories: [Category]
     var items: [Item]
     var filters: [Category.Filter]?
-    enum CodingKeys: String, CodingKey { case categories, items, filters }
+    var sections: [HomeSection]?
+    var hero: [Item]?
+    enum CodingKeys: String, CodingKey { case categories, items, filters, sections, hero }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         categories = c.lossyArray(Category.self, forKey: .categories, limit: 100) ?? []
         items = c.lossyArray(Item.self, forKey: .items, limit: 1000) ?? []
         filters = c.lossyArray(Category.Filter.self, forKey: .filters, limit: 30)
+        sections = c.lossyArray(HomeSection.self, forKey: .sections, limit: 30)
+        hero = c.lossyArray(Item.self, forKey: .hero, limit: 20)
     }
     func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(categories, forKey: .categories)
         try c.encode(items, forKey: .items)
         try c.encodeIfPresent(filters, forKey: .filters)
+        try c.encodeIfPresent(sections, forKey: .sections)
+        try c.encodeIfPresent(hero, forKey: .hero)
     }
 }
 
@@ -375,7 +392,7 @@ struct DetailResult: Codable {
 
 struct ResolveResult: Codable {
     var url: String
-    enum CodingKeys: String, CodingKey { case url, headers, type, kernel, format, parse, variants, audio, danmaku, subtitles }
+    enum CodingKeys: String, CodingKey { case url, headers, type, kernel, format, parse, variants, audio, danmaku, subtitles, decryptKey }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         url = c.flexString(.url) ?? ""
@@ -395,6 +412,7 @@ struct ResolveResult: Codable {
             danmaku = d["url"]?.value ?? d["api"]?.value
         } else { danmaku = nil }
         subtitles = c.lossyArray(Subtitle.self, forKey: .subtitles, limit: 100)
+        decryptKey = c.flexString(.decryptKey)
     }
     func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
@@ -408,8 +426,11 @@ struct ResolveResult: Codable {
         try c.encodeIfPresent(audio, forKey: .audio)
         try c.encodeIfPresent(danmaku, forKey: .danmaku)
         try c.encodeIfPresent(subtitles, forKey: .subtitles)
+        try c.encodeIfPresent(decryptKey, forKey: .decryptKey)
     }
     var subtitles: [Subtitle]?
+    // CENC AES-CTR 密钥 hex（红果加密流）：宿主走 FS decryption_key 解密
+    var decryptKey: String?
     struct Subtitle: Codable, Identifiable, Hashable {
         // 协议必填 id/name/url；旧模块用 label。双读，id 缺失回落 url。
         var subtitleId: String?

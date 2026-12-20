@@ -50,7 +50,8 @@ public struct FSExternalSubtitle {
     onFailure: ((String) -> Void)? = nil,
     inline: Bool = false,
     isFavorite: Bool? = nil,
-    onToggleFavorite: (() -> Void)? = nil
+    onToggleFavorite: (() -> Void)? = nil,
+    decryptKey: String? = nil
 ) -> AnyView {
     var v = FSPlayerTrialView(url: url, headers: headers, title: title, isLive: isLive,
                               startAt: startAt, onClose: onClose, onKernel: onKernel, onTime: onTime,
@@ -67,7 +68,7 @@ public struct FSExternalSubtitle {
     v.onVideoSize = onVideoSize
     v.onMarkIntro = onMarkIntro; v.onMarkOutro = onMarkOutro; v.onResetSkip = onResetSkip
     v.skipOutro = skipOutro; v.onFailure = onFailure; v.failedKernels = failedKernels; v.inline = inline
-    v.isFavorite = isFavorite; v.onToggleFavorite = onToggleFavorite
+    v.isFavorite = isFavorite; v.onToggleFavorite = onToggleFavorite; v.decryptKey = decryptKey
     return AnyView(v)
 }
 
@@ -148,6 +149,7 @@ private struct FSPlayerTrialView: View {
     var inline = false
     var isFavorite: Bool? = nil
     var onToggleFavorite: (() -> Void)? = nil
+    var decryptKey: String? = nil
 
     @State private var holder = FSPlayerHolder()
     @State private var playing = true
@@ -305,7 +307,7 @@ private struct FSPlayerTrialView: View {
 
     private func surfaceLayer(width: CGFloat, height: CGFloat) -> some View {
         FSPlayerSurface(holder: holder, url: url, headers: headers, isLive: isLive, startAt: startAt,
-                        size: CGSize(width: width, height: height))
+                        size: CGSize(width: width, height: height), decryptKey: decryptKey)
             .id(reloadTick)
             .frame(width: PictureMode.box(container: CGSize(width: width, height: height),
                                            fill: fillMode, aspect: aspectMode).width,
@@ -1525,6 +1527,7 @@ private struct FSPlayerSurface: UIViewRepresentable {
     let isLive: Bool
     var startAt: Double = 0
     var size: CGSize = .zero  // 尺寸进 props：旋转翻转必触发 updateUIView 重排重绘
+    var decryptKey: String? = nil
 
     func makeUIView(context: Context) -> UIView {
         let container = UIView()
@@ -1536,6 +1539,10 @@ private struct FSPlayerSurface: UIViewRepresentable {
         options.setFormatOptionIntValue(0, forKey: "extension_picky")
         options.setPlayerOptionIntValue(1, forKey: "videotoolbox_hwaccel")
         options.setPlayerOptionIntValue(1, forKey: "enable-accurate-seek")
+        // CENC AES-CTR（红果加密流）：FFmpeg mov decryption_key，沙盒实测解帧通过
+        if let decryptKey, !decryptKey.isEmpty {
+            options.setFormatOptionValue(decryptKey, forKey: "decryption_key")
+        }
         if isLive {
             options.setPlayerOptionIntValue(1, forKey: "infbuf")
         }

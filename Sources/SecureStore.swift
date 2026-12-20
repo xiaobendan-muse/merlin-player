@@ -17,12 +17,19 @@ enum SecureStore {
     }
 
     static func set(_ value: String, forKey key: String) {
-        UserDefaults.standard.removeObject(forKey: key)
         if value.isEmpty {
+            UserDefaults.standard.removeObject(forKey: key)
             keychainDelete(key)
             return
         }
-        keychainSet(Data(value.utf8), forKey: key)
+        // 自签侧载无 keychain entitlement 时 SecItemAdd 静默失败（-34018），
+        // 环境变量输了不保存即此因：钥匙串写不进就落 UserDefaults 保命，
+        // 写得进则清掉明文副本。
+        if keychainSet(Data(value.utf8), forKey: key) {
+            UserDefaults.standard.removeObject(forKey: key)
+        } else {
+            UserDefaults.standard.set(value, forKey: key)
+        }
     }
 
     static func remove(_ key: String) {
@@ -40,8 +47,11 @@ enum SecureStore {
     }
 
     static func setData(_ data: Data, forKey key: String) {
-        UserDefaults.standard.removeObject(forKey: key)
-        keychainSet(data, forKey: key)
+        if keychainSet(data, forKey: key) {
+            UserDefaults.standard.removeObject(forKey: key)
+        } else {
+            UserDefaults.standard.set(data, forKey: key)
+        }
     }
 
     /// 备份导出枚举：已知凭据键（网盘/env 自定义键/TMDB/Emby）
@@ -97,15 +107,19 @@ enum SecureStore {
         return data
     }
 
-    private static func keychainSet(_ data: Data, forKey key: String) {
+    @discardableResult
+    private static func keychainSet(_ data: Data, forKey key: String) -> Bool {
         let query = baseQuery(key)
         let attrs: [String: Any] = [kSecValueData as String: data,
                                     kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlock]
-        if SecItemUpdate(query as CFDictionary, attrs as CFDictionary) == errSecItemNotFound {
+        let status = SecItemUpdate(query as CFDictionary, attrs as CFDictionary)
+        if status == errSecSuccess { return true }
+        if status == errSecItemNotFound {
             var add = query
             for (k, v) in attrs { add[k] = v }
-            SecItemAdd(add as CFDictionary, nil)
+            return SecItemAdd(add as CFDictionary, nil) == errSecSuccess
         }
+        return false
     }
 
     private static func keychainDelete(_ key: String) {

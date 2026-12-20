@@ -28,7 +28,7 @@ final class JSModuleHost {
         catch { throw JSError.message("返回格式不对: \(error.localizedDescription)\n\(String(json.prefix(300)))") }
     }
 
-    func meta() async throws -> (id: String, name: String, version: String, icon: String?, configSchemaJSON: String?, capabilities: [String]?, envPaths: [String]?, readme: String?, actionsJSON: String?) {
+    func meta() async throws -> (id: String, name: String, version: String, icon: String?, configSchemaJSON: String?, capabilities: [String]?, envPaths: [String]?, readme: String?, actionsJSON: String?, supportSections: Bool?) {
         let json = try await run(entry: "__meta", params: [:])
         let obj = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any] ?? [:]
         guard let rawId = obj["id"] as? String,
@@ -121,7 +121,7 @@ final class JSModuleHost {
                 actionsJSON = String(data: data, encoding: .utf8)
             }
         }
-        return (id, name, (obj["version"] as? String) ?? "1.0.0", obj["icon"] as? String, schemaJSON, caps, envPaths, obj["readme"] as? String, actionsJSON)
+        return (id, name, (obj["version"] as? String) ?? "1.0.0", obj["icon"] as? String, schemaJSON, caps, envPaths, obj["readme"] as? String, actionsJSON, (obj["supportSections"] as? NSNumber)?.boolValue)
     }
 
     /// 映匣 getProxy 封面代理回调：模块 proxy(params) 回
@@ -308,7 +308,7 @@ final class JSModuleHost {
                       var actionHandlers = Array.isArray(actions) ? actions.map(function(a){
                         return !!(a && typeof a.handler === 'string' && typeof globalThis[a.handler] === 'function');
                       }) : null;
-                      return JSON.stringify({id:h.meta.id, name:h.meta.name, version:h.meta.version, icon:h.meta.icon||null, configSchema:h.configSchema||null, capabilities:h.capabilities||null, env:h.env||null, readme:(h.meta&&h.meta.readme)||h.readme||null, present:present, actions:actions, actionHandlers:actionHandlers});
+                      return JSON.stringify({id:h.meta.id, name:h.meta.name, version:h.meta.version, icon:h.meta.icon||null, configSchema:h.configSchema||null, capabilities:h.capabilities||null, env:h.env||null, readme:(h.meta&&h.meta.readme)||h.readme||null, supportSections:(h.meta&&typeof h.meta.supportSections==='boolean')?h.meta.supportSections:null, present:present, actions:actions, actionHandlers:actionHandlers});
                     })()
                     """
                     ctx.exception = nil
@@ -1337,7 +1337,8 @@ final class JSModuleHost {
           var o = { url: String(url), method: opts.method || 'GET',
                     headers: headers,
                     responseType: (opts.buffer || opts.responseType === 'arraybuffer') ? 'base64' : 'text' };
-          if (opts.body !== undefined) o.data = opts.body;
+          if (opts.bodyBase64 !== undefined) { o.data = opts.bodyBase64; o.dataEncoding = 'base64'; }
+          else if (opts.body !== undefined) o.data = opts.body;
           if (opts.data !== undefined) o.data = opts.data;
           if (opts.timeout !== undefined) o.timeout = opts.timeout;
           if (opts.charset !== undefined) o.charset = opts.charset;
@@ -1362,16 +1363,31 @@ final class JSModuleHost {
       }
       if (typeof globalThis.local !== 'object') {
         globalThis.local = {
-          get: function(k, defaultValue){
-            var r = callSync('storageGet', {key: 'drpy:' + String(k)});
-            if (r && r.hit) return r.value;
-            return defaultValue !== undefined ? defaultValue : null;
+          // 映匣两参形态 local.get(group,key)/set(group,key,value)（红果设备/明明 cookie）；
+          // 一参形态 local.get(key) 兼容 drpy。旧版把 group 当 key、key 当默认值，
+          // 设备资料永远存不下、读回的是键名本身。
+          get: function(a, b){
+            if (typeof b === 'string') {
+              var r = callSync('storageGet', {key: 'drpy:' + String(a) + '|' + b});
+              return (r && r.hit) ? r.value : null;
+            }
+            var r2 = callSync('storageGet', {key: 'drpy:' + String(a)});
+            if (r2 && r2.hit) return r2.value;
+            return b !== undefined ? b : null;
           },
-          set: function(k, v){
-            callSync('storageSet', {key: 'drpy:' + String(k), value: v});
+          set: function(a, b, c){
+            if (c !== undefined) {
+              callSync('storageSet', {key: 'drpy:' + String(a) + '|' + String(b), value: c});
+            } else {
+              callSync('storageSet', {key: 'drpy:' + String(a), value: b});
+            }
           },
-          delete: function(k){
-            callSync('storageDelete', {key: 'drpy:' + String(k)});
+          delete: function(a, b){
+            if (typeof b === 'string') {
+              callSync('storageDelete', {key: 'drpy:' + String(a) + '|' + b});
+            } else {
+              callSync('storageDelete', {key: 'drpy:' + String(a)});
+            }
           }
         };
       }

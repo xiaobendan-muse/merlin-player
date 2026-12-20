@@ -1,0 +1,110 @@
+/// <reference path="./lab-host.d.ts" />
+// Douban discovery is a source. The separate lab.rating.douban module can stay installed.
+const base = "https://movie.douban.com/";
+const tags = ["热门", "最新", "经典", "豆瓣高分", "冷门佳片", "华语", "欧美", "韩国", "日本",
+  "动作", "喜剧", "爱情", "科幻", "悬疑", "恐怖", "治愈", "动画"];
+const groups = [
+  { id: "recommended", name: "推荐" },
+  { id: "cn", name: "国产剧" },
+  { id: "us", name: "美剧" },
+  { id: "kr", name: "韩剧" },
+  { id: "movie", name: "电影", filters: [{ key: "tag", name: "标签",
+    options: tags.map((name, i) => ({ name, value: i ? name : "" })) }] }
+];
+
+function artwork(url) {
+  if (typeof url === "string" && /^https:\/\/[^/]+\.doubanio\.com\//i.test(url))
+    return url + "@Referer=" + encodeURIComponent(base);
+}
+
+async function get(url, params, Referer, timeout = 9000) {
+  const response = await $http.get(url, {
+    params, headers: { Referer, Accept: "application/json" }, timeout, responseType: "json"
+  });
+  if (response.status !== 200) throw new Error("豆瓣请求失败 HTTP " + response.status);
+  const data = typeof response.data === "string" ? JSON.parse(response.data) : response.data;
+  if (!data || typeof data !== "object") throw new Error("豆瓣数据格式异常");
+  return data;
+}
+
+async function category({ categoryId, page = 1, filters = {}, siteId }) {
+  const group = groups.find(g => g.id === categoryId);
+  const movie = categoryId === "movie";
+  const type = movie ? "movie" : "tv";
+  const tag = movie ? filters.tag || "热门" : categoryId === "recommended" ? "热门" : group?.name;
+  if (!group || (siteId && siteId !== "douban") || !Number.isSafeInteger(page) || page < 1 ||
+      Object.keys(filters).some(key => key !== "tag" || !movie) || (movie && !tags.includes(tag)))
+    throw new Error("豆瓣分类、筛选或页码无效");
+  const data = await get(base + "j/search_subjects", {
+    type, tag, sort: "recommend", page_limit: 20, page_start: (page - 1) * 20
+  }, base + "explore");
+  if (!Array.isArray(data.subjects)) throw new Error("豆瓣未返回影片列表");
+  const seen = new Set(), items = [];
+  for (const row of data.subjects) {
+    const id = String(row?.id || ""), title = String(row?.title || "").trim();
+    if (!/^\d+$/.test(id) || !title) throw new Error("豆瓣影片信息不完整");
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const rating = Number(row.rate) > 0 && Number(row.rate) <= 10 ? Number(row.rate) : null;
+    const summary = [rating && "豆瓣 " + rating, row.episodes_info].filter(Boolean).join(" · ") || undefined;
+    const poster = artwork(row.cover);
+    items.push({ id, title, rating, poster, summary,
+      ref: { doubanId: id, title, mediaType: type, poster, rating, summary } });
+  }
+  return { items, page };
+}
+
+async function featured(item) {
+  try {
+    const data = await get("https://m.douban.com/rexxar/api/v2/movie/" + item.id, {},
+      "https://m.douban.com/movie/subject/" + item.id + "/", 4500);
+    if (String(data.id) !== item.id) return item;
+    const videos = Array.isArray(data.trailers) ? data.trailers : [];
+    const trailer = videos.find(v => (v?.type === "A" || v?.type_name === "预告片") &&
+      /^https:\/\/[a-z0-9.-]+\.doubanio\.com\/[^?#]+\.mp4(?:\?|$)/i.test(v.video_url));
+    return {
+      ...item, genres: data.genres, releaseDate: data.year && String(data.year),
+      backdrop: artwork(trailer?.cover_url) || artwork(data.cover?.image?.large?.url) || item.poster,
+      ...(trailer ? { trailer: { url: trailer.video_url, headers: { Referer: base } } } : {})
+    };
+  } catch {
+    // A missing or unavailable trailer must not interrupt browsing.
+    return item;
+  }
+}
+
+async function home(params = {}) {
+  const result = { categories: groups, items: [] };
+  if (params.scene !== "home") return result;
+  result.sections = [
+    { id: "movies", title: "热门电影", layout: "poster", categoryId: "movie" },
+    { id: "tv", title: "热播剧集 TOP 10", layout: "ranking", categoryId: "recommended", limit: 10 },
+    ...groups.slice(1, 4).map(g => ({ id: g.id, title: g.name, layout: "poster", categoryId: g.id }))
+  ];
+  result.categories = groups.map(g => g.id === "recommended" ? { ...g, layout: "ranking" } : g);
+  try {
+    const movies = await category({ categoryId: "movie" });
+    result.sections.find(section => section.id === "movies").items = movies.items.slice(0, 12);
+    const cards = await Promise.all(movies.items.slice(0, 5).map(featured));
+    result.hero = cards.filter(c => c.trailer).concat(cards.filter(c => !c.trailer));
+  } catch {
+    // Leaving the movie shelf unpopulated lets the client load and retry it independently.
+  }
+  return result;
+}
+
+async function detail({ itemId, ref }) {
+  if (!/^\d+$/.test(itemId) || itemId !== ref?.doubanId || !ref.title)
+    throw new Error("豆瓣影片标识不匹配");
+  return { id: itemId, title: ref.title, poster: ref.poster, summary: ref.summary,
+    rating: ref.rating, mediaType: ref.mediaType, sources: [], url: base + "subject/" + itemId + "/" };
+}
+
+globalThis.hawk = {
+  apiVersion: 3, type: "source",
+  meta: { id: "lab.douban-discover", name: "豆瓣发现", category: "video", version: "1.0.0",
+    author: "Lab", homepage: base, supportSections: true, description: "热门电影预告片、热播剧集与分类浏览" },
+  capabilities: ["home", "category", "detail"],
+  cache: { home: { ttl: 0 } },
+  home, category, detail
+};

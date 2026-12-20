@@ -554,6 +554,7 @@ struct ModuleHomeView: View {
     @State private var hasMore = true
     @State private var generation = 0
     @State private var homeMode = true
+    @State private var homeSections: [HomeSection] = []
     @Namespace private var chipNS
 
     private var host: JSModuleHost { JSModuleHost(module: module) }
@@ -680,7 +681,7 @@ struct ModuleHomeView: View {
                             .padding(.horizontal, 16).padding(.vertical, 10)
                             .background(Color.orange.opacity(0.12))
                         }
-                        if items.isEmpty && !loading {
+                        if items.isEmpty && homeSections.isEmpty && !loading {
                             VStack(spacing: 10) {
                                 Image(systemName: "tray").font(.largeTitle)
                                     .foregroundStyle(.secondary)
@@ -690,6 +691,29 @@ struct ModuleHomeView: View {
                                 Button("刷新") { Task { await refreshCurrent() } }
                             }
                             .frame(maxWidth: .infinity).padding(.top, 80)
+                        }
+                        if homeMode && !searching {
+                            ForEach(homeSections) { section in
+                                if let secItems = section.items, !secItems.isEmpty {
+                                    VStack(alignment: .leading, spacing: 10) {
+                                        Text(section.title).font(.title3.bold())
+                                            .padding(.horizontal, 16)
+                                        ScrollView(.horizontal, showsIndicators: false) {
+                                            LazyHStack(alignment: .top, spacing: 12) {
+                                                ForEach(secItems) { item in
+                                                    NavigationLink {
+                                                        DetailView(module: module, item: item)
+                                                    } label: {
+                                                        ItemCard(item: item, module: module)
+                                                            .frame(width: 118)
+                                                    }.buttonStyle(.plain)
+                                                }
+                                            }.padding(.horizontal, 16)
+                                        }
+                                    }
+                                    .padding(.top, 12)
+                                }
+                            }
                         }
                         if !items.isEmpty {
                             HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -802,9 +826,24 @@ struct ModuleHomeView: View {
         generation += 1; let gen = generation
         loading = true; error = nil; searching = false; homeMode = true
         do {
-            let r: HomeResult = try await host.call("home", params: ["extra": [:]])
+            // 协议 1.2.0 栏目布局：supportSections 模块以 scene=home 取 sections
+            let r: HomeResult = try await host.call("home", params: [
+                "scene": module.supportSections == true ? "home" : "module",
+                "extra": [:]])
             guard gen == generation else { return }
             categories = r.categories
+            homeSections = r.sections ?? []
+            // sections 未带 items 的栏目按 categoryId 补第一页（豆瓣热播/国产/美剧/韩剧）
+            for i in homeSections.indices
+            where (homeSections[i].items ?? []).isEmpty {
+                guard let cid = homeSections[i].categoryId else { continue }
+                if let list: ListResult = try? await host.call("category", params: [
+                    "categoryId": cid, "page": 1, "filters": [:], "extra": [:]]) {
+                    let limit = homeSections[i].limit ?? 20
+                    homeSections[i].items = Array(list.items.prefix(limit))
+                }
+            }
+            guard gen == generation else { return }
             topFilters = r.filters ?? []
             pageCount = nil
             items = dedupe(r.items)
@@ -816,7 +855,7 @@ struct ModuleHomeView: View {
             // 有分类时首页可续拉：滚到底/页脚走 continueHome 接首分类分页；
             // 无分类的模块 home 即全部，协议无分页入口，hasMore=false 明说边界
             hasMore = !items.isEmpty && selected != nil
-            if items.isEmpty, selected != nil {
+            if items.isEmpty, selected != nil, homeSections.isEmpty {
                 // home 只给分类不给条目：落首分类第一页，分页由 loadCategory 接管
                 loading = false
                 await loadCategory(reset: true)
@@ -1033,6 +1072,10 @@ struct DetailView: View {
     @State private var detailGen = 0
     // 内嵌播放器全屏态：宿主只扩外框，播放器同一实例不重建（进出全屏不重连不归0）
     @State private var playerFullscreen = false
+    // 无播放源详情（豆瓣发现）：自动匹配其他源同名条目，点开即播
+    @State private var matchResults: [(JSModule, [Item])] = []
+    @State private var matchLoading = false
+    @State private var matchDone = false
 
     var body: some View {
         ZStack {
@@ -1424,8 +1467,77 @@ struct DetailView: View {
                 }
             }
             if d.sources.isEmpty || epCount == 0 {
-                Text("无集数（站方未返回）").foregroundStyle(.secondary)
+                matchSection(d)
             }
+        }
+    }
+
+    // 无源匹配：并发搜其他启用源同名条目（supportSearch=false 与无 search 能力跳过）
+    private func matchSection(_ d: DetailResult) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("在其他源播放").font(.title3.bold())
+            if matchLoading {
+                HStack(spacing: 8) {
+                    ProgressView()
+                    Text("正在匹配「\(d.title)」…").font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+            } else if matchResults.isEmpty {
+                Text(matchDone ? "其他源没搜到同名条目，可点「换源」手动找"
+                               : "准备匹配其他源…")
+                    .font(.subheadline).foregroundStyle(.secondary)
+            }
+            ForEach(matchResults, id: \.0.id) { pair in
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(pair.0.name).font(.subheadline.bold())
+                    ForEach(pair.1.prefix(6)) { found in
+                        NavigationLink {
+                            DetailView(module: pair.0, item: found)
+                        } label: {
+                            HStack(spacing: 10) {
+                                PosterImage(urlString: found.poster, module: pair.0)
+                                    .frame(width: 44, height: 62)
+                                    .clipShape(RoundedRectangle(cornerRadius: 6))
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(found.title).lineLimit(2)
+                                    if let st = found.status, !st.isEmpty {
+                                        Text(st).font(.caption)
+                                            .foregroundStyle(.secondary).lineLimit(1)
+                                    }
+                                }
+                                Spacer()
+                                Image(systemName: "play.circle.fill")
+                                    .foregroundStyle(Theme.accent)
+                            }
+                        }.buttonStyle(.plain)
+                    }
+                }
+            }
+        }
+        .task(id: d.id + d.title) {
+            guard !matchDone, !matchLoading else { return }
+            matchLoading = true
+            let title = d.title
+            let modules = store.enabledModules.filter {
+                $0.id != module.id && $0.supportSearch != false
+                    && ($0.capabilities == nil || $0.capabilities?.contains("search") == true)
+            }
+            var out: [(JSModule, [Item])] = []
+            await withTaskGroup(of: (JSModule, [Item])?.self) { group in
+                for m in modules {
+                    group.addTask {
+                        let host = JSModuleHost(module: m)
+                        guard let r: ListResult = try? await host.call(
+                            "search", params: ["keyword": title, "page": 1, "extra": [:]],
+                            timeout: 10), !r.items.isEmpty else { return nil }
+                        return (m, r.items)
+                    }
+                }
+                for await v in group { if let v { out.append(v) } }
+            }
+            matchResults = out.sorted { $0.0.name < $1.0.name }
+            matchLoading = false
+            matchDone = true
         }
     }
 
@@ -1706,7 +1818,10 @@ struct PlayerPage: View {
             && fsFailedURL != currentURL?.absoluteString
     }
     private var useFS: Bool {
-        (kernel == "fsplayer" || probeRoutedFS) && resolved?.audio == nil
+        // CENC 加密流只有 FS 带 decryption_key 能解，自动路由直达 FS
+        (kernel == "fsplayer" || probeRoutedFS
+         || (resolved?.decryptKey?.isEmpty == false && !kernelManuallySet))
+            && resolved?.audio == nil
     }
     private var useRemux: Bool {
         // 重封装已失败回退的 URL 不再进重封装（压过下面分离音轨强制条件）
@@ -2062,7 +2177,8 @@ struct PlayerPage: View {
                                 kernelManuallySet = true
                                 kernel = remuxFailedURL == url.absoluteString ? "aether" : "remux"
                             }, inline: inline,
-                            isFavorite: isFavorite, onToggleFavorite: { toggleFavorite() })
+                            isFavorite: isFavorite, onToggleFavorite: { toggleFavorite() },
+                            decryptKey: resolved?.decryptKey)
                             .ignoresSafeArea(edges: .all)
                             .id("fsplayer" + url.absoluteString + episode.id)
                             .onAppear { NativePiPSession.shared.takeover(except: nil) }
