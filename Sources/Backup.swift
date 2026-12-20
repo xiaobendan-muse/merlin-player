@@ -127,7 +127,8 @@ enum BackupService {
     static func snapshotCurrent() -> URL? {
         let stamp = Int(Date().timeIntervalSince1970)
         let url = docsURL.appendingPathComponent("pre-import-backup-\(stamp).json")
-        guard let data = try? encode(makeBackup(includeSensitive: true))  // 本机回滚快照含凭据，不出设备 else { return nil }
+        // 本机回滚快照含凭据，不出设备
+        guard let data = try? encode(makeBackup(includeSensitive: true)) else { return nil }
         do { try data.write(to: url, options: .atomic) } catch { return nil }
         // 只保留最近 3 份快照
         let items = ((try? FileManager.default.contentsOfDirectory(
