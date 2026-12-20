@@ -708,7 +708,7 @@ struct SearchableGate: ViewModifier {
     @Binding var keyword: String
     func body(content: Content) -> some View {
         if enabled {
-            content.searchable(text: $keyword, prompt: "搜索")
+            content.searchable(text: $keyword, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索")
         } else {
             content
         }
