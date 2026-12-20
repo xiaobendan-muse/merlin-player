@@ -1200,10 +1200,11 @@ struct DetailView: View {
                                           ? safeTop + playerHeight : 0)
                     }
                     .overlay(alignment: .topLeading) {
-                        if !isAutoPlay(detail) {
+                        if !playerFullscreen {
                             FloatingBackButton(onDark: true) { dismissDetail() }
                                 .padding(.leading, 12)
-                                .padding(.top, 54)
+                                .padding(.top, safeTop + 8)
+                                .zIndex(20)
                         }
                     }
                 }

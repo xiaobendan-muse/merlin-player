@@ -423,7 +423,7 @@ struct AetherTrialView: View {
                             if let sp = probeInfo?.downloadSpeed, sp > 0 {
                                 Text("已接收约 \(String(format: "%.1f", sp * Double(loadElapsed) / 1_000_000)) MB")
                             }
-                            if let host = url.host { Text("连接服务器 \(host)") }
+                            if let host = url.host, host != "127.0.0.1", host != "localhost" { Text("连接服务器 \(host)") }
                         }
                         .font(.caption.monospacedDigit()).foregroundStyle(.white.opacity(0.65))
                         if loadElapsed > 15 {
@@ -453,9 +453,12 @@ struct AetherTrialView: View {
                 PlaybackInfoOverlay(lines: infoOverlayLines)
                     .task(id: url) {
                         if probeInfo == nil {
-                            // 探流延后，不抢起播带宽
-                            try? await Task.sleep(nanoseconds: 2_500_000_000)
-                            if !Task.isCancelled {
+                            // 探流等首帧后再跑，不抢起播带宽（旧版 2.5 秒硬探，
+                            // 与起播同抢本地代理，网速显 0.1 且起播更慢）
+                            for _ in 0..<40 where !sawPlaying && !Task.isCancelled {
+                                try? await Task.sleep(nanoseconds: 500_000_000)
+                            }
+                            if sawPlaying && !Task.isCancelled {
                                 probeInfo = await InfoStreamProbe.probe(url: url, headers: headers)
                             }
                         }
@@ -470,7 +473,7 @@ struct AetherTrialView: View {
                         VStack(spacing: 0) {
                             topBar
                             Spacer()
-                            centerControls
+                            if sawPlaying { centerControls }
                             Spacer()
                             bottomBar
                             if !isLive { progressBar }
@@ -507,7 +510,12 @@ struct AetherTrialView: View {
                 }
                 .task(id: url) {
                     if probeInfo == nil {
-                        probeInfo = await InfoStreamProbe.probe(url: url, headers: headers)
+                        for _ in 0..<40 where !sawPlaying && !Task.isCancelled {
+                            try? await Task.sleep(nanoseconds: 500_000_000)
+                        }
+                        if sawPlaying && !Task.isCancelled {
+                            probeInfo = await InfoStreamProbe.probe(url: url, headers: headers)
+                        }
                     }
                 }
                 .padding(.top, inline ? 8 : max(12, (UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first?.windows.first?.safeAreaInsets.top ?? 0) + 4))
@@ -954,7 +962,7 @@ struct AetherTrialView: View {
         HStack(spacing: 10) {
             GeometryReader { geo in
                 let total = max(1, dur)
-                let frac = min(1, max(0, (scrubTime ?? pos) / total))
+                let frac = dur > 0 ? min(1, max(0, (scrubTime ?? pos) / total)) : 0
                 let knobX = min(max(geo.size.width * frac, 6), max(6, geo.size.width - 6))
                 ZStack(alignment: .leading) {
                     Capsule().fill(.white.opacity(0.35)).frame(height: 3)

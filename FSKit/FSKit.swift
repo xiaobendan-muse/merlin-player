@@ -445,7 +445,7 @@ private struct FSPlayerTrialView: View {
                 VStack(spacing: 0) {
                     topBar
                     Spacer()
-                    centerControls
+                    if sawPlaying { centerControls }
                     Spacer()
                     bottomBar
                     if !isLive { progressBar }
@@ -671,7 +671,7 @@ private struct FSPlayerTrialView: View {
         HStack(spacing: 10) {
             GeometryReader { geo in
                 let total = max(1, dur)
-                let frac = min(1, max(0, (scrubTime ?? pos) / total))
+                let frac = dur > 0 ? min(1, max(0, (scrubTime ?? pos) / total)) : 0
                 let knobX = min(max(geo.size.width * frac, 6), max(6, geo.size.width - 6))
                 ZStack(alignment: .leading) {
                     Capsule().fill(.white.opacity(0.35)).frame(height: 3)

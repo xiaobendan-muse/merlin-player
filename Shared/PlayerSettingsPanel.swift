@@ -587,10 +587,10 @@ enum InfoStreamProbe {
             }
         }
         if let segURL,
-           let (data, speed) = await fetch(segURL, headers: headers, rangeBytes: 1_048_576) {
+           let (data, speed) = await fetch(segURL, headers: headers, rangeBytes: 262_144) {
             if speed > 0 { info.downloadSpeed = speed }
             // 拉满 1MiB 时分片更大，码率只作下限不采用；完整分片才估
-            if data.count < 1_048_576, segDuration > 0, info.bitrate <= 0 {
+            if data.count < 262_144, segDuration > 0, info.bitrate <= 0 {
                 info.bitrate = Double(data.count) * 8 / segDuration
             }
         }

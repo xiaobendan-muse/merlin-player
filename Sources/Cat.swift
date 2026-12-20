@@ -949,7 +949,8 @@ struct CatDetailView: View {
         .overlay(alignment: .topLeading) {
             FloatingBackButton(onDark: true) { dismissDetail() }
                 .padding(.leading, 12)
-                .padding(.top, 54)
+                .padding(.top, 62)
+                .zIndex(20)
         }
         .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
