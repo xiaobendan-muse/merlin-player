@@ -1212,7 +1212,10 @@ struct CatDetailView: View {
             let expandedMajors: Set<String> = expandedCatDriveGroups
                 ?? Set(driveGroups.first.map { [$0.major] } ?? [])
             VStack(alignment: .leading, spacing: 16) {
-                Text("资源").font(.title3.bold())
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text("资源").font(.title3.bold())
+                    Text("\(allEntries.count)个").font(.caption).foregroundStyle(.secondary)
+                }
                 if driveGroups.isEmpty {
                     Text("该集暂无资源").font(.subheadline).foregroundStyle(.secondary)
                 }

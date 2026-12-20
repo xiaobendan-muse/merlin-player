@@ -1362,8 +1362,10 @@ struct TMDBDetailView: View {
                             }
                         }
                     }
-                    HStack {
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
                         Text("资源").font(.title3.bold())
+                        Text("\(matches.count + embyMatches.count)个")
+                            .font(.caption).foregroundStyle(.secondary)
                         if matching { ProgressView().controlSize(.small) }
                         Spacer()
                         Text("已搜 \(min(searchedModules, scopedModuleCount))/\(scopedModuleCount) 个模块")
@@ -3288,7 +3290,11 @@ struct EmbyDetailView: View {
                     // 画质从高到低横滚；版本未拉到/拉取失败退单卡默认版本
                     if let ep = isSeries ? selectedEpisode : item {
                         VStack(alignment: .leading, spacing: 10) {
-                            Text("资源").font(.title3.bold())
+                            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                                Text("资源").font(.title3.bold())
+                                Text("\(variantsForId == ep.Id && !sortedVariants.isEmpty ? sortedVariants.count : 1)个")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
                             ScrollView(.horizontal, showsIndicators: false) {
                                 HStack(spacing: 10) {
                                     if variantsForId == ep.Id && !sortedVariants.isEmpty {
