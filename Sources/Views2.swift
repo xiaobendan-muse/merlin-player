@@ -2377,6 +2377,12 @@ struct PlaybackSettingsView: View {
     @AppStorage(SettingsKey.doubleTapCenter) private var doubleTapCenter = "playPause"
     @AppStorage(SettingsKey.doubleTapRight) private var doubleTapRight = "seekForward"
     @AppStorage(SettingsKey.brightnessVolumeGesture) private var brightnessVolumeGesture = true
+    @State private var query = ""
+
+    // 设置搜索（照 Marco 分组+搜索）：按组关键词过滤，空搜全显
+    private func show(_ keywords: String) -> Bool {
+        query.isEmpty || keywords.localizedCaseInsensitiveContains(query)
+    }
 
     private func stepSeek(_ dir: Int) {
         let steps = [5, 10, 15, 30, 60]
@@ -2386,123 +2392,136 @@ struct PlaybackSettingsView: View {
 
     var body: some View {
         Form {
-            Section("自动播放") {
-                Toggle("进入详情自动播放（顶部小窗）", isOn: $autoPlayOnDetail)
-                Toggle("剧集自动播放下一集", isOn: $autoNextEpisode)
-                Text("点播先在详情小窗播，点全屏钮才全屏，不自动跳全屏。")
-                    .font(.caption2).foregroundStyle(.secondary)
-            }
-            Section("内核") {
-                Picker("默认内核", selection: $defaultKernel) {
-                    Text("自动").tag("auto")
-                    Text("Aether").tag("aether")
-                    Text("FSPlayer").tag("fsplayer")
-                    Text("系统原生").tag("avplayer")
-                    Text("封装").tag("remux")
+            if show("自动播放 下一集 详情小窗 auto") {
+                Section("自动播放") {
+                    Toggle("进入详情自动播放（顶部小窗）", isOn: $autoPlayOnDetail)
+                    Toggle("剧集自动播放下一集", isOn: $autoNextEpisode)
+                    Text("点播先在详情小窗播，点全屏钮才全屏，不自动跳全屏。")
+                        .font(.caption2).foregroundStyle(.secondary)
                 }
-                Text("作用于模块起始播放；模块自报内核、分离音轨与卡顿记忆仍可覆盖，播放失败自动降档不变。")
-                    .font(.caption2).foregroundStyle(.secondary)
-                Picker("重封装码率上限", selection: $remuxMaxBitrate) {
-                    Text("不限").tag(0.0)
-                    Text("≤4 Mbps").tag(4.0)
-                    Text("≤10 Mbps").tag(10.0)
-                    Text("≤25 Mbps").tag(25.0)
-                }
-                Text("只作用于重封装选档：取不超上限的最高档，全超则取最低档。")
-                    .font(.caption2).foregroundStyle(.secondary)
             }
-            Section("广告与弹幕") {
-                Toggle("跳过广告片段（AdSkip）", isOn: $adSkip)
-                Toggle("显示弹幕", isOn: $danmakuOn)
-                Toggle("显示网速 / 视频信息", isOn: $showVideoInfo)
-            }
-            Section("倍速与进度") {
-                Picker("默认倍速", selection: $defaultRate) {
-                    ForEach([0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0], id: \.self) { r in
-                        Text(r == 1.0 ? "1×" : String(format: "%g×", r)).tag(r)
+            if show("倍速 进度 画面模式 适应 填满 拉伸 记忆") {
+                Section("倍速与进度") {
+                    Picker("默认倍速", selection: $defaultRate) {
+                        ForEach([0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0], id: \.self) { r in
+                            Text(r == 1.0 ? "1×" : String(format: "%g×", r)).tag(r)
+                        }
                     }
-                }
-                .onChange(of: defaultRate) { _ in
-                    // 单键口径：清旧 aether.rate，免迁移逻辑把旧值盖回来
-                    UserDefaults.standard.removeObject(forKey: "aether.rate")
-                }
-                Picker("默认画面模式", selection: $fillMode) {
-                    Text("适应屏幕").tag(0)
-                    Text("填满屏幕").tag(1)
-                    Text("拉伸").tag(2)
-                }
-                Toggle("记忆播放进度", isOn: $rememberProgress)
-            }
-            Section("手势") {
-                Picker("长按倍速", selection: $longPressRate) {
-                    ForEach([1.5, 2.0, 2.5, 3.0], id: \.self) { r in
-                        Text(String(format: "%g×", r)).tag(r)
+                    .onChange(of: defaultRate) { _ in
+                        // 单键口径：清旧 aether.rate，免迁移逻辑把旧值盖回来
+                        UserDefaults.standard.removeObject(forKey: "aether.rate")
                     }
+                    Picker("默认画面模式", selection: $fillMode) {
+                        Text("适应屏幕").tag(0)
+                        Text("填满屏幕").tag(1)
+                        Text("拉伸").tag(2)
+                    }
+                    Toggle("记忆播放进度", isOn: $rememberProgress)
                 }
-                HStack {
-                    Text("快进快退时长")
-                    Spacer()
-                    Button { stepSeek(-1) } label: { Image(systemName: "minus") }
-                        .buttonStyle(.borderless)
-                    Text("\(seekSeconds)秒").monospacedDigit().frame(minWidth: 52)
-                    Button { stepSeek(1) } label: { Image(systemName: "plus") }
-                        .buttonStyle(.borderless)
-                }
-                Picker("双击左区（<33%）", selection: $doubleTapLeft) {
-                    Text("快退").tag("seekBack")
-                    Text("播放 / 暂停").tag("playPause")
-                    Text("快进").tag("seekForward")
-                    Text("全屏").tag("fullscreen")
-                    Text("关").tag("off")
-                }
-                Picker("双击中区", selection: $doubleTapCenter) {
-                    Text("播放 / 暂停").tag("playPause")
-                    Text("快退").tag("seekBack")
-                    Text("快进").tag("seekForward")
-                    Text("全屏").tag("fullscreen")
-                    Text("关").tag("off")
-                }
-                Picker("双击右区（>67%）", selection: $doubleTapRight) {
-                    Text("快进").tag("seekForward")
-                    Text("播放 / 暂停").tag("playPause")
-                    Text("快退").tag("seekBack")
-                    Text("全屏").tag("fullscreen")
-                    Text("关").tag("off")
-                }
-                Toggle("亮度和音量", isOn: $brightnessVolumeGesture)
-                Text("长按画面以所选倍速播放、横滑调档（1.25–3×）、松手恢复；双击按左/中/右分区执行上选动作；左侧上下滑调亮度、右侧调音量；下半屏上滑 48pt 锁定控制层，点左下锁钮解锁。")
-                    .font(.caption2).foregroundStyle(.secondary)
             }
-            Section("画面与控件") {
-                Picker("全屏方向", selection: $fullscreenDirection) {
-                    Text("自动").tag("auto")
-                    Text("横屏").tag("landscape")
-                    Text("竖屏").tag("portrait")
+            if show("手势 双击 长按 快进 快退 亮度 音量 锁定") {
+                Section("手势") {
+                    Picker("长按倍速", selection: $longPressRate) {
+                        ForEach([1.5, 2.0, 2.5, 3.0], id: \.self) { r in
+                            Text(String(format: "%g×", r)).tag(r)
+                        }
+                    }
+                    HStack {
+                        Text("快进快退时长")
+                        Spacer()
+                        Button { stepSeek(-1) } label: { Image(systemName: "minus") }
+                            .buttonStyle(.borderless)
+                        Text("\(seekSeconds)秒").monospacedDigit().frame(minWidth: 52)
+                        Button { stepSeek(1) } label: { Image(systemName: "plus") }
+                            .buttonStyle(.borderless)
+                    }
+                    Picker("双击左区（<33%）", selection: $doubleTapLeft) {
+                        Text("快退").tag("seekBack")
+                        Text("播放 / 暂停").tag("playPause")
+                        Text("快进").tag("seekForward")
+                        Text("全屏").tag("fullscreen")
+                        Text("关").tag("off")
+                    }
+                    Picker("双击中区", selection: $doubleTapCenter) {
+                        Text("播放 / 暂停").tag("playPause")
+                        Text("快退").tag("seekBack")
+                        Text("快进").tag("seekForward")
+                        Text("全屏").tag("fullscreen")
+                        Text("关").tag("off")
+                    }
+                    Picker("双击右区（>67%）", selection: $doubleTapRight) {
+                        Text("快进").tag("seekForward")
+                        Text("播放 / 暂停").tag("playPause")
+                        Text("快退").tag("seekBack")
+                        Text("全屏").tag("fullscreen")
+                        Text("关").tag("off")
+                    }
+                    Toggle("亮度和音量", isOn: $brightnessVolumeGesture)
+                    Text("长按画面以所选倍速播放、横滑调档（1.25–3×）、松手恢复；双击按左/中/右分区执行上选动作；左侧上下滑调亮度、右侧调音量；下半屏上滑 48pt 锁定控制层，点左下锁钮解锁。")
+                        .font(.caption2).foregroundStyle(.secondary)
                 }
-                Text("视频全屏时的方向。「自动」让横向视频横屏、竖向视频（如短剧）保持竖屏；播放器的旋转按钮仍可旋转正在播放的视频。")
-                    .font(.caption2).foregroundStyle(.secondary)
-                Toggle("自动画中画", isOn: $autoPiP)
-                HStack {
-                    Text("控件自动隐藏")
-                    Spacer()
-                    Button { controlHide = max(2, controlHide - 1) } label: { Image(systemName: "minus") }
-                        .buttonStyle(.borderless)
-                    Text("\(controlHide)秒").monospacedDigit().frame(minWidth: 52)
-                    Button { controlHide = min(15, controlHide + 1) } label: { Image(systemName: "plus") }
-                        .buttonStyle(.borderless)
+            }
+            if show("画面 全屏方向 横屏 竖屏 画中画 控件隐藏 缓冲") {
+                Section("画面与控件") {
+                    Picker("全屏方向", selection: $fullscreenDirection) {
+                        Text("自动").tag("auto")
+                        Text("横屏").tag("landscape")
+                        Text("竖屏").tag("portrait")
+                    }
+                    Text("视频全屏时的方向。「自动」让横向视频横屏、竖向视频（如短剧）保持竖屏；播放器的旋转按钮仍可旋转正在播放的视频。")
+                        .font(.caption2).foregroundStyle(.secondary)
+                    Toggle("自动画中画", isOn: $autoPiP)
+                    HStack {
+                        Text("控件自动隐藏")
+                        Spacer()
+                        Button { controlHide = max(2, controlHide - 1) } label: { Image(systemName: "minus") }
+                            .buttonStyle(.borderless)
+                        Text("\(controlHide)秒").monospacedDigit().frame(minWidth: 52)
+                        Button { controlHide = min(15, controlHide + 1) } label: { Image(systemName: "plus") }
+                            .buttonStyle(.borderless)
+                    }
+                    HStack {
+                        Text("播放缓冲")
+                        Spacer()
+                        Text("\(Int(bufferSeconds)) 秒").foregroundStyle(.secondary)
+                    }
+                    Slider(value: $bufferSeconds, in: 5...120, step: 5)
                 }
-                HStack {
-                    Text("播放缓冲")
-                    Spacer()
-                    Text("\(Int(bufferSeconds)) 秒").foregroundStyle(.secondary)
+            }
+            if show("广告 adskip 弹幕 网速 视频信息") {
+                Section("广告与弹幕") {
+                    Toggle("跳过广告片段（AdSkip）", isOn: $adSkip)
+                    Toggle("显示弹幕", isOn: $danmakuOn)
+                    Toggle("显示网速 / 视频信息", isOn: $showVideoInfo)
                 }
-                Slider(value: $bufferSeconds, in: 5...120, step: 5)
+            }
+            if show("内核 aether fsplayer 原生 封装 重封装 码率 高级") {
+                Section("内核（高级）") {
+                    Picker("默认内核", selection: $defaultKernel) {
+                        Text("自动").tag("auto")
+                        Text("Aether").tag("aether")
+                        Text("FSPlayer").tag("fsplayer")
+                        Text("系统原生").tag("avplayer")
+                        Text("封装").tag("remux")
+                    }
+                    Text("作用于模块起始播放；模块自报内核、分离音轨与卡顿记忆仍可覆盖，播放失败自动降档不变。")
+                        .font(.caption2).foregroundStyle(.secondary)
+                    Picker("重封装码率上限", selection: $remuxMaxBitrate) {
+                        Text("不限").tag(0.0)
+                        Text("≤4 Mbps").tag(4.0)
+                        Text("≤10 Mbps").tag(10.0)
+                        Text("≤25 Mbps").tag(25.0)
+                    }
+                    Text("只作用于重封装选档：取不超上限的最高档，全超则取最低档。")
+                        .font(.caption2).foregroundStyle(.secondary)
+                }
             }
         }
         .scrollContentBackground(.hidden)
         .background(Theme.bg.ignoresSafeArea())
         .navigationTitle("播放")
         .navigationBarTitleDisplayMode(.inline)
+        .searchable(text: $query, prompt: "搜索设置")
     }
 }
 
@@ -2518,81 +2537,101 @@ struct SettingsView: View {
         }
     }
     @State private var tmdbKey = ""
+    @State private var query = ""
     @AppStorage("appearance.mode") private var appearanceMode = "system"
     @AppStorage("subscriptions.autoUpdate") private var autoUpdateSubs = false
+
+    // 设置搜索（照 Marco 分组+搜索）：常用在前、高级在后，按组关键词过滤
+    private func show(_ keywords: String) -> Bool {
+        query.isEmpty || keywords.localizedCaseInsensitiveContains(query)
+    }
 
     var body: some View {
         NavigationStack {
             Form {
-                Section("外观与订阅") {
-                    Picker("深色模式", selection: $appearanceMode) {
-                        Text("跟随系统").tag("system")
-                        Text("浅色").tag("light")
-                        Text("深色").tag("dark")
-                    }
-                    Toggle("订阅每日自动更新", isOn: $autoUpdateSubs)
-                    Text("打开 App 时距上次自动更新满 24 小时才更新，失败只在订阅卡标红。")
-                        .font(.footnote).foregroundStyle(.secondary)
-                }
-                Section {
-                    NavigationLink {
-                        PlaybackSettingsView()
-                    } label: {
-                        HStack {
-                            Label("播放", systemImage: "play.rectangle.fill")
-                            Spacer()
-                            Text("自动播放 / 倍速 / 弹幕").font(.footnote).foregroundStyle(.secondary)
+                if show("播放 自动播放 倍速 弹幕 手势 内核 画中画 广告") {
+                    Section("播放") {
+                        NavigationLink {
+                            PlaybackSettingsView()
+                        } label: {
+                            HStack {
+                                Label("播放设置", systemImage: "play.rectangle.fill")
+                                Spacer()
+                                Text("自动播放 / 手势 / 内核").font(.footnote).foregroundStyle(.secondary)
+                            }
                         }
                     }
                 }
-                Section("存储空间") {
-                    StorageBarView()
-                    NavigationLink {
-                        LocalCacheView()
-                    } label: {
-                        Label("本地缓存", systemImage: "internaldrive")
+                if show("外观 深色 浅色 首页 编排 排序 分区") {
+                    Section("外观与首页") {
+                        Picker("深色模式", selection: $appearanceMode) {
+                            Text("跟随系统").tag("system")
+                            Text("浅色").tag("light")
+                            Text("深色").tag("dark")
+                        }
+                        NavigationLink {
+                            HomeLayoutView()
+                        } label: {
+                            Label("首页分区排序与显隐", systemImage: "rectangle.grid.1x2")
+                        }
                     }
                 }
-                Section("首页编排") {
-                    NavigationLink("分区排序与显隐") { HomeLayoutView() }
-                }
-                Section("TMDB") {
-                    MaskedField("TMDB API Key（首页海报必填）", text: $tmdbKey)
-                        .onAppear { tmdbKey = SecureStore.get(SettingsKey.tmdbKey) ?? "" }
-                        .onChange(of: tmdbKey) { SecureStore.set($0, forKey: SettingsKey.tmdbKey) }
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                }
-                Section("模块") {
-                    NavigationLink {
-                        EnvVarsView()
-                    } label: {
-                        Label("环境变量", systemImage: "slider.horizontal.3")
+                if show("订阅 自动更新 模块 环境变量 cookie 变量") {
+                    Section("订阅与模块") {
+                        Toggle("订阅每日自动更新", isOn: $autoUpdateSubs)
+                        Text("打开 App 时距上次自动更新满 24 小时才更新，失败只在订阅卡标红。")
+                            .font(.footnote).foregroundStyle(.secondary)
+                        NavigationLink {
+                            EnvVarsView()
+                        } label: {
+                            Label("环境变量", systemImage: "slider.horizontal.3")
+                        }
+                        Text("备份在「更多」、网盘账号在「媒体库」，设置页不再重复放入口。")
+                            .font(.footnote).foregroundStyle(.secondary)
                     }
-                    Text("备份在「更多」、网盘账号在「媒体库」，设置页不再重复放入口。")
-                        .font(.footnote).foregroundStyle(.secondary)
                 }
-                Section("关于") {
-                    HStack { Text("版本"); Spacer(); Text(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "").foregroundStyle(.secondary) }
-                    HStack { Text("内核"); Spacer(); Text("自动（Aether/FSPlayer）").foregroundStyle(.secondary) }
+                if show("存储 缓存 空间 本地") {
+                    Section("存储空间") {
+                        StorageBarView()
+                        NavigationLink {
+                            LocalCacheView()
+                        } label: {
+                            Label("本地缓存", systemImage: "internaldrive")
+                        }
+                    }
                 }
-                Section("鸣谢") {
-                    creditRow("AetherEngine", "播放内核", "github.com/superuser404notfound/AetherEngine")
-                    creditRow("RemuxKit", "自编译重封装（拆流换 fMP4 硬解）", nil)
-                    creditRow("Hamo", "JS 模块协议参考（apiVersion 3）", nil)
-                    creditRow("TMDB", "影视元数据", "themoviedb.org")
-                    creditRow("Emby", "媒体服务器接口", "emby.media")
-                    Text("本应用为个人自用工具，模块与媒体内容由用户自行添加。")
-                        .font(.footnote).foregroundStyle(.secondary)
+                if show("tmdb 数据源 海报 key") {
+                    Section("数据源") {
+                        MaskedField("TMDB API Key（首页海报必填）", text: $tmdbKey)
+                            .onAppear { tmdbKey = SecureStore.get(SettingsKey.tmdbKey) ?? "" }
+                            .onChange(of: tmdbKey) { SecureStore.set($0, forKey: SettingsKey.tmdbKey) }
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                    }
+                }
+                if show("关于 版本 内核 鸣谢") {
+                    Section("关于") {
+                        HStack { Text("版本"); Spacer(); Text(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "").foregroundStyle(.secondary) }
+                        HStack { Text("内核"); Spacer(); Text("自动（Aether/FSPlayer）").foregroundStyle(.secondary) }
+                    }
+                    Section("鸣谢") {
+                        creditRow("AetherEngine", "播放内核", "github.com/superuser404notfound/AetherEngine")
+                        creditRow("RemuxKit", "自编译重封装（拆流换 fMP4 硬解）", nil)
+                        creditRow("Hamo", "JS 模块协议参考（apiVersion 3）", nil)
+                        creditRow("TMDB", "影视元数据", "themoviedb.org")
+                        creditRow("Emby", "媒体服务器接口", "emby.media")
+                        Text("本应用为个人自用工具，模块与媒体内容由用户自行添加。")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
                 }
             }
             .scrollContentBackground(.hidden)
             .background(Theme.bg.ignoresSafeArea())
             .navigationTitle("设置")
+            .searchable(text: $query, prompt: "搜索设置")
         }
     }
 }
-
 
 struct AddEmbyView: View {
     @EnvironmentObject var embyStore: EmbyStore
