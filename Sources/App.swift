@@ -407,6 +407,9 @@ enum DetailTextCleaner {
     static func summary(_ raw: String) -> String {
         var t = raw.replacingOccurrences(of: "<[^>]+>", with: " ",
                                          options: .regularExpression)
+        for marker in ["[展开全部]", "[收起部分]", "展开全部", "收起部分"] {
+            t = t.replacingOccurrences(of: marker, with: " ")
+        }
         // 有「简介：」取最后一段正文（前面多是元信息拼接）
         if let r = t.range(of: "简介[:：]", options: .regularExpression) {
             // 若正文里又出现第二份元信息标记，截到标记前
@@ -422,6 +425,15 @@ enum DetailTextCleaner {
         t = t.replacingOccurrences(of: "\\s+", with: " ",
                                    options: .regularExpression)
             .trimmingCharacters(in: .whitespaces)
+        // 句子级去重（同句重复两遍只留一份）
+        if t.contains("。") {
+            var seen = Set<String>(); var kept: [String] = []
+            for part in t.components(separatedBy: "。") {
+                let key = part.trimmingCharacters(in: .whitespaces)
+                if key.isEmpty || seen.insert(key).inserted { kept.append(part) }
+            }
+            t = kept.joined(separator: "。")
+        }
         // 正文自重复（后半与前半相同）只留一份
         if t.count > 40 {
             let half = t.index(t.startIndex, offsetBy: t.count / 2)
