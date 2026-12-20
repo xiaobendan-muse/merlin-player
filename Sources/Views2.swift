@@ -2456,7 +2456,13 @@ struct PlaybackSettingsView: View {
 
     // 设置搜索（照 Marco 分组+搜索）：按组关键词过滤，空搜全显
     private func show(_ keywords: String) -> Bool {
-        query.isEmpty || keywords.localizedCaseInsensitiveContains(query)
+        // 搜完整项名也要命中：query 含任一关键词 token 即算（旧版只查
+        // keywords 含 query，搜「进入详情自动播放」整名无结果）
+        if query.isEmpty { return true }
+        if keywords.localizedCaseInsensitiveContains(query) { return true }
+        return keywords.split(separator: " ").contains {
+            query.localizedCaseInsensitiveContains(String($0))
+        }
     }
 
     private func stepSeek(_ dir: Int) {
@@ -2609,7 +2615,13 @@ struct SettingsView: View {
 
     // 设置搜索（照 Marco 分组+搜索）：常用在前、高级在后，按组关键词过滤
     private func show(_ keywords: String) -> Bool {
-        query.isEmpty || keywords.localizedCaseInsensitiveContains(query)
+        // 搜完整项名也要命中：query 含任一关键词 token 即算（旧版只查
+        // keywords 含 query，搜「进入详情自动播放」整名无结果）
+        if query.isEmpty { return true }
+        if keywords.localizedCaseInsensitiveContains(query) { return true }
+        return keywords.split(separator: " ").contains {
+            query.localizedCaseInsensitiveContains(String($0))
+        }
     }
 
     var body: some View {
