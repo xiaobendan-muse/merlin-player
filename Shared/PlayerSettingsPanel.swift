@@ -723,9 +723,8 @@ struct FullscreenPlayerChrome<AirPlay: View, Progress: View>: View {
     private var bottomRow: some View {
         ZStack {
             HStack(spacing: 34) {
-                if !isLive {
-                    iconButton("backward.end.fill", label: "上一集",
-                               action: onPrev ?? {}).opacity(onPrev == nil ? 0.35 : 1)
+                if let onPrev, !isLive {
+                    iconButton("backward.end.fill", label: "上一集", action: onPrev)
                 }
                 Button { onInteract(); onPlayPause() } label: {
                     Image(systemName: playing ? "pause.fill" : "play.fill")
@@ -735,9 +734,8 @@ struct FullscreenPlayerChrome<AirPlay: View, Progress: View>: View {
                         .contentShape(Rectangle())
                 }
                 .accessibilityLabel(playing ? "暂停" : "播放")
-                if !isLive {
-                    iconButton("forward.end.fill", label: "下一集",
-                               action: onNext ?? {}).opacity(onNext == nil ? 0.35 : 1)
+                if let onNext, !isLive {
+                    iconButton("forward.end.fill", label: "下一集", action: onNext)
                 }
             }
             HStack {
