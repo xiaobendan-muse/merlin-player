@@ -271,6 +271,10 @@ struct AetherTrialView: View {
             Color.black
             if let engine {
                 AetherPlayerSurface(engine: engine)
+                    // 适应屏幕（填满裁切）：native 路靠 videoGravity；软件渲染路
+                    // 无 gravity API，画面层按容器/视频比例差放大裁切，真生效
+                    // 不做假按钮。视频尺寸未知时按 16:9 估（原始比例恒不缩放）。
+                    .scaleEffect(aspectFillScale(container: geo.size, engine: engine))
                     .contentShape(Rectangle())
                     // 手势只挂画面层：控制层按钮在上层拦截点按，不再误触发显隐；
                     // 双击优先于单击（exclusively），单击不再闪烁。
@@ -1393,6 +1397,16 @@ struct AetherTrialView: View {
     }
     @MainActor private func applyGravity() {
         engine?.nativePlayerLayer?.videoGravity = aspectFill ? .resizeAspectFill : .resizeAspect
+    }
+    // 软件渲染路填满裁切倍率：容器比视频宽→放大裁上下，容器比视频高→放大裁左右；
+    // native 路 gravity 已裁切，不叠加缩放防双裁。原始比例恒 1（完整画面留黑边）。
+    private func aspectFillScale(container: CGSize, engine: AetherEngine) -> CGFloat {
+        guard aspectFill, engine.nativePlayerLayer == nil,
+              container.width > 0, container.height > 0 else { return 1 }
+        let videoAspect: CGFloat = videoSize.width > 0 && videoSize.height > 0
+            ? videoSize.width / videoSize.height : 16.0 / 9.0
+        let containerAspect = container.width / container.height
+        return min(2, max(containerAspect / videoAspect, videoAspect / containerAspect))
     }
     private var autoPiPEnabled: Bool {
         UserDefaults.standard.object(forKey: "settings.autoPiP") as? Bool ?? true
