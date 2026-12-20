@@ -1527,10 +1527,10 @@ private struct FSPlayerTrialView: View {
                 didSkipOutro = true
                 if let onNext, UserDefaults.standard.object(forKey: "settings.autoNextEpisode") as? Bool ?? true { onNext() } else { seek(to: dur) }
             }
-            // 看门狗：首帧 30 秒零进展 / 起播后进度冻结（点播 15 秒、直播 8 秒）自动回退
+            // 看门狗：无首帧 20 秒降档（用户定版） / 起播后进度冻结（点播 15 秒、直播 8 秒）自动回退
             if wantsPlayback && !scrubbing {
-                if !sawPlaying && loadElapsed > 8 {
-                    autoFail("FSPlayer 8 秒无首帧，自动降档")
+                if !sawPlaying && loadElapsed >= 20 {
+                    autoFail("FSPlayer 20 秒无首帧，自动降档")
                     return
                 }
                 if sawPlaying {

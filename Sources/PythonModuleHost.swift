@@ -304,10 +304,12 @@ final class PythonModuleHost {
                 if ok {
                     // 成功清本源计数与熔断截止（旧版不清 breakerUntil，
                     // 健康源恢复后仍被拒满 60 秒）
-                    Self.breakerLock.lock()
-                    Self.timeoutCounts[moduleId] = 0
-                    Self.breakerUntilByModule[moduleId] = nil
-                    Self.breakerLock.unlock()
+                    if !breakerExempt {
+                        Self.breakerLock.lock()
+                        Self.timeoutCounts[moduleId] = 0
+                        Self.breakerUntilByModule[moduleId] = nil
+                        Self.breakerLock.unlock()
+                    }
                     let result = obj["result"] ?? NSNull()
                     if let data = try? JSONSerialization.data(
                             withJSONObject: result, options: [.fragmentsAllowed]),

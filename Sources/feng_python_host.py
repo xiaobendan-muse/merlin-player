@@ -420,6 +420,12 @@ def _translate_jquery_pseudo(selector):
         post = lambda els, n=needle, p=prev: [e for e in (p(els) if p else els)
                                               if n in e.get_text()]
     for name, fn in (
+        (":visible", lambda els: [e for e in els
+                                  if "display:none" not in (e.get("style") or "").replace(" ", "")
+                                  and e.get("type") != "hidden"]),
+        (":hidden", lambda els: [e for e in els
+                                 if "display:none" in (e.get("style") or "").replace(" ", "")
+                                 or e.get("type") == "hidden"]),
         (":first", lambda els: els[:1]),
         (":last", lambda els: els[-1:]),
         (":even", lambda els: els[::2]),

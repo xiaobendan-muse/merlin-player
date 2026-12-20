@@ -81,11 +81,22 @@ static BOOL FengPythonInitialize(NSString *bootstrap) {
 // 失效，必须换回主 tstate 再 SaveThread 释放，否则下一次 RestoreThread
 // 在已持 GIL 时再抢非递归锁自死锁（2号复核 P0，第 9 个 py 源触发）。
 // 调用前不得持有 GIL。
-static void FengEndSubInterpreter(PyThreadState *tstate) {
+// 返回 NO 表示子解释器里还有自起线程，跳过淘汰（EndInterpreter 会 abort）
+static BOOL FengEndSubInterpreter(PyThreadState *tstate) {
     PyEval_RestoreThread(tstate);
+    long threads = 1;
+    PyObject *mod = PyImport_ImportModule("threading");
+    if (mod) {
+        PyObject *count = PyObject_CallMethod(mod, "active_count", NULL);
+        if (count) { threads = PyLong_AsLong(count); Py_DECREF(count); }
+        Py_DECREF(mod);
+    }
+    PyErr_Clear();
+    if (threads > 1) { PyEval_SaveThread(); return NO; }
     Py_EndInterpreter(tstate);
     PyThreadState_Swap(FengMainTState);
     PyEval_SaveThread();
+    return YES;
 }
 
 // 在当前线程状态（已持有 GIL）里调用 __feng_call
@@ -243,12 +254,13 @@ NSString * _Nullable FengPythonCallForModule(NSString *bootstrap,
                     if (victim == nil) break;
                     PyThreadState *victimTState =
                         (PyThreadState *)FengSubTStates[victim].pointerValue;
+                    [FengSubLock unlock];
+                    BOOL ended = FengEndSubInterpreter(victimTState);
+                    [FengSubLock lock];
+                    if (!ended) break;  // 有自起线程，软上限保留不硬杀
                     [FengSubTStates removeObjectForKey:victim];
                     [FengSubInUse removeObjectForKey:victim];
                     [FengSubLRU removeObject:victim];
-                    [FengSubLock unlock];
-                    FengEndSubInterpreter(victimTState);
-                    [FengSubLock lock];
                 }
             } else {
                 // 同源 Swift 侧串行，实际不会并发创建；防御性复用已有的，

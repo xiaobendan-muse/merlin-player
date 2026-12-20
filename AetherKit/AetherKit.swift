@@ -701,8 +701,8 @@ struct AetherTrialView: View {
                 if !sawPlaying {
                     let e = Int(Date().timeIntervalSince(loadStart))
                     if e != loadElapsed { loadElapsed = e }
-                    // 快速降档预算：15 秒无首帧自动降档，不干等
-                    if e > 8 && wantsPlayback && !failed { fallbackToRemux(); return }
+                    // 无首帧降档等待 20 秒（用户定版，慢源误降保护）；报错立即降、卡死判定不变
+                    if e >= 20 && wantsPlayback && !failed { fallbackToRemux(); return }
                 }
                 if let engine, loadingURL == url {
                     // BUG-21 小窗进出：页内关小窗系统可能顺手暂停，按意图续播

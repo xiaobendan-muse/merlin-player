@@ -610,7 +610,7 @@ enum QualityBucket {
                     + "(?=(24|25|30|48|50|60|120)(?![0-9])|hevc|h265|h\\.265|x265|av1|(?![a-z0-9]))",
                     options: .regularExpression) != nil
         }
-        if res("4k") || (res("2160p") || tok("2160")) || tok("uhd")
+        if res("4k") || (res("2160p") || tok("2160")) || res("uhd")
             || t.contains("3840x2160") || t.contains("3840×2160") { return "4K" }
         if (res("1080p") || tok("1080")) || t.contains("1920x1080") || t.contains("1920×1080")
             || t.contains("蓝光") || t.contains("原盘")
@@ -739,8 +739,13 @@ enum DriveGroup {
             return entry.canonical
         }
         var name = lineName
-        for token in ["2160P", "2160", "1080P", "1080", "720P", "720", "4K", "UHD",
-                      "原盘", "蓝光", "超高清", "超清", "高清"] {
+        // 数字 token 须边界匹配，10800 不许剥成 0 误判 1080P
+        for token in ["2160P", "2160", "1080P", "1080", "720P", "720", "4K", "UHD"] {
+            name = name.replacingOccurrences(
+                of: "(?i)(?<![A-Za-z0-9])" + token + "(?![A-Za-z0-9])",
+                with: "", options: .regularExpression)
+        }
+        for token in ["原盘", "蓝光", "超高清", "超清", "高清"] {
             name = name.replacingOccurrences(of: token, with: "", options: [.caseInsensitive])
         }
         name = name.trimmingCharacters(in: CharacterSet(charactersIn: " \t-_|·/"))
@@ -4669,7 +4674,7 @@ struct MerlinPlayerView: View {
                     if !suppressStall && (!coordinator.isPaused || coordinator.isWaiting) {
                         if cur == lastStallCheckTime { stallSeconds += 1 } else { stallSeconds = 0 }
                         lastStallCheckTime = cur
-                        let stallLimit = isLive ? 8 : (cur == 0 ? 30 : 15)
+                        let stallLimit = isLive ? 8 : (cur == 0 ? 20 : 15) // 无首帧20秒定版
                         if stallSeconds >= stallLimit && !stallFired && coordinator.errorText == nil {
                             stallFired = true
                             coordinator.errorText = "播放卡住"
