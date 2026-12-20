@@ -48,6 +48,7 @@ struct PlayerSettingsState {
     var aspectMode: Int
     var sourceText: String          // 片源与画质行状态：内核 · 清晰度
     var subtitleText: String        // 字幕行状态：关 / 轨名
+    var audioText: String = "默认"  // 音频行状态：当前音轨名
     var danmakuText: String?        // nil 不显示弹幕行
     var skipText: String?           // nil 不显示（直播）；未设置 / 已设置
     var timerMode: Int              // 0 关 / -1 播完本集 / >0 分钟（全局单例口径）
@@ -133,7 +134,8 @@ struct PlayerSettingsPanel<Subpage: View>: View {
     private var pageTitle: String {
         switch page {
         case "source": return "片源与画质"
-        case "tracks": return "字幕"
+        case "tracks", "subtitle": return "字幕"
+        case "audio": return "音频"
         case "danmaku": return "弹幕"
         case "aspect": return "画面"
         case "skip": return "跳过片头片尾"
@@ -187,15 +189,15 @@ struct PlayerSettingsPanel<Subpage: View>: View {
                 row(icon: "play.tv.fill", tint: .purple, title: "片源与画质",
                     value: state.sourceText) { go("source") }
                 divider
+                row(icon: "waveform", tint: .green, title: "音频",
+                    value: state.audioText) { go("audio") }
+                divider
                 row(icon: "captions.bubble.fill", tint: .orange, title: "字幕",
-                    value: state.subtitleText) { go("tracks") }
+                    value: state.subtitleText) { go("subtitle") }
                 if let danmakuText = state.danmakuText {
                     divider
                     row(icon: "text.bubble.fill", tint: .cyan, title: "弹幕",
-                        value: danmakuText) {
-                        if let openDanmaku = actions.openDanmaku { openDanmaku() }
-                        else { go("danmaku") }
-                    }
+                        value: danmakuText) { go("danmaku") }
                 }
                 divider
                 row(icon: "photo.fill", tint: .blue, title: "画面",
@@ -311,6 +313,12 @@ struct PlayerSettingsPanel<Subpage: View>: View {
             }
             .background(Color.white.opacity(0.12),
                         in: RoundedRectangle(cornerRadius: 20))
+        case "subtitle":
+            subpage(page)
+            SubtitleStyleControls()
+        case "danmaku":
+            subpage(page)
+            DanmakuStyleControls(openHost: actions.openDanmaku)
         default:
             subpage(page)
         }
@@ -855,5 +863,86 @@ enum PlayerScreenshot {
         let time = CMTime(seconds: max(0, seconds), preferredTimescale: 600)
         guard let result = try? await gen.image(at: time) else { return nil }
         return UIImage(cgImage: result.image)
+    }
+}
+
+// 字幕三件（照映匣）：外挂添加（地址）、样式（字号/描边）、延迟微调。
+// 存 UserDefaults 四内核同读；宿主 overlay 按字号/描边渲染、按延迟偏移 cue 时钟，
+// 添加的地址宿主优先加载为外挂字幕（原生/重封装 overlay 路）。
+struct SubtitleStyleControls: View {
+    @AppStorage("subtitle.fontSize") private var fontSize = 17.0
+    @AppStorage("subtitle.outline") private var outline = true
+    @AppStorage("subtitle.delay") private var delay = 0.0
+    @AppStorage("subtitle.customURL") private var customURL = ""
+    @State private var draft = ""
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("字幕样式").font(.subheadline.bold()).foregroundStyle(.white)
+            HStack {
+                Text("字号").foregroundStyle(.white)
+                Slider(value: $fontSize, in: 13...26, step: 1)
+                Text("\(Int(fontSize))").foregroundStyle(.white).font(.caption.monospacedDigit())
+            }
+            Toggle("描边", isOn: $outline).foregroundStyle(.white)
+            HStack {
+                Text("延迟").foregroundStyle(.white)
+                Slider(value: $delay, in: -5...5, step: 0.5)
+                Text(String(format: "%+.1f秒", delay)).foregroundStyle(.white).font(.caption.monospacedDigit())
+            }
+            Text("添加外挂字幕（SRT/VTT 地址）").font(.subheadline.bold()).foregroundStyle(.white)
+            TextField("https://…/sub.srt", text: $draft)
+                .textFieldStyle(.roundedBorder).autocorrectionDisabled()
+                .textInputAutocapitalization(.never)
+            HStack(spacing: 12) {
+                Button("添加") {
+                    let v = draft.trimmingCharacters(in: .whitespaces)
+                    if URL(string: v)?.host != nil { customURL = v; draft = "" }
+                }.foregroundStyle(.white)
+                if !customURL.isEmpty {
+                    Button("移除已添加") { customURL = "" }.foregroundStyle(.orange)
+                }
+            }
+            if !customURL.isEmpty {
+                Text("已添加：\(customURL)").font(.caption).foregroundStyle(.white.opacity(0.6)).lineLimit(1)
+            }
+        }
+        .padding(.top, 8)
+    }
+}
+
+// 弹幕子页（照映匣）：开关在各内核子页，区域/透明度/字号在此并入面板；
+// 写与宿主 DanmakuController 同一份 UserDefaults 并发通知，宿主即时重读。
+struct DanmakuStyleControls: View {
+    var openHost: (() -> Void)? = nil
+    @AppStorage("danmakuArea") private var area = 1
+    @AppStorage("danmakuOpacity") private var opacity = 1.0
+    @AppStorage("danmakuSize") private var fontSize = 14.0
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("弹幕显示").font(.subheadline.bold()).foregroundStyle(.white)
+            Picker("区域", selection: $area) {
+                Text("全屏").tag(0); Text("上半").tag(1); Text("上1/3").tag(2)
+            }.pickerStyle(.segmented)
+            HStack {
+                Text("透明度").foregroundStyle(.white)
+                Slider(value: $opacity, in: 0.3...1, step: 0.1)
+                Text(String(format: "%.1f", opacity)).foregroundStyle(.white).font(.caption.monospacedDigit())
+            }
+            HStack {
+                Text("字号").foregroundStyle(.white)
+                Slider(value: $fontSize, in: 11...24, step: 1)
+                Text("\(Int(fontSize))").foregroundStyle(.white).font(.caption.monospacedDigit())
+            }
+            if let openHost {
+                Button("搜索 / 导入弹幕…") { openHost() }.foregroundStyle(.white)
+            }
+        }
+        .padding(.top, 8)
+        .onChange(of: area) { _ in notify() }
+        .onChange(of: opacity) { _ in notify() }
+        .onChange(of: fontSize) { _ in notify() }
+    }
+    private func notify() {
+        NotificationCenter.default.post(name: Notification.Name("DanmakuSettingsChanged"), object: nil)
     }
 }

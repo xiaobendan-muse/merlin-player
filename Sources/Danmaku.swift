@@ -451,6 +451,12 @@ final class DanmakuController: ObservableObject {
 
     init() {
         let d = UserDefaults.standard
+        NotificationCenter.default.addObserver(forName: Notification.Name("DanmakuSettingsChanged"), object: nil, queue: .main) { [weak self] _ in
+            let d = UserDefaults.standard
+            self?.area = d.object(forKey: "danmakuArea") as? Int ?? 1
+            self?.opacity = d.object(forKey: "danmakuOpacity") as? Double ?? 1
+            self?.fontSize = d.object(forKey: "danmakuSize") as? Double ?? 14
+        }
         isOn = d.object(forKey: "danmakuOn") as? Bool ?? true
         fontSize = d.object(forKey: "danmakuSize") as? Double ?? 14
         opacity = d.object(forKey: "danmakuOpacity") as? Double ?? 1

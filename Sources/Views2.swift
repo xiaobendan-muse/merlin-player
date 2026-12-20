@@ -3564,11 +3564,12 @@ struct DirectPlayerPage: View {
             // 外挂字幕 overlay：原生/重封装无外挂字幕接口，宿主层按时钟渲染 SRT/VTT，
             // 切内核不丢（Aether/FS 自带渲染时不叠加）
             if (useRemux || (!useFS && (kernel ?? effectiveStartKernel) == "avplayer")),
-               let cue = subtitleCues.first(where: { aetherTime >= $0.start && aetherTime <= $0.end }) {
+               let cue = subtitleCues.first(where: { let t = aetherTime - UserDefaults.standard.double(forKey: "subtitle.delay"); return t >= $0.start && t <= $0.end }) {
                 VStack {
                     Spacer()
                     Text(cue.text)
-                        .font(.system(size: 17, weight: .semibold))
+                        .font(.system(size: CGFloat(UserDefaults.standard.object(forKey: "subtitle.fontSize") as? Double ?? 17), weight: .semibold))
+                            .shadow(color: (UserDefaults.standard.object(forKey: "subtitle.outline") as? Bool ?? true) ? .black : .clear, radius: 2)
                         .foregroundStyle(.white)
                         .multilineTextAlignment(.center)
                         .padding(.horizontal, 12).padding(.vertical, 6)
@@ -4411,6 +4412,7 @@ struct MerlinPlayerView: View {
                 aspectMode: coordinator.aspectMode,
                 sourceText: [kernelName, variantName].compactMap { $0 }.joined(separator: " · "),
                 subtitleText: coordinator.selectedOption(.legible)?.displayName ?? "关",
+                audioText: coordinator.selectedOption(.audible)?.displayName ?? "默认",
                 danmakuText: danmakuInfoText,
                 skipText: isLive ? nil : (skipSet ? "已设置" : "未设置"),
                 timerMode: SleepTimerStore.mode,

@@ -2122,20 +2122,21 @@ struct PlayerPage: View {
             }
                 .animation(Theme.Motion.drawer, value: showDanmakuPanel)
                 .statusBarHidden(!inline)  // 内嵌显状态栏，只全屏隐藏
-                .task(id: resolved?.subtitles?.first?.url ?? "") {
-                    guard let sub = resolved?.subtitles?.first,
-                          let subURL = URL(string: sub.url), subURL.host != nil
+                .task(id: (UserDefaults.standard.string(forKey: "subtitle.customURL") ?? "") + "|" + (resolved?.subtitles?.first?.url ?? "")) {
+                    let custom = UserDefaults.standard.string(forKey: "subtitle.customURL") ?? ""
+                    let subURLString = custom.isEmpty ? (resolved?.subtitles?.first?.url ?? "") : custom
+                    guard let subURL = URL(string: subURLString), subURL.host != nil
                     else { subtitleCues = []; return }
-                    guard subtitleCueKey != sub.url else { return }
-                    subtitleCueKey = sub.url
+                    guard subtitleCueKey != subURLString else { return }
+                    subtitleCueKey = subURLString
                     var req = URLRequest(url: subURL)
                     req.timeoutInterval = 10
-                    (sub.headers ?? [:]).forEach { req.setValue($0.value, forHTTPHeaderField: $0.key) }
+                    (resolved?.subtitles?.first?.headers ?? [:]).forEach { req.setValue($0.value, forHTTPHeaderField: $0.key) }
                     guard let (data, _) = try? await URLSession.shared.data(for: req),
                           data.count <= 4 * 1024 * 1024,
                           let text = String(data: data, encoding: .utf8)
                               ?? String(data: data, encoding: .isoLatin1) else { return }
-                    guard subtitleCueKey == sub.url else { return }
+                    guard subtitleCueKey == subURLString else { return }
                     subtitleCues = DirectPlayerPage.parseSubtitleCues(text)
                 }
                 .task(id: danmakuTaskID) {
@@ -2454,11 +2455,12 @@ struct PlayerPage: View {
     @ViewBuilder private var subtitleOverlay: some View {
                 // 外挂字幕 overlay：原生/重封装无外挂接口，宿主按时钟渲染，切内核不丢
                 if (useRemux || kernel == "avplayer"),
-                   let cue = subtitleCues.first(where: { aetherTime >= $0.start && aetherTime <= $0.end }) {
+                   let cue = subtitleCues.first(where: { let t = aetherTime - UserDefaults.standard.double(forKey: "subtitle.delay"); return t >= $0.start && t <= $0.end }) {
                     VStack {
                         Spacer()
                         Text(cue.text)
-                            .font(.system(size: 17, weight: .semibold))
+                            .font(.system(size: CGFloat(UserDefaults.standard.object(forKey: "subtitle.fontSize") as? Double ?? 17), weight: .semibold))
+                            .shadow(color: (UserDefaults.standard.object(forKey: "subtitle.outline") as? Bool ?? true) ? .black : .clear, radius: 2)
                             .foregroundStyle(.white)
                             .multilineTextAlignment(.center)
                             .padding(.horizontal, 12).padding(.vertical, 6)

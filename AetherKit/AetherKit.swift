@@ -215,6 +215,8 @@ struct AetherTrialView: View {
     @State private var dragStartVolume: Float = 0.5
     @State private var verticalDragActive = false
     @State private var seekHintText: String? = nil
+    @State private var hintOnRight = false  // 手势指示对侧边，不被手指挡
+    @State private var entryBrightness: CGFloat? = nil  // 进播放前亮度，退出恢复
     @State private var pos: Double = 0
     @State private var dur: Double = 0
     @State private var scrubbing = false
@@ -313,10 +315,12 @@ struct AetherTrialView: View {
                                 }
                                 if v.startLocation.x < geo.size.width / 2 {
                                     UIScreen.main.brightness = min(1, max(0, dragStartBrightness - v.translation.height / 300))
+                                    hintOnRight = true
                                     seekHintText = "亮度 \(Int(UIScreen.main.brightness * 100))%"
                                 } else {
                                     let vol = min(1, max(0, dragStartVolume - Float(v.translation.height) / 300))
                                     AetherSystemVolume.set(vol)
+                                    hintOnRight = false
                                     seekHintText = "音量 \(Int(vol * 100))%"
                                 }
                                 return
@@ -441,7 +445,7 @@ struct AetherTrialView: View {
                 .padding(.horizontal, 18).padding(.vertical, 10)
                 .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: AetherTheme.Radius.l))
                 .foregroundStyle(.white)
-                .offset(y: -110)
+                .offset(x: hintOnRight ? 110 : -110, y: -110)
                 .allowsHitTesting(false)
                 .transition(.opacity)
             }
@@ -568,7 +572,9 @@ struct AetherTrialView: View {
             myGeneration = AetherPiPSession.shared.generation
             scheduleHide()
         }
+        .onAppear { if entryBrightness == nil { entryBrightness = UIScreen.main.brightness } }
         .onDisappear {
+            if let b = entryBrightness { UIScreen.main.brightness = b }
             resumeTask?.cancel(); resumeTask = nil
             networkMonitor.stop()
             hideTask?.cancel()
@@ -1117,6 +1123,7 @@ struct AetherTrialView: View {
                 aspectMode: aspectMode,
                 sourceText: [kernelLabel, variantName].compactMap { $0 }.joined(separator: " · "),
                 subtitleText: subtitleName ?? "关",
+                audioText: engine?.audioTracks.first(where: { $0.id == (audioMirrorSet ? audioMirror : engine?.activeAudioTrackIndex) }).map { trackLabel($0) } ?? "默认",
                 danmakuText: (onOpenDanmakuPanel != nil || onToggleDanmaku != nil)
                     ? (danmakuOn ? "开" : "关") : nil,
                 skipText: isLive ? nil : (skipSet ? "已设置" : "未设置"),

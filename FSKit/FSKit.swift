@@ -170,6 +170,8 @@ private struct FSPlayerTrialView: View {
     @State private var scrubTime: Double? = nil
     @State private var scrubbing = false
     @State private var seekHintText: String? = nil
+    @State private var hintOnRight = false  // 手势指示对侧边，不被手指挡
+    @State private var entryBrightness: CGFloat? = nil  // 进播放前亮度，退出恢复
     @State private var rate: Float = 1
     @State private var fillMode = 0
     @State private var aspectMode = 0
@@ -266,7 +268,9 @@ private struct FSPlayerTrialView: View {
             @unknown default: break
             }
         }
+        .onAppear { if entryBrightness == nil { entryBrightness = UIScreen.main.brightness } }
         .onDisappear {
+            if let b = entryBrightness { UIScreen.main.brightness = b }
             hideTask?.cancel()
             // PiP 活跃时保留播放器（静态持有），其余退出即停，防退页双播/后台出声
             if holder.player?.isPictureInPictureActive == true && !closedExplicitly {
@@ -335,10 +339,12 @@ private struct FSPlayerTrialView: View {
                         }
                         if v.startLocation.x < width / 2 {
                             UIScreen.main.brightness = min(1, max(0, dragStartBrightness - v.translation.height / 300))
+                            hintOnRight = true
                             seekHintText = "亮度 \(Int(UIScreen.main.brightness * 100))%"
                         } else {
                             let vol = min(1, max(0, dragStartVolume - Float(v.translation.height) / 300))
                             FSSystemVolume.set(vol)
+                            hintOnRight = false
                             seekHintText = "音量 \(Int(vol * 100))%"
                         }
                         return
@@ -428,7 +434,7 @@ private struct FSPlayerTrialView: View {
         .padding(.horizontal, 18).padding(.vertical, 10)
         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: FSTheme.Radius.l))
         .foregroundStyle(.white)
-        .offset(y: -110)
+        .offset(x: hintOnRight ? 110 : -110, y: -110)
         .allowsHitTesting(false)
         .transition(.opacity)
     }
@@ -1349,6 +1355,7 @@ private struct FSPlayerTrialView: View {
                 aspectMode: aspectMode,
                 sourceText: ["FSPlayer", variantName].compactMap { $0 }.joined(separator: " · "),
                 subtitleText: subtitleName ?? "关",
+                audioText: tracks.first(where: { $0.id == selectedAudio })?.label ?? "默认",
                 danmakuText: (onOpenDanmakuPanel != nil || onToggleDanmaku != nil)
                     ? (danmakuOn ? "开" : "关") : nil,
                 skipText: isLive ? nil : (skipSet ? "已设置" : "未设置"),
