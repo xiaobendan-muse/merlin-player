@@ -117,29 +117,37 @@ struct SubscriptionCardView: View {
                                     .font(.caption.bold())
                                     .foregroundStyle(delta > 0 ? Color.green : Theme.live)
                             }
-                            // 健康徽标：失效标红（报错/0模块/30天未更新），正常绿，未更新灰
-                            if record.isStale(moduleCount: moduleCount) {
-                                Text("失效").font(.caption2.bold()).foregroundStyle(.white)
-                                    .padding(.horizontal, 6).padding(.vertical, 1)
-                                    .background(Theme.live, in: Capsule())
-                            } else if record.updatedAt != nil {
+                            // 健康徽标三态：只认真探活（实拉地址验200+可解析），
+                            // 没探过显「未验」灰，不拿更新成功冒充正常
+                            switch record.health {
+                            case .ok:
                                 Text("正常").font(.caption2.bold()).foregroundStyle(.white)
                                     .padding(.horizontal, 6).padding(.vertical, 1)
                                     .background(Color.green, in: Capsule())
+                            case .bad:
+                                Text("异常").font(.caption2.bold()).foregroundStyle(.white)
+                                    .padding(.horizontal, 6).padding(.vertical, 1)
+                                    .background(Theme.live, in: Capsule())
+                            case .unverified:
+                                Text("未验").font(.caption2.bold()).foregroundStyle(.secondary)
+                                    .padding(.horizontal, 6).padding(.vertical, 1)
+                                    .background(Theme.surfaceMuted, in: Capsule())
                             }
                         }
                         .foregroundStyle(.secondary)
                         HStack(spacing: 6) {
-                            // 更新失败红点：lastError 非空亮红，正常绿
-                            Circle().fill((record.lastError?.isEmpty == false)
-                                          ? Theme.live : Color.green)
+                            Circle().fill(record.health == .ok ? Color.green
+                                          : record.health == .bad ? Theme.live
+                                          : Color.secondary.opacity(0.5))
                                 .frame(width: 7, height: 7)
                             Text(attemptText)
                                 .font(.caption)
                         }
                         .foregroundStyle((record.lastError?.isEmpty == false)
                                          ? Theme.live : Color.secondary)
-                        if let lastError = record.lastError, !lastError.isEmpty {
+                        if record.health == .bad,
+                           let lastError = record.probeError ?? record.lastError,
+                           !lastError.isEmpty {
                             Text(lastError)
                                 .font(.caption)
                                 .foregroundStyle(Theme.live)
@@ -229,6 +237,11 @@ struct SubscriptionDetailView: View {
     @State private var pendingDeleteModule: JSModule?
     @State private var updating = false
     @State private var updateMessage: String?
+    // 逐源真检测三态：不在表里=未验（灰），检测中转圈，ok 绿，bad 红+原因
+    enum ModuleProbe { case checking, ok, bad(String) }
+    @State private var moduleHealth: [String: ModuleProbe] = [:]
+    @State private var detecting = false
+    @State private var detectTask: Task<Void, Never>?
 
     private var record: SubscriptionRecord? {
         store.subscriptions.first { $0.id == recordId }
@@ -268,47 +281,19 @@ struct SubscriptionDetailView: View {
 
     // MARK: 详情列表
 
+    // 照映匣简化：汇总卡 + 源列表；更新/删除/启用/复制地址收右上菜单，
+    // 不再占首屏一张大表（名称/地址/模块/健康/更新全撤，信息进菜单与汇总卡）
     private func detailList(_ record: SubscriptionRecord) -> some View {
         let modules = store.modules(in: record)
         return List {
             Section {
-                infoRows(record, moduleCount: modules.count)
+                summaryCard(record, modules: modules)
+                    .listRowInsets(EdgeInsets())
+                    .listRowBackground(Color.clear)
             }
-
             Section {
-                Button {
-                    runUpdate(record)
-                } label: {
-                    HStack(spacing: Theme.Space.m) {
-                        if updating {
-                            ProgressView()
-                        } else {
-                            Image(systemName: "arrow.clockwise")
-                                .foregroundStyle(Theme.accent)
-                        }
-                        Text(updating ? "正在更新…" : "更新订阅")
-                            .foregroundStyle(.primary)
-                        Spacer()
-                        if let progress = store.importProgress, !progress.isEmpty {
-                            Text(progress)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                        }
-                    }
-                }
-                .disabled(updating)
-
-                Button(role: .destructive) {
-                    showDeleteConfirm = true
-                } label: {
-                    Label("删除订阅", systemImage: "trash")
-                }
-            }
-
-            Section("模块（\(modules.count)）") {
                 if modules.isEmpty {
-                    Text("这个订阅还没有模块，点上面「更新订阅」拉一次。")
+                    Text("这个订阅还没有模块，点右上菜单「更新订阅」拉一次。")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                 } else {
@@ -320,6 +305,44 @@ struct SubscriptionDetailView: View {
         }
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Menu {
+                    Button { runUpdate(record) } label: {
+                        Label(updating ? "正在更新…" : "更新订阅",
+                              systemImage: "arrow.clockwise")
+                    }
+                    .disabled(updating)
+                    Toggle(isOn: Binding(
+                        get: { record.enabled },
+                        set: { store.setSubscriptionEnabled(record.id, $0) }
+                    )) {
+                        Label("启用订阅", systemImage: "power")
+                    }
+                    if let url = record.url, !url.isEmpty {
+                        Button { UIPasteboard.general.string = url } label: {
+                            Label("复制地址", systemImage: "doc.on.doc")
+                        }
+                    }
+                    if let updatedAt = record.updatedAt {
+                        Text("更新于 \(updatedAt.formatted(.relative(presentation: .named)))")
+                    }
+                    Divider()
+                    Button(role: .destructive) {
+                        showDeleteConfirm = true
+                    } label: {
+                        Label("删除订阅", systemImage: "trash")
+                    }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                        .font(.title3)
+                        .foregroundStyle(.primary)
+                }
+                .accessibilityLabel("订阅菜单")
+            }
+        }
+        .task { await store.probeSubscription(record) }
+        .onDisappear { detectTask?.cancel() }
         .fullScreenCover(item: $configModule) { module in
             ModuleConfigView(module: module).fullScreenBack()
         }
@@ -365,77 +388,159 @@ struct SubscriptionDetailView: View {
         }
     }
 
-    @ViewBuilder
-    private func infoRows(_ record: SubscriptionRecord, moduleCount: Int) -> some View {
-        LabeledContent("名称", value: record.name.isEmpty ? "未命名订阅" : record.name)
-
-        if let url = record.url, !url.isEmpty {
-            VStack(alignment: .leading, spacing: Theme.Space.xs) {
-                Text("地址")
+    // 汇总卡（照映匣）：N 点播源 + 状态条按三态比例 + 正常/异常/未验计数 + 全部检测
+    private func summaryCard(_ record: SubscriptionRecord, modules: [JSModule]) -> some View {
+        let ok = modules.filter { if case .ok = moduleHealth[$0.id] { return true }; return false }.count
+        let bad = modules.filter { if case .bad = moduleHealth[$0.id] { return true }; return false }.count
+        let checked = ok + bad
+        let unverified = modules.count - checked
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text("\(modules.count)").font(.largeTitle.bold())
+                Text("点播源").foregroundStyle(.secondary)
+                Spacer()
+                if record.health == .bad,
+                   let err = record.probeError ?? record.lastError, !err.isEmpty {
+                    Label(err, systemImage: "exclamationmark.triangle.fill")
+                        .font(.caption).foregroundStyle(Theme.live).lineLimit(1)
+                }
+            }
+            GeometryReader { geo in
+                HStack(spacing: 0) {
+                    if modules.isEmpty {
+                        Capsule().fill(Theme.surfaceMuted)
+                    } else {
+                        if ok > 0 {
+                            Capsule().fill(Color.green)
+                                .frame(width: geo.size.width * CGFloat(ok) / CGFloat(modules.count))
+                        }
+                        if bad > 0 {
+                            Capsule().fill(Theme.live)
+                                .frame(width: geo.size.width * CGFloat(bad) / CGFloat(modules.count))
+                        }
+                        if unverified > 0 {
+                            Capsule().fill(Theme.surfaceMuted)
+                                .frame(width: geo.size.width * CGFloat(unverified) / CGFloat(modules.count))
+                        }
+                    }
+                }
+            }
+            .frame(height: 8)
+            HStack(spacing: 14) {
+                Label("正常 \(ok)", systemImage: "circle.fill")
+                    .foregroundStyle(Color.green)
+                Label("异常 \(bad)", systemImage: "circle.fill")
+                    .foregroundStyle(Theme.live)
+                Label("未验 \(unverified)", systemImage: "circle.fill")
                     .foregroundStyle(.secondary)
-                Text(url)
-                    .font(.footnote)
-                    .foregroundStyle(.primary)
-                    .textSelection(.enabled)
-                    .lineLimit(3)
-                    .truncationMode(.middle)
+                Spacer()
+                Button {
+                    detectAll(modules)
+                } label: {
+                    if detecting {
+                        HStack(spacing: 6) {
+                            ProgressView().controlSize(.small)
+                            Text("检测中 \(checked)/\(modules.count)")
+                        }
+                    } else {
+                        Label("全部检测", systemImage: "stethoscope")
+                    }
+                }
+                .font(.subheadline.bold())
+                .foregroundStyle(.primary)
+                .padding(.horizontal, 14).padding(.vertical, 7)
+                .background(Theme.surfaceMuted, in: Capsule())
+                .disabled(detecting || modules.isEmpty)
             }
+            .font(.subheadline)
+            .labelStyle(.titleAndIcon)
         }
+        .padding(16)
+        .background(Theme.card, in: RoundedRectangle(cornerRadius: Theme.Radius.xl))
+    }
 
-        LabeledContent("模块", value: moduleCountText(record, moduleCount: moduleCount))
-        LabeledContent("健康", value: record.isStale(moduleCount: moduleCount)
-                       ? "失效（报错 / 无模块 / 超30天未更新）"
-                       : (record.updatedAt == nil ? "未更新过" : "正常"))
-        LabeledContent("更新", value: updatedText(record))
-        if let at = record.lastAttemptAt {
-            LabeledContent("上次尝试", value: attemptText(record, at: at))
-        }
-
-        if let lastError = record.lastError, !lastError.isEmpty {
-            HStack(alignment: .firstTextBaseline, spacing: Theme.Space.s) {
-                Image(systemName: "exclamationmark.triangle.fill")
-                    .foregroundStyle(Theme.live)
-                Text(lastError)
-                    .font(.footnote)
-                    .foregroundStyle(Theme.live)
-                    .lineLimit(3)
+    // 全部检测：逐源实拉 home，条目为空再拉首分类；有数据绿、报错/无数据红、
+    // 超时红并写明。并发上限 4，111 个源也不一拥而上。
+    private func detectAll(_ modules: [JSModule]) {
+        guard !detecting else { return }
+        detecting = true
+        for m in modules { moduleHealth[m.id] = .checking }
+        detectTask = Task {
+            await withTaskGroup(of: (String, ModuleProbe).self) { group in
+                var iterator = modules.makeIterator()
+                var running = 0
+                func addNext() {
+                    guard let m = iterator.next() else { return }
+                    running += 1
+                    group.addTask { (m.id, await Self.probeModule(m)) }
+                }
+                for _ in 0..<min(4, modules.count) { addNext() }
+                while running > 0 {
+                    guard let (id, result) = await group.next() else { break }
+                    running -= 1
+                    if Task.isCancelled { group.cancelAll(); break }
+                    moduleHealth[id] = result
+                    addNext()
+                }
             }
+            detecting = false
         }
-
-        Toggle(
-            "启用订阅",
-            isOn: Binding(
-                get: { record.enabled },
-                set: { store.setSubscriptionEnabled(record.id, $0) }
-            )
-        )
-        .tint(Theme.accent)
     }
 
-    private func moduleCountText(_ record: SubscriptionRecord, moduleCount: Int) -> String {
-        if let delta = record.moduleCountDelta, delta != 0 {
-            return "\(moduleCount) 个（上次更新 \(delta > 0 ? "+" : "")\(delta)）"
+    private static func probeModule(_ module: JSModule) async -> ModuleProbe {
+        let host = JSModuleHost(module: module)
+        do {
+            let home: HomeResult = try await withTimeout(seconds: 15) {
+                try await host.call("home", params: ["extra": [:]])
+            }
+            if !home.items.isEmpty { return .ok }
+            if let first = home.categories.first {
+                let list: ListResult = try await withTimeout(seconds: 15) {
+                    try await host.call("category", params: [
+                        "categoryId": first.id, "page": 1, "filters": [:], "extra": [:]])
+                }
+                if !list.items.isEmpty { return .ok }
+            }
+            return .bad("首页/分类无数据")
+        } catch {
+            if error is ProbeTimeout { return .bad("检测超时（15 秒）") }
+            return .bad(String(error.localizedDescription.prefix(40)))
         }
-        return "\(moduleCount) 个"
     }
 
-    private func attemptText(_ record: SubscriptionRecord, at: Date) -> String {
-        let formatter = RelativeDateTimeFormatter()
-        formatter.locale = Locale(identifier: "zh_CN")
-        formatter.unitsStyle = .full
-        let when = formatter.localizedString(for: at, relativeTo: Date())
-        return record.lastError?.isEmpty == false ? "\(when) · 失败" : "\(when) · 成功"
-    }
-
-    private func updatedText(_ record: SubscriptionRecord) -> String {
-        guard let updatedAt = record.updatedAt else { return "未更新过" }
-        let formatter = RelativeDateTimeFormatter()
-        formatter.locale = Locale(identifier: "zh_CN")
-        formatter.unitsStyle = .full
-        return formatter.localizedString(for: updatedAt, relativeTo: Date())
+    private struct ProbeTimeout: Error {}
+    private static func withTimeout<T: Sendable>(seconds: Double,
+                                                 _ work: @escaping @Sendable () async throws -> T) async throws -> T {
+        try await withThrowingTaskGroup(of: T.self) { group in
+            group.addTask { try await work() }
+            group.addTask {
+                try await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+                throw ProbeTimeout()
+            }
+            defer { group.cancelAll() }
+            guard let result = try await group.next() else { throw ProbeTimeout() }
+            return result
+        }
     }
 
     // MARK: 模块行
+
+    @ViewBuilder
+    private func statusDot(_ module: JSModule) -> some View {
+        switch moduleHealth[module.id] {
+        case .ok:
+            Circle().fill(Color.green).frame(width: 8, height: 8)
+                .accessibilityLabel("检测正常")
+        case .bad:
+            Circle().fill(Theme.live).frame(width: 8, height: 8)
+                .accessibilityLabel("检测异常")
+        case .checking:
+            ProgressView().controlSize(.mini)
+        case nil:
+            Circle().fill(Color.secondary.opacity(0.4)).frame(width: 8, height: 8)
+                .accessibilityLabel("未检测")
+        }
+    }
 
     private func moduleRow(_ module: JSModule) -> some View {
         ZStack {
@@ -448,15 +553,26 @@ struct SubscriptionDetailView: View {
             .opacity(0)
 
             HStack(spacing: Theme.Space.m) {
+                Text(String((module.name.isEmpty ? module.id : module.name).prefix(1)))
+                    .font(.headline.bold()).foregroundStyle(.white)
+                    .frame(width: 40, height: 40)
+                    .background(Theme.gradient, in: RoundedRectangle(cornerRadius: 10))
                 VStack(alignment: .leading, spacing: Theme.Space.xs) {
-                    Text(module.name.isEmpty ? module.id : module.name)
-                        .font(.body)
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
+                    HStack(spacing: 6) {
+                        Text(module.name.isEmpty ? module.id : module.name)
+                            .font(.body)
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                        statusDot(module)
+                    }
                     Text(module.version.isEmpty ? "版本未知" : "v\(module.version)")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
+                    if case .bad(let reason) = moduleHealth[module.id] {
+                        Text(reason).font(.caption2).foregroundStyle(Theme.live)
+                            .lineLimit(1)
+                    }
                 }
                 .opacity(module.isEnabled ? 1 : 0.45)
                 .grayscale(module.isEnabled ? 0 : 0.9)

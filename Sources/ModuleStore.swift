@@ -203,12 +203,51 @@ final class ModuleStore: ObservableObject {
         saveSubscriptions()
     }
 
+    /// 真探活：实拉订阅地址验 HTTP 200 + 内容是可解析的订阅清单，
+    /// 结果落盘三态（正常/异常+原因/未验）。超时/失败都记异常原因，不假绿。
+    func probeSubscription(_ sub: SubscriptionRecord) async {
+        guard let url = sub.url, !url.isEmpty else { return }
+        do {
+            let data = try await download(url, maxBytes: 1_500_000, timeout: 10)
+            guard Self.looksLikeSubscription(data) || DrpyAdapter.isYingxiaSubscription(data) else {
+                throw JSError.message("地址能打开但内容不是订阅清单")
+            }
+            setProbe(id: sub.id, ok: true, error: nil)
+        } catch {
+            let msg = (error as? URLError)?.code == .timedOut
+                ? "探活超时（10 秒无响应）" : Self.humanImportError(error)
+            setProbe(id: sub.id, ok: false, error: msg)
+        }
+    }
+
+    private func setProbe(id: String, ok: Bool, error: String?) {
+        guard let i = subscriptions.firstIndex(where: { $0.id == id }) else { return }
+        subscriptions[i].probeAt = Date()
+        subscriptions[i].probeOK = ok
+        subscriptions[i].probeError = error
+        saveSubscriptions()
+    }
+
+    /// 进点播源页批量探活：10 分钟内探过的跳过，防反复进页打站
+    func probeAllSubscriptions() async {
+        let targets = subscriptions.filter {
+            $0.enabled && !($0.url ?? "").isEmpty
+                && ($0.probeAt.map { Date().timeIntervalSince($0) > 600 } ?? true)
+        }
+        await withTaskGroup(of: Void.self) { group in
+            for sub in targets {
+                group.addTask { await self.probeSubscription(sub) }
+            }
+        }
+    }
+
     func updateSubscription(_ sub: SubscriptionRecord) async throws -> String {
         guard let url = sub.url, !url.isEmpty else {
             throw JSError.message("这条订阅没有直链，无法更新（当初是文件/粘贴导入）")
         }
         do {
             let summary = try await importURL(url).summary
+            setProbe(id: sub.id, ok: true, error: nil)
             // 身份核对：清单 id 变了会新建订阅、旧记录变孤儿，明说不假装原地更新
             if !subscriptions.contains(where: { $0.id == sub.id && $0.url == url }) {
                 return summary + "\n注意：订阅清单身份已变化（id 变更），已按新订阅导入，旧订阅记录可手动删除。"
@@ -220,6 +259,7 @@ final class ModuleStore: ObservableObject {
                 subscriptions[i].lastAttemptAt = Date()
                 saveSubscriptions()
             }
+            setProbe(id: sub.id, ok: false, error: Self.humanImportError(error))
             throw error
         }
     }
@@ -432,7 +472,7 @@ final class ModuleStore: ObservableObject {
         return result
     }
 
-    nonisolated private func download(_ urlString: String, maxBytes: Int) async throws -> Data {
+    nonisolated private func download(_ urlString: String, maxBytes: Int, timeout: TimeInterval = 30) async throws -> Data {
         let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let url = URL(string: trimmed),
               let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
@@ -440,7 +480,7 @@ final class ModuleStore: ObservableObject {
             throw JSError.message("链接无效（须为 http/https 直链）")
         }
         var req = URLRequest(url: url)
-        req.timeoutInterval = 30
+        req.timeoutInterval = timeout
         // 订阅更新不吃 URLSession 默认缓存（旧清单缓存会假装已更新）
         req.cachePolicy = .reloadIgnoringLocalCacheData
         // 流式限大小：边下边数，超限即断（旧版全量下完才查）

@@ -86,12 +86,24 @@ struct SubscriptionRecord: Codable, Identifiable, Hashable {
     var sortOrder: Int = 0
     // 健康检查（旧数据无此三字段，optional 解码回 nil 不炸存量）
     var lastAttemptAt: Date? = nil      // 上次更新尝试（成败都记）
+    // 真探活结果（实拉订阅地址验 200+可解析）：没探过 probeAt=nil 显示「未验」，
+    // 不许拿「上次更新成功」冒充现在正常
+    var probeAt: Date? = nil
+    var probeOK: Bool? = nil
+    var probeError: String? = nil
     var lastModuleCount: Int? = nil     // 上次更新后模块数
     var prevModuleCount: Int? = nil     // 再上一次模块数，算增减
     /// 模块数变化（无历史回 nil 不编数）
     var moduleCountDelta: Int? {
         guard let last = lastModuleCount, let prev = prevModuleCount else { return nil }
         return last - prev
+    }
+    enum Health { case ok, bad, unverified }
+    /// 健康三态：只认探活结果；探活失败或上次更新报错=异常，没探过=未验
+    var health: Health {
+        if probeOK == true { return .ok }
+        if probeOK == false || lastError?.isEmpty == false { return .bad }
+        return .unverified
     }
     /// 失效判定：上次更新报错 / 启用却 0 模块 / 超 30 天没更新成功
     func isStale(moduleCount: Int, now: Date = Date()) -> Bool {

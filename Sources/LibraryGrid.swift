@@ -773,7 +773,10 @@ struct LibraryView: View {
             } message: {
                 Text("模块将一并删除，此操作不可恢复")
             }
-            .onAppear { layout.reconcile(validIds: validIds) }
+            .onAppear {
+                layout.reconcile(validIds: validIds)
+                Task { await store.probeAllSubscriptions() }
+            }
             .onChange(of: validIds) { ids in layout.reconcile(validIds: ids) }
             .onChange(of: layout.folders) { _ in
                 if let folderId = openFolderId, layout.folder(id: folderId) == nil {
