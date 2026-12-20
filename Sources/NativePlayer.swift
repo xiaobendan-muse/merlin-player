@@ -93,7 +93,7 @@ final class NativePlayerCoordinator: NSObject, ObservableObject, AVPictureInPict
         inheritedSavedVolume = nil
         // 用户已用硬件键把音量拉起来：不覆盖用户新音量
         if AVAudioSession.sharedInstance().outputVolume <= 0.01 {
-            NativeSystemVolume.set(saved > 0.01 ? saved : 0.5)
+            MainActor.assumeIsolated { NativeSystemVolume.set(saved > 0.01 ? saved : 0.5) }
         }
     }
     func toggleMute() {
@@ -769,7 +769,7 @@ final class NativePlayerCoordinator: NSObject, ObservableObject, AVPictureInPict
                                          savedVolume: saved, source: "native") {
                 if let saved,
                    AVAudioSession.sharedInstance().outputVolume <= 0.01 {
-                    NativeSystemVolume.set(saved > 0.01 ? saved : 0.5)
+                    MainActor.assumeIsolated { NativeSystemVolume.set(saved > 0.01 ? saved : 0.5) }
                 }
             }
         }
