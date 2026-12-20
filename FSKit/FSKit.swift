@@ -248,7 +248,7 @@ private struct FSPlayerTrialView: View {
                     GestureLockOverlay { gestureLocked = false; showControls = true; scheduleHide() }
                         .zIndex(30)
                 }
-                if let panel { panelView(panel, width: geo.size.width) }
+                if let panel { panelView(panel, width: geo.size.width).offset(y: inline && panel == "episodes" ? 330 : 0) // 内嵌选集下沉详情区 }
                 if showSpeed && showControls { speedLayer(geo: geo) }
             }
             .animation(FSTheme.Motion.base, value: showControls)
@@ -544,6 +544,7 @@ private struct FSPlayerTrialView: View {
                 .padding(.trailing, 16)
                 .padding(.top, inline ? 0 : 64)
                 .padding(.bottom, inline ? 96 : 0)
+                    .offset(y: inline ? 170 : 0) // 内嵌倍速面板下沉到详情区不挡画面
                 .transition(.move(edge: .bottom).combined(with: .opacity))
         }
     }

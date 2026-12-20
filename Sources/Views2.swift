@@ -4663,7 +4663,7 @@ struct MerlinPlayerView: View {
                     .buttonStyle(PressableButtonStyle())
             }
             if let panel {
-                panelView(panel)
+                panelView(panel).offset(y: inline && panel == "episodes" ? 330 : 0)
             }
             if gestureLocked {
                 GestureLockOverlay { gestureLocked = false; showControls = true; scheduleHide() }

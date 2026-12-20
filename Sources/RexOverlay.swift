@@ -101,6 +101,7 @@ struct RexOverlay: View {
                     .padding(.trailing, 16)
                     .padding(.top, inline ? 0 : topInset + 52)
                     .padding(.bottom, inline ? 96 : 0)
+                    .offset(y: inline ? 170 : 0) // 内嵌倍速面板下沉到详情区不挡画面
                     .frame(maxWidth: .infinity, maxHeight: .infinity,
                            alignment: inline ? .bottomTrailing : .topTrailing)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
