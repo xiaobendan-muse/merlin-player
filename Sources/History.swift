@@ -49,6 +49,22 @@ final class HistoryStore: ObservableObject {
             UserDefaults.standard.set(data, forKey: key)
         }
     }
+    func remove(_ e: HistoryEntry) {
+        entries.removeAll { $0.id == e.id }
+        if let data = try? JSONEncoder().encode(entries) {
+            UserDefaults.standard.set(data, forKey: key)
+        }
+    }
+    /// 真进度比例：只认落盘总时长，没有就不显进度条、不估算
+    func progressFraction(_ e: HistoryEntry) -> Double? {
+        guard let s = progressSeconds(e), s > 0,
+              let durs = UserDefaults.standard.dictionary(forKey: "progress.durations") as? [String: Int]
+        else { return nil }
+        if let k = e.progressKey, let d = durs[k], d > 0 {
+            return min(1, Double(s) / Double(d))
+        }
+        return nil
+    }
     func progressSeconds(_ e: HistoryEntry) -> Int? {
         guard let dict = UserDefaults.standard.dictionary(forKey: SettingsKey.progress) as? [String: Int]
         else { return nil }
@@ -98,7 +114,8 @@ struct HistoryView: View {
     @EnvironmentObject var embyStore: EmbyStore
     @AppStorage("catBase") private var catBase = ""
     var body: some View {
-        List(store.entries) { e in
+        List {
+            ForEach(store.entries) { e in
             if let mid = e.moduleId, mid.hasPrefix("cat|"), let iid = e.itemId {
                 // moduleId 新格式 cat|<base>|<key>|<api>|<name>，旧格式无 api，与继续观看同口径
                 if let rec = CatSite.fromHistory(moduleId: mid, currentBase: catBase) {
@@ -118,6 +135,10 @@ struct HistoryView: View {
                let m = modules.modules.first(where: { $0.id == mid }) {
                 NavigationLink { DetailView(module: m, item: { var it = Item(id: iid, title: e.title, poster: e.poster); it.ref = e.itemRef; return it }()) } label: { row(e) }
             } else { row(e) }
+            }
+            .onDelete { offsets in
+                for i in offsets { store.remove(store.entries[i]) }
+            }
         }
         .overlay {
             if store.entries.isEmpty {

@@ -301,6 +301,17 @@ final class ModuleStore: ObservableObject {
         return text
     }
 
+    /// 订阅自动更新：设置开且距上次自动更新满 24 小时，启动时静默全部更新，失败只标红不打扰
+    func autoUpdateSubscriptionsIfDue() async {
+        let defaults = UserDefaults.standard
+        guard defaults.bool(forKey: "subscriptions.autoUpdate") else { return }
+        let last = defaults.double(forKey: "subscriptions.autoUpdateAt")
+        guard Date().timeIntervalSince1970 - last > 86400 else { return }
+        defaults.set(Date().timeIntervalSince1970, forKey: "subscriptions.autoUpdateAt")
+        _ = await updateAllSubscriptions()
+        importProgress = nil
+    }
+
     enum UpsertOutcome {
         case installed
         case updated

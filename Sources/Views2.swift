@@ -159,12 +159,26 @@ struct ContinueWatchingView: View {
                                 Text(e.title).font(.footnote.weight(.medium))
                                     .lineLimit(2).frame(width: 118, alignment: .leading)
                                 if let s = historyStore.progressSeconds(e), s > 0 {
+                                    if let frac = historyStore.progressFraction(e) {
+                                        GeometryReader { geo in
+                                            ZStack(alignment: .leading) {
+                                                Capsule().fill(Theme.separator)
+                                                Capsule().fill(Theme.accent)
+                                                    .frame(width: geo.size.width * frac)
+                                            }
+                                        }.frame(width: 118, height: 3)
+                                    }
                                     Text("看到 \(s / 60):\(String(format: "%02d", s % 60))")
                                         .font(.caption2).foregroundStyle(Theme.accent)
                                 }
                             }
                             }
                             .buttonStyle(.plain)
+                            .contextMenu {
+                                Button(role: .destructive) { historyStore.remove(e) } label: {
+                                    Label("删除记录", systemImage: "trash")
+                                }
+                            }
                         }
                     }.padding(.horizontal, 16)
                 }
@@ -2414,10 +2428,22 @@ struct SettingsView: View {
         }
     }
     @State private var tmdbKey = ""
+    @AppStorage("appearance.mode") private var appearanceMode = "system"
+    @AppStorage("subscriptions.autoUpdate") private var autoUpdateSubs = false
 
     var body: some View {
         NavigationStack {
             Form {
+                Section("外观与订阅") {
+                    Picker("深色模式", selection: $appearanceMode) {
+                        Text("跟随系统").tag("system")
+                        Text("浅色").tag("light")
+                        Text("深色").tag("dark")
+                    }
+                    Toggle("订阅每日自动更新", isOn: $autoUpdateSubs)
+                    Text("打开 App 时距上次自动更新满 24 小时才更新，失败只在订阅卡标红。")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
                 Section {
                     NavigationLink {
                         PlaybackSettingsView()
@@ -5030,7 +5056,30 @@ struct GlobalSearchView: View {
     @State private var searchFailed = 0
     @State private var searchGen = 0
     @State private var showSearchScope = false
+    @AppStorage("search.history") private var searchHistoryJSON = "[]"
     @FocusState private var searchFocused: Bool
+    private var searchHistory: [String] {
+        (try? JSONDecoder().decode([String].self, from: Data(searchHistoryJSON.utf8))) ?? []
+    }
+    /// 同剧合并：标题归一（去空格/标点/大小写）相同跨源并一张卡，点开选源
+    private var mergedResults: [(title: String, entries: [(JSModule, Item)])] {
+        var order: [String] = []
+        var groups: [String: [(JSModule, Item)]] = [:]
+        var titles: [String: String] = [:]
+        for (module, items) in results {
+            for item in items {
+                let key = item.title.lowercased()
+                    .components(separatedBy: CharacterSet.alphanumerics.inverted).joined()
+                if groups[key] == nil { order.append(key); titles[key] = item.title }
+                if groups[key]?.contains(where: { $0.0.id == module.id }) != true {
+                    groups[key, default: []].append((module, item))
+                }
+            }
+        }
+        return order.compactMap { k in
+            groups[k].map { (title: titles[k] ?? k, entries: $0) }
+        }
+    }
     private var scopedModules: [JSModule] {
         // 协议 1.2.0：supportSearch=false 聚合搜索跳过；脚本加载后以 capabilities 为准
         store.enabledModules.filter {
@@ -5063,6 +5112,38 @@ struct GlobalSearchView: View {
                         }
                         .padding(12)
                         .background(Theme.card, in: RoundedRectangle(cornerRadius: Theme.Radius.m))
+                        if keyword.isEmpty && !searchHistory.isEmpty {
+                            VStack(alignment: .leading, spacing: 8) {
+                                HStack {
+                                    Text("搜索历史").font(.subheadline.bold())
+                                    Spacer()
+                                    Button("清除") { searchHistoryJSON = "[]" }
+                                        .font(.caption)
+                                }
+                                ScrollView(.horizontal, showsIndicators: false) {
+                                    HStack(spacing: 8) {
+                                        ForEach(searchHistory, id: \.self) { word in
+                                            Button(word) {
+                                                keyword = word
+                                                Task { await search() }
+                                            }
+                                            .font(.subheadline)
+                                            .padding(.horizontal, 12).padding(.vertical, 6)
+                                            .background(Theme.card, in: Capsule())
+                                            .overlay(Capsule().stroke(Theme.chipBorder, lineWidth: 1))
+                                            .contextMenu {
+                                                Button(role: .destructive) {
+                                                    let rest = searchHistory.filter { $0 != word }
+                                                    searchHistoryJSON = String(
+                                                        data: (try? JSONEncoder().encode(rest)) ?? Data("[]".utf8),
+                                                        encoding: .utf8) ?? "[]"
+                                                } label: { Label("删除", systemImage: "trash") }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         if searching {
                             HStack { ProgressView(); Text("已搜 \(searched)/\(scopedModules.count) 个模块")
                                 .font(.caption).foregroundStyle(.secondary) }
@@ -5077,23 +5158,50 @@ struct GlobalSearchView: View {
                                 }
                             }
                         }
-                        ForEach(results, id: \.0.id) { pair in
-                            VStack(alignment: .leading, spacing: 10) {
-                                HStack {
-                                    Text(pair.0.name).font(.headline)
-                                    Spacer()
-                                    // 全局搜索每模块只拉第一页，更多进模块内搜索分页续拉
-                                    NavigationLink("更多") {
-                                        ModuleHomeView(module: pair.0, initialKeyword: keyword)
-                                    }
-                                    .font(.subheadline)
-                                }
-                                LazyVGrid(columns: [GridItem(.flexible(), spacing: 12),
-                                                    GridItem(.flexible(), spacing: 12),
-                                                    GridItem(.flexible(), spacing: 12)], spacing: 14) {
-                                    ForEach(pair.1) { item in
-                                        NavigationLink { DetailView(module: pair.0, item: item) } label: {
-                                            ItemCard(item: item, module: pair.0)
+                        if !mergedResults.isEmpty {
+                            Text("共 \(mergedResults.count) 部 · \(results.count) 个源有结果")
+                                .font(.caption).foregroundStyle(.secondary)
+                            LazyVGrid(columns: [GridItem(.flexible(), spacing: 12),
+                                                GridItem(.flexible(), spacing: 12),
+                                                GridItem(.flexible(), spacing: 12)], spacing: 14) {
+                                ForEach(mergedResults, id: \.title) { group in
+                                    if group.entries.count == 1, let first = group.entries.first {
+                                        NavigationLink {
+                                            DetailView(module: first.0, item: first.1)
+                                        } label: {
+                                            ItemCard(item: first.1, module: first.0)
+                                        }.buttonStyle(.plain)
+                                    } else {
+                                        NavigationLink {
+                                            List(group.entries, id: \.0.id) { entry in
+                                                NavigationLink {
+                                                    DetailView(module: entry.0, item: entry.1)
+                                                } label: {
+                                                    HStack(spacing: 12) {
+                                                        PosterImage(urlString: entry.1.poster, module: entry.0)
+                                                            .frame(width: 46, height: 64)
+                                                            .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.s))
+                                                        VStack(alignment: .leading, spacing: 4) {
+                                                            Text(entry.0.name).font(.subheadline.bold())
+                                                            if let st = entry.1.status, !st.isEmpty {
+                                                                Text(st).font(.caption)
+                                                                    .foregroundStyle(.secondary)
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            .navigationTitle(group.title)
+                                            .navigationBarTitleDisplayMode(.inline)
+                                        } label: {
+                                            VStack(alignment: .leading, spacing: 4) {
+                                                if let first = group.entries.first {
+                                                    ItemCard(item: first.1, module: first.0)
+                                                }
+                                                Text("\(group.entries.count) 个源")
+                                                    .font(.caption2.bold())
+                                                    .foregroundStyle(Theme.accent)
+                                            }
                                         }.buttonStyle(.plain)
                                     }
                                 }
@@ -5136,6 +5244,11 @@ struct GlobalSearchView: View {
             searching = false; results = []; embyResults = []; searched = 0
             return
         }
+        var hist = searchHistory.filter { $0 != kw }
+        hist.insert(kw, at: 0)
+        searchHistoryJSON = String(
+            data: (try? JSONEncoder().encode(Array(hist.prefix(20)))) ?? Data("[]".utf8),
+            encoding: .utf8) ?? "[]"
         let servers = MatchScope.includesEmby() ? embyStore.servers : []
         let modules = scopedModules
         searching = true; results = []; embyResults = []; searched = 0; searchFailed = 0

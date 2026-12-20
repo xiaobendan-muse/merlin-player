@@ -384,10 +384,16 @@ struct MerlinPlayerApp: App {
     @UIApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
     @StateObject private var store = ModuleStore()
     @StateObject private var embyStore = EmbyStore()
+    @AppStorage("appearance.mode") private var appearanceMode = "system"
     var body: some Scene {
         WindowGroup {
             RootView()
-                .task { NowPlayingCenter.shared.install(); CatNode.shared.startIfDownloaded() }
+                .preferredColorScheme(appearanceMode == "dark" ? .dark
+                                      : appearanceMode == "light" ? .light : nil)
+                .task {
+                    NowPlayingCenter.shared.install(); CatNode.shared.startIfDownloaded()
+                    await store.autoUpdateSubscriptionsIfDue()
+                }
                 .environmentObject(store)
                 .environmentObject(embyStore)
         }
@@ -583,6 +589,14 @@ struct ModuleHomeView: View {
     @Namespace private var chipNS
 
     private var host: JSModuleHost { JSModuleHost(module: module) }
+    /// 落地态与选后态一致：筛选默认值必须真发给模块，不能只在 chip 上显选中、请求却发空
+    private func seedFilterDefaults() {
+        var seeded: [String: String] = [:]
+        for f in effectiveFilters {
+            if let d = f.defaultValue, !d.isEmpty { seeded[f.key] = d }
+        }
+        filters = seeded
+    }
 
     var body: some View {
         ZStack {
@@ -600,7 +614,7 @@ struct ModuleHomeView: View {
                                 chip(c.name, active: !homeMode && selected?.id == c.id, slideId: "chip-cat") {
                                     selected = c
                                     selectedChild = nil
-                                    filters = [:]
+                                    seedFilterDefaults()
                                     topFilters = []
                                     filterExpanded = true
                                     Task { await loadCategory(reset: true) }
@@ -616,14 +630,14 @@ struct ModuleHomeView: View {
                             HStack(spacing: 8) {
                                 chip("全部", active: selectedChild == nil, slideId: "chip-subcat") {
                                     selectedChild = nil
-                                    filters = [:]
+                                    seedFilterDefaults()
                                     filterExpanded = true
                                     Task { await loadCategory(reset: true) }
                                 }
                                 ForEach(kids) { c in
                                     chip(c.name, active: selectedChild?.id == c.id, slideId: "chip-subcat") {
                                         selectedChild = c
-                                        filters = [:]
+                                        seedFilterDefaults()
                                         filterExpanded = true
                                         Task { await loadCategory(reset: true) }
                                     }
@@ -880,6 +894,7 @@ struct ModuleHomeView: View {
             // 每次刷新按 id 重绑选中分类：旧对象 filters/children 过时会导致筛选行消失
             selected = r.categories.first { $0.id == selected?.id } ?? r.categories.first
             selectedChild = selected?.children?.first { $0.id == selectedChild?.id }
+            if filters.isEmpty { seedFilterDefaults() }
             // home 按协议无 page（只回推荐第一批，如半糖 home 恒 50 条），
             // 有分类时首页可续拉：滚到底/页脚走 continueHome 接首分类分页；
             // 无分类的模块 home 即全部，协议无分页入口，hasMore=false 明说边界

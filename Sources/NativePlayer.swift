@@ -329,6 +329,12 @@ final class NativePlayerCoordinator: NSObject, ObservableObject, AVPictureInPict
                 dict[progressKey] = currentTime
             }
             UserDefaults.standard.set(dict, forKey: SettingsKey.progress)
+            let total = player.currentItem?.duration.seconds ?? 0
+            if total.isFinite, total > 0 {
+                var durs = UserDefaults.standard.dictionary(forKey: "progress.durations") as? [String: Int] ?? [:]
+                durs[progressKey] = Int(total)
+                UserDefaults.standard.set(durs, forKey: "progress.durations")
+            }
         }
     }
 
