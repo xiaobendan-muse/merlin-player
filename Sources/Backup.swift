@@ -66,7 +66,10 @@ enum BackupService {
         for name in fileNames {
             if let data = try? Data(contentsOf: docsURL.appendingPathComponent(name)),
                let text = String(data: data, encoding: .utf8) {
-                backup.files[name] = text
+                // 朋友原版细节：默认（不含敏感）导出时订阅 URL 去 query/
+                // fragment/user/password，防 token 查询串随备份外泄；
+                // 勾选含敏感才保留完整地址。模块内 subscriptionURL 同理。
+                backup.files[name] = includeSensitive ? text : Self.stripURLSecrets(text)
             }
         }
         let all = UserDefaults.standard.dictionaryRepresentation()
@@ -98,6 +101,28 @@ enum BackupService {
             }
         }
         return backup
+    }
+
+    /// 把 JSON 文本里所有 http(s) URL 的 query/fragment/账号密码剥掉
+    static func stripURLSecrets(_ text: String) -> String {
+        guard let re = try? NSRegularExpression(
+            pattern: #"https?:(?:\\/|/)[^\s"']+"#) else { return text }
+        var out = text
+        let matches = re.matches(in: text, range: NSRange(text.startIndex..., in: text))
+        for m in matches.reversed() {
+            guard let r = Range(m.range, in: text) else { continue }
+            let raw = String(text[r]).replacingOccurrences(of: "\\/", with: "/")
+            guard var c = URLComponents(string: raw),
+                  c.query != nil || c.fragment != nil || c.user != nil || c.password != nil
+            else { continue }
+            c.query = nil; c.fragment = nil; c.user = nil; c.password = nil
+            if let clean = c.string {
+                let wasEscaped = String(text[r]).contains("\\/")
+                out.replaceSubrange(Range(m.range, in: out)!,
+                                    with: wasEscaped ? clean.replacingOccurrences(of: "/", with: "\\/") : clean)
+            }
+        }
+        return out
     }
 
     static func encode(_ backup: FengBackup) throws -> Data {

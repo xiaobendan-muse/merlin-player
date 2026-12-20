@@ -11,6 +11,57 @@ struct NetdiskProvider: Identifiable {
     let url: String
     let loginMarks: [[String]]
     let verified: Bool
+    /// 注册域钉死（朋友原版细节）：抓 Cookie/退出清会话只认本域及子域，
+    /// 禁 contains 子串匹配（evilquark.cn 也含 quark.cn）。
+    var cookieDomain: String {
+        switch id {
+        case "quark": return "quark.cn"
+        case "uc": return "uc.cn"
+        case "pan115": return "115.com"
+        case "baidu": return "baidu.com"
+        case "aliyun": return "alipan.com"
+        case "xunlei": return "xunlei.com"
+        case "pan123": return "123pan.com"
+        case "tianyi": return "189.cn"
+        case "woniu": return "woniucloud.com"
+        case "pikpak": return "mypikpak.com"
+        case "googledrive": return "google.com"
+        default: return URL(string: url)?.host ?? ""
+        }
+    }
+    static func isDomain(_ domain: String, within registrable: String) -> Bool {
+        func normalize(_ s: String) -> String {
+            var d = s.lowercased().trimmingCharacters(in: .whitespaces)
+            while d.hasPrefix(".") { d.removeFirst() }
+            while d.hasSuffix(".") { d.removeLast() }
+            return d
+        }
+        let d = normalize(domain), r = normalize(registrable)
+        guard !d.isEmpty, !r.isEmpty else { return false }
+        return d == r || d.hasSuffix("." + r)
+    }
+    /// 退出清 WebView 会话（朋友原版）：删本家域 Cookie+网站数据，
+    /// 否则下次网页登录仍是登录态、自动保存把旧 Cookie 写回，退出等于没退。
+    func clearWebSession(completion: @escaping () -> Void) {
+        let store = WKWebsiteDataStore.default()
+        let group = DispatchGroup()
+        group.enter()
+        store.httpCookieStore.getAllCookies { cookies in
+            for cookie in cookies where Self.isDomain(cookie.domain, within: cookieDomain) {
+                group.enter()
+                store.httpCookieStore.delete(cookie) { group.leave() }
+            }
+            group.leave()
+        }
+        group.enter()
+        let types = WKWebsiteDataStore.allWebsiteDataTypes()
+        store.fetchDataRecords(ofTypes: types) { records in
+            let mine = records.filter { Self.isDomain($0.displayName, within: cookieDomain) }
+            if mine.isEmpty { group.leave() }
+            else { store.removeData(ofTypes: types, for: mine) { group.leave() } }
+        }
+        group.notify(queue: .main) { completion() }
+    }
     var appScheme: String = ""
     var verifyURL: String = ""
     var key: String { "cookie.\(id)" }
@@ -192,6 +243,7 @@ struct NetdiskView: View {
         .fullScreenCover(item: $loginTarget, onDismiss: { refreshTick += 1 }) { item in
             NavigationStack {
                 CookieLoginView(urlString: item.url, storageKey: item.key,
+                                cookieDomain: item.cookieDomain,
                                 verified: item.verified, captureTick: captureTick) { captured in
                     if captured.isEmpty || !Self.hasLoginMark(key: item.key, cookie: captured) {
                         hint = "未抓到登录 Cookie，未保存（登录后再点完成）"
@@ -391,6 +443,7 @@ struct NetdiskDetailView: View {
                     Section {
                         Button("退出登录（清除并同步变量）", role: .destructive) {
                             NetdiskProvider.syncSave(provider, cookie: "")
+                            provider.clearWebSession { }
                             onSaved(); dismiss()
                         }
                     }
@@ -445,6 +498,7 @@ struct NetdiskDetailView: View {
 struct CookieLoginView: UIViewRepresentable {
     let urlString: String
     let storageKey: String
+    var cookieDomain: String = ""
     let verified: Bool
     var captureTick: Int = 0
     var onCapture: (String) -> Void = { _ in }
@@ -466,26 +520,28 @@ struct CookieLoginView: UIViewRepresentable {
         }
     }
     func makeCoordinator() -> Coordinator {
-        Coordinator(storageKey: storageKey, verified: verified, onCapture: onCapture)
+        Coordinator(storageKey: storageKey, cookieDomain: cookieDomain, verified: verified, onCapture: onCapture)
     }
 
     final class Coordinator: NSObject, WKNavigationDelegate {
         let storageKey: String
+        let cookieDomain: String
         let verified: Bool
         var onCapture: (String) -> Void
         weak var webView: WKWebView?
         var lastCaptureTick = 0
-        init(storageKey: String, verified: Bool, onCapture: @escaping (String) -> Void) {
+        init(storageKey: String, cookieDomain: String, verified: Bool, onCapture: @escaping (String) -> Void) {
             self.storageKey = storageKey
+            self.cookieDomain = cookieDomain
             self.verified = verified
             self.onCapture = onCapture
         }
         private func cookieString(_ webView: WKWebView,
                                   completion: @escaping (String) -> Void) {
             webView.configuration.websiteDataStore.httpCookieStore.getAllCookies { cookies in
-                guard let host = webView.url?.host else { completion(""); return }
-                let domain = host.split(separator: ".").suffix(2).joined(separator: ".")
-                let mine = cookies.filter { $0.domain.contains(domain) }
+                let mine = cookies.filter {
+                    NetdiskProvider.isDomain($0.domain, within: cookieDomain)
+                }
                 completion(mine.map { "\($0.name)=\($0.value)" }.joined(separator: "; "))
             }
         }
@@ -501,7 +557,9 @@ struct CookieLoginView: UIViewRepresentable {
             cookieString(webView) { str in
                 guard !str.isEmpty,
                       NetdiskView.hasLoginMark(key: self.storageKey, cookie: str) else { return }
-                UserDefaults.standard.set(str, forKey: self.storageKey)
+                if let provider = NetdiskProvider.all.first(where: { $0.key == self.storageKey }) {
+                    NetdiskProvider.syncSave(provider, cookie: str)
+                }
             }
         }
     }

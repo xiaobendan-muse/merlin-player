@@ -950,8 +950,8 @@ struct SubtitleStyleControls: View {
 struct DanmakuStyleControls: View {
     var openHost: (() -> Void)? = nil
     @AppStorage("danmakuArea") private var area = 1
-    @AppStorage("danmakuOpacity") private var opacity = 1.0
-    @AppStorage("danmakuSize") private var fontSize = 14.0
+    @AppStorage("danmakuOpacity") private var opacity = 0.6
+    @AppStorage("danmakuSize") private var fontSize = 18.0
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("弹幕显示").font(.subheadline.bold()).foregroundStyle(.white)
