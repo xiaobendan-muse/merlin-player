@@ -2350,7 +2350,7 @@ struct PlaybackSettingsView: View {
     @AppStorage("danmakuOn") private var danmakuOn = true
     @AppStorage("settings.showVideoInfo") private var showVideoInfo = true
     @AppStorage(SettingsKey.defaultRate) private var defaultRate = 1.0
-    @AppStorage(SettingsKey.aspectFill) private var aspectFill = false
+    @AppStorage("settings.fillMode") private var fillMode = 0
     @AppStorage(SettingsKey.rememberProgress) private var rememberProgress = true
     @AppStorage(SettingsKey.autoRotate) private var autoRotate = true
     @AppStorage(SettingsKey.bufferSeconds) private var bufferSeconds = 60.0
@@ -2413,9 +2413,10 @@ struct PlaybackSettingsView: View {
                     // Aether/FS 内核读 aether.rate，三处同步
                     UserDefaults.standard.set(r, forKey: "aether.rate")
                 }
-                Picker("默认画面模式", selection: $aspectFill) {
-                    Text("适应").tag(false)
-                    Text("填充").tag(true)
+                Picker("默认画面模式", selection: $fillMode) {
+                    Text("适应屏幕").tag(0)
+                    Text("填满屏幕").tag(1)
+                    Text("拉伸").tag(2)
                 }
                 Toggle("记忆播放进度", isOn: $rememberProgress)
             }
@@ -2516,7 +2517,7 @@ struct SettingsView: View {
     }
     @State private var tmdbKey = ""
     @AppStorage(SettingsKey.defaultRate) private var defaultRate = 1.0
-    @AppStorage(SettingsKey.aspectFill) private var aspectFill = false
+    @AppStorage("settings.fillMode") private var fillMode = 0
     @AppStorage(SettingsKey.rememberProgress) private var rememberProgress = true
     @AppStorage(SettingsKey.autoRotate) private var autoRotate = true
     @AppStorage(SettingsKey.bufferSeconds) private var bufferSeconds = 60.0
@@ -4083,13 +4084,21 @@ struct MerlinPlayerView: View {
             }
     }
 
+    // 画面盒（照映匣 PicturePresentation.frame）：旋转时容器宽高互换再算
+    private func pictureBox(_ size: CGSize) -> CGSize {
+        let container = videoRotation % 180 == 0 ? size
+            : CGSize(width: size.height, height: size.width)
+        return PictureMode.box(container: container,
+                               fill: coordinator.fillMode, aspect: coordinator.aspectMode)
+    }
+
     private var playerContent: some View {
         ZStack {
             GeometryReader { geo in
                 NativePlayerLayerView(coordinator: coordinator)
                     .id(url.absoluteString)
-                    .frame(width: videoRotation % 180 == 0 ? geo.size.width : geo.size.height,
-                           height: videoRotation % 180 == 0 ? geo.size.height : geo.size.width)
+                    .frame(width: pictureBox(geo.size).width,
+                           height: pictureBox(geo.size).height)
                     .rotationEffect(.degrees(Double(videoRotation)))
                     .position(x: geo.size.width / 2, y: geo.size.height / 2)
             }
@@ -4302,7 +4311,8 @@ struct MerlinPlayerView: View {
         .onAppear {
             scheduleHide()
             coordinator.rate = Float(UserDefaults.standard.object(forKey: SettingsKey.defaultRate) as? Double ?? 1.0)
-            coordinator.aspectFill = UserDefaults.standard.bool(forKey: SettingsKey.aspectFill)
+            coordinator.fillMode = PictureMode.loadFill()
+            coordinator.aspectMode = PictureMode.loadAspect()
             coordinator.onFailure = onPlaybackFailure
             coordinator.progressKey = progressKey
             let startAt: Double = {
@@ -4482,7 +4492,8 @@ struct MerlinPlayerView: View {
             ? variantLabels[currentVariant] : nil
         return PlayerSettingsPanel(
             state: PlayerSettingsState(
-                aspectFill: coordinator.aspectFill,
+                fillMode: coordinator.fillMode,
+                aspectMode: coordinator.aspectMode,
                 sourceText: [kernelName, variantName].compactMap { $0 }.joined(separator: " · "),
                 subtitleText: coordinator.selectedOption(.legible)?.displayName ?? "关",
                 danmakuText: danmakuInfoText,
@@ -4494,9 +4505,13 @@ struct MerlinPlayerView: View {
                 hasPiP: coordinator.pipSupported,
                 hasRotate: true),
             actions: PlayerSettingsActions(
-                setAspectFill: { fill in
-                    coordinator.aspectFill = fill
-                    UserDefaults.standard.set(fill, forKey: SettingsKey.aspectFill)
+                setFillMode: { mode in
+                    coordinator.fillMode = mode
+                    PictureMode.save(fill: mode, aspect: coordinator.aspectMode)
+                },
+                setAspectMode: { mode in
+                    coordinator.aspectMode = mode
+                    PictureMode.save(fill: coordinator.fillMode, aspect: mode)
                 },
                 setTimer: { minutes in setSleepTimer(minutes) },
                 openDanmaku: onOpenDanmakuPanel.map { open in

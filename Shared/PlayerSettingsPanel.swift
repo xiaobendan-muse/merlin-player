@@ -7,8 +7,42 @@ import SwiftUI
 // 不放假按钮：智能补帧（底板无能力）、截图（未逐内核验真帧）、喜欢（播放页
 // 无收藏状态下传）不照搬，网格只排真能生效的项。
 
+// 画面模式照映匣双维度（源码 PictureTaps.swift / PlayerPanel.swift 核实）：
+// 第一钮填充循环 适应屏幕→填满屏幕→拉伸；第二钮比例循环 原始比例→16:9→4:3。
+// 两钮各自点按循环、非默认档白底黑字，「画面」行显示填充档。
+enum PictureMode {
+    static let fillTitles = ["适应屏幕", "填满屏幕", "拉伸"]
+    static let aspectTitles = ["原始比例", "16:9", "4:3"]
+    static func ratio(_ aspect: Int) -> CGFloat? {
+        aspect == 1 ? 16.0 / 9.0 : aspect == 2 ? 4.0 / 3.0 : nil
+    }
+    static func loadFill() -> Int {
+        if let v = UserDefaults.standard.object(forKey: "settings.fillMode") as? Int { return min(2, max(0, v)) }
+        return UserDefaults.standard.bool(forKey: "settings.aspectFill") ? 1 : 0
+    }
+    static func loadAspect() -> Int {
+        min(2, max(0, UserDefaults.standard.integer(forKey: "settings.aspectMode")))
+    }
+    static func save(fill: Int, aspect: Int) {
+        UserDefaults.standard.set(fill, forKey: "settings.fillMode")
+        UserDefaults.standard.set(aspect, forKey: "settings.aspectMode")
+    }
+    // 画面盒：原始比例=整个容器；显式比例=按比例适配的盒，填满档再放大到盖满容器
+    static func box(container: CGSize, fill: Int, aspect: Int) -> CGSize {
+        guard let r = ratio(aspect), container.width > 0, container.height > 0 else { return container }
+        var w = container.width, h = w / r
+        if h > container.height { h = container.height; w = h * r }
+        if fill == 1 {
+            let scale = max(container.width / w, container.height / h)
+            w *= scale; h *= scale
+        }
+        return CGSize(width: w, height: h)
+    }
+}
+
 struct PlayerSettingsState {
-    var aspectFill: Bool
+    var fillMode: Int
+    var aspectMode: Int
     var sourceText: String          // 片源与画质行状态：内核 · 清晰度
     var subtitleText: String        // 字幕行状态：关 / 轨名
     var danmakuText: String?        // nil 不显示弹幕行
@@ -22,7 +56,8 @@ struct PlayerSettingsState {
 }
 
 struct PlayerSettingsActions {
-    var setAspectFill: (Bool) -> Void
+    var setFillMode: (Int) -> Void
+    var setAspectMode: (Int) -> Void
     var setTimer: (Int?) -> Void
     // 宿主弹幕面板入口；nil 时弹幕行进本面板 danmaku 子页（开关）
     var openDanmaku: (() -> Void)? = nil
@@ -108,10 +143,16 @@ struct PlayerSettingsPanel<Subpage: View>: View {
         VStack(alignment: .leading, spacing: 18) {
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: 4),
                       spacing: 12) {
-                tile(icon: "rectangle.inset.filled", tint: .purple, label: "适应屏幕",
-                     selected: state.aspectFill) { actions.setAspectFill(true) }
-                tile(icon: "aspectratio", tint: .indigo, label: "原始比例",
-                     selected: !state.aspectFill) { actions.setAspectFill(false) }
+                tile(icon: "rectangle.inset.filled", tint: .purple,
+                     label: PictureMode.fillTitles[state.fillMode],
+                     selected: state.fillMode != 0) {
+                    actions.setFillMode((state.fillMode + 1) % 3)
+                }
+                tile(icon: "aspectratio", tint: .indigo,
+                     label: PictureMode.aspectTitles[state.aspectMode],
+                     selected: state.aspectMode != 0) {
+                    actions.setAspectMode((state.aspectMode + 1) % 3)
+                }
                 tile(icon: "moon.fill", tint: .cyan, label: "定时关闭",
                      selected: state.timerMinutes != nil) { go("timer") }
                 tile(icon: "info.circle.fill", tint: .blue, label: "视频信息",
@@ -149,7 +190,7 @@ struct PlayerSettingsPanel<Subpage: View>: View {
                 }
                 divider
                 row(icon: "photo.fill", tint: .blue, title: "画面",
-                    value: state.aspectFill ? "适应屏幕" : "原始比例") { go("aspect") }
+                    value: PictureMode.fillTitles[state.fillMode]) { go("aspect") }
                 if let skipText = state.skipText {
                     divider
                     row(icon: "forward.frame.fill", tint: .green, title: "跳过片头片尾",
@@ -241,12 +282,18 @@ struct PlayerSettingsPanel<Subpage: View>: View {
                 .font(.caption).foregroundStyle(.white.opacity(0.55))
         case "aspect":
             VStack(spacing: 0) {
-                checkRow("适应屏幕（填满裁边）", selected: state.aspectFill) {
-                    actions.setAspectFill(true)
+                ForEach(0..<3, id: \.self) { i in
+                    if i > 0 { divider }
+                    checkRow(PictureMode.fillTitles[i], selected: state.fillMode == i) {
+                        actions.setFillMode(i)
+                    }
                 }
                 divider
-                checkRow("原始比例（完整画面）", selected: !state.aspectFill) {
-                    actions.setAspectFill(false)
+                ForEach(0..<3, id: \.self) { i in
+                    if i > 0 { divider }
+                    checkRow(PictureMode.aspectTitles[i], selected: state.aspectMode == i) {
+                        actions.setAspectMode(i)
+                    }
                 }
             }
             .background(Color.white.opacity(0.12),

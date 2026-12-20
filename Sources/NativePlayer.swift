@@ -44,8 +44,12 @@ final class NativePlayerCoordinator: NSObject, ObservableObject, AVPictureInPict
     // AVPlayer 等数据（贴直播边缘/断流）与用户暂停区分：看门狗靠它判卡死，
     // 只看 isPaused 时 waiting 状态永不触发回退，UI 像冻住。
     @Published var isWaiting = false
-    @Published var aspectFill = false {
-        didSet { playerLayer?.videoGravity = aspectFill ? .resizeAspectFill : .resizeAspect }
+    @Published var fillMode = 0 { didSet { playerLayer?.videoGravity = gravity } }
+    @Published var aspectMode = 0 { didSet { playerLayer?.videoGravity = gravity } }
+    // 照映匣：显式比例时画面盒定形、视频拉伸进盒；原始比例按填充档
+    var gravity: AVLayerVideoGravity {
+        if aspectMode != 0 { return .resize }
+        return fillMode == 1 ? .resizeAspectFill : fillMode == 2 ? .resize : .resizeAspect
     }
     @Published var naturalSize = CGSize.zero
     @Published var videoBitrate: Double = 0
@@ -97,7 +101,7 @@ final class NativePlayerCoordinator: NSObject, ObservableObject, AVPictureInPict
 
     func attach(layer: AVPlayerLayer) {
         playerLayer = layer
-        layer.videoGravity = aspectFill ? .resizeAspectFill : .resizeAspect
+        layer.videoGravity = gravity
         guard pipSupported else { return }
         // layer 换了（视图重建）必须重绑，旧 controller 绑死旧 layer 是假入口
         if pipController == nil || pipLayer !== layer {
@@ -577,13 +581,13 @@ struct NativePlayerLayerView: UIViewRepresentable {
     func makeUIView(context: Context) -> PlayerLayerHostView {
         let view = PlayerLayerHostView()
         view.playerLayer.player = coordinator.player
-        view.playerLayer.videoGravity = coordinator.aspectFill ? .resizeAspectFill : .resizeAspect
+        view.playerLayer.videoGravity = coordinator.gravity
         coordinator.attach(layer: view.playerLayer)
         return view
     }
 
     func updateUIView(_ uiView: PlayerLayerHostView, context: Context) {
-        uiView.playerLayer.videoGravity = coordinator.aspectFill ? .resizeAspectFill : .resizeAspect
+        uiView.playerLayer.videoGravity = coordinator.gravity
     }
 }
 

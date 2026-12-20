@@ -164,7 +164,8 @@ private struct FSPlayerTrialView: View {
     @State private var scrubbing = false
     @State private var seekHintText: String? = nil
     @State private var rate: Float = 1
-    @State private var aspectFill = false
+    @State private var fillMode = 0
+    @State private var aspectMode = 0
     @State private var failed = false
     @State private var failMsg = ""
     @State private var sawPlaying = false
@@ -206,7 +207,8 @@ private struct FSPlayerTrialView: View {
         let saved = UserDefaults.standard.object(forKey: "settings.defaultRate") as? Double
             ?? UserDefaults.standard.object(forKey: "aether.rate") as? Double ?? 1
         _rate = State(initialValue: Float(saved))
-        _aspectFill = State(initialValue: UserDefaults.standard.bool(forKey: "settings.aspectFill"))
+        _fillMode = State(initialValue: PictureMode.loadFill())
+        _aspectMode = State(initialValue: PictureMode.loadAspect())
         // 万一视图被重建：进度先显续播位，不闪 0:00/连接源站缓冲
         _pos = State(initialValue: startAt > 5 ? startAt : 0)
     }
@@ -278,7 +280,11 @@ private struct FSPlayerTrialView: View {
     private func surfaceLayer(width: CGFloat, height: CGFloat) -> some View {
         FSPlayerSurface(holder: holder, url: url, headers: headers, isLive: isLive)
             .id(reloadTick)
-            .ignoresSafeArea(edges: .all)
+            .frame(width: PictureMode.box(container: CGSize(width: width, height: height),
+                                           fill: fillMode, aspect: aspectMode).width,
+                   height: PictureMode.box(container: CGSize(width: width, height: height),
+                                            fill: fillMode, aspect: aspectMode).height)
+            .position(x: width / 2, y: height / 2)
             .contentShape(Rectangle())
             .gesture(SpatialTapGesture(count: 2).onEnded { value in
                 handleDoubleTap(x: value.location.x, width: width)
@@ -1100,7 +1106,9 @@ private struct FSPlayerTrialView: View {
     }
 
     private func applyScaling() {
-        holder.player?.scalingMode = aspectFill ? .aspectFill : .aspectFit
+        // 照映匣：显式比例拉伸进盒；原始比例按填充档（适应/填满/拉伸）
+        holder.player?.scalingMode = aspectMode != 0 ? .fill
+            : fillMode == 1 ? .aspectFill : fillMode == 2 ? .fill : .aspectFit
     }
 
     private func preparePiP() {
@@ -1193,7 +1201,8 @@ private struct FSPlayerTrialView: View {
         }()
         return PlayerSettingsPanel(
             state: PlayerSettingsState(
-                aspectFill: aspectFill,
+                fillMode: fillMode,
+                aspectMode: aspectMode,
                 sourceText: ["FSPlayer", variantName].compactMap { $0 }.joined(separator: " · "),
                 subtitleText: subtitleName ?? "关",
                 danmakuText: (onOpenDanmakuPanel != nil || onToggleDanmaku != nil)
@@ -1206,9 +1215,14 @@ private struct FSPlayerTrialView: View {
                 hasPiP: pipSupported,
                 hasRotate: false),
             actions: PlayerSettingsActions(
-                setAspectFill: { fill in
-                    aspectFill = fill
-                    UserDefaults.standard.set(fill, forKey: "settings.aspectFill")
+                setFillMode: { mode in
+                    fillMode = mode
+                    PictureMode.save(fill: mode, aspect: aspectMode)
+                    applyScaling()
+                },
+                setAspectMode: { mode in
+                    aspectMode = mode
+                    PictureMode.save(fill: fillMode, aspect: mode)
                     applyScaling()
                 },
                 setTimer: { minutes in setSleepTimer(minutes) },

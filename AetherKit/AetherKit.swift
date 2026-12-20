@@ -185,9 +185,10 @@ struct AetherTrialView: View {
     @State private var didSkipOutro = false
     @State private var hideTask: Task<Void, Never>? = nil
     @State private var rate: Float = 1
-    // 画面填充/适应：AetherEngine 7.83.1 无公开 gravity API（AetherPlayerSurface 只收 engine），
-    // 只能设 nativePlayerLayer.videoGravity——native 路径生效，软件渲染路径不保证（诚实边界）。
-    @State private var aspectFill = false
+    // 画面模式照映匣双维度：填充三档＋比例三档。native 路走 videoGravity，
+    // 软件渲染路无 gravity API，画面盒定形＋缩放变换真生效（见 pictureScale）。
+    @State private var fillMode = 0
+    @State private var aspectMode = 0
     @State private var engine: AetherEngine?
     @State private var failed = false
     @State private var failMsg = ""
@@ -263,7 +264,8 @@ struct AetherTrialView: View {
         let saved = UserDefaults.standard.object(forKey: "settings.defaultRate") as? Double
             ?? UserDefaults.standard.object(forKey: "aether.rate") as? Double ?? 1
         _rate = State(initialValue: Float(saved))
-        _aspectFill = State(initialValue: UserDefaults.standard.bool(forKey: "settings.aspectFill"))
+        _fillMode = State(initialValue: PictureMode.loadFill())
+        _aspectMode = State(initialValue: PictureMode.loadAspect())
     }
     var body: some View {
         GeometryReader { geo in
@@ -271,10 +273,11 @@ struct AetherTrialView: View {
             Color.black
             if let engine {
                 AetherPlayerSurface(engine: engine)
-                    // 适应屏幕（填满裁切）：native 路靠 videoGravity；软件渲染路
-                    // 无 gravity API，画面层按容器/视频比例差放大裁切，真生效
-                    // 不做假按钮。视频尺寸未知时按 16:9 估（原始比例恒不缩放）。
-                    .scaleEffect(aspectFillScale(container: geo.size, engine: engine))
+                    .frame(width: PictureMode.box(container: geo.size, fill: fillMode, aspect: aspectMode).width,
+                           height: PictureMode.box(container: geo.size, fill: fillMode, aspect: aspectMode).height)
+                    .scaleEffect(x: pictureScale(container: geo.size, engine: engine).x,
+                                 y: pictureScale(container: geo.size, engine: engine).y)
+                    .position(x: geo.size.width / 2, y: geo.size.height / 2)
                     .contentShape(Rectangle())
                     // 手势只挂画面层：控制层按钮在上层拦截点按，不再误触发显隐；
                     // 双击优先于单击（exclusively），单击不再闪烁。
@@ -958,7 +961,8 @@ struct AetherTrialView: View {
             .map { trackLabel($0) }
         return PlayerSettingsPanel(
             state: PlayerSettingsState(
-                aspectFill: aspectFill,
+                fillMode: fillMode,
+                aspectMode: aspectMode,
                 sourceText: [kernelLabel, variantName].compactMap { $0 }.joined(separator: " · "),
                 subtitleText: subtitleName ?? "关",
                 danmakuText: (onOpenDanmakuPanel != nil || onToggleDanmaku != nil)
@@ -971,9 +975,14 @@ struct AetherTrialView: View {
                 hasPiP: pipReady,
                 hasRotate: false),
             actions: PlayerSettingsActions(
-                setAspectFill: { fill in
-                    aspectFill = fill
-                    UserDefaults.standard.set(fill, forKey: "settings.aspectFill")
+                setFillMode: { mode in
+                    fillMode = mode
+                    PictureMode.save(fill: mode, aspect: aspectMode)
+                    applyGravity()
+                },
+                setAspectMode: { mode in
+                    aspectMode = mode
+                    PictureMode.save(fill: fillMode, aspect: mode)
                     applyGravity()
                 },
                 setTimer: { minutes in setSleepTimer(minutes) },
@@ -1396,17 +1405,31 @@ struct AetherTrialView: View {
         }
     }
     @MainActor private func applyGravity() {
-        engine?.nativePlayerLayer?.videoGravity = aspectFill ? .resizeAspectFill : .resizeAspect
+        // 照映匣：显式比例拉伸进盒；原始比例按填充档（适应/填满/拉伸）
+        engine?.nativePlayerLayer?.videoGravity = aspectMode != 0 ? .resize
+            : fillMode == 1 ? .resizeAspectFill : fillMode == 2 ? .resize : .resizeAspect
     }
-    // 软件渲染路填满裁切倍率：容器比视频宽→放大裁上下，容器比视频高→放大裁左右；
-    // native 路 gravity 已裁切，不叠加缩放防双裁。原始比例恒 1（完整画面留黑边）。
-    private func aspectFillScale(container: CGSize, engine: AetherEngine) -> CGFloat {
-        guard aspectFill, engine.nativePlayerLayer == nil,
-              container.width > 0, container.height > 0 else { return 1 }
+    // 软件渲染路缩放变换：画面内容默认按比例适配进盒。
+    // 填满=等比放大裁切；拉伸/显式比例=非等比拉满盒。native 路 gravity 已做，不叠加。
+    // 视频尺寸未知时按 16:9 估。
+    private func pictureScale(container: CGSize, engine: AetherEngine) -> (x: CGFloat, y: CGFloat) {
+        guard engine.nativePlayerLayer == nil, container.width > 0, container.height > 0
+        else { return (1, 1) }
+        let box = PictureMode.box(container: container, fill: fillMode, aspect: aspectMode)
         let videoAspect: CGFloat = videoSize.width > 0 && videoSize.height > 0
             ? videoSize.width / videoSize.height : 16.0 / 9.0
-        let containerAspect = container.width / container.height
-        return min(2, max(containerAspect / videoAspect, videoAspect / containerAspect))
+        // 内容适配进盒后的尺寸
+        var cw = box.width, ch = cw / videoAspect
+        if ch > box.height { ch = box.height; cw = ch * videoAspect }
+        guard cw > 0, ch > 0 else { return (1, 1) }
+        if aspectMode != 0 || fillMode == 2 {
+            return (box.width / cw, box.height / ch)
+        }
+        if fillMode == 1 {
+            let s = min(2, max(box.width / cw, box.height / ch))
+            return (s, s)
+        }
+        return (1, 1)
     }
     private var autoPiPEnabled: Bool {
         UserDefaults.standard.object(forKey: "settings.autoPiP") as? Bool ?? true
