@@ -73,7 +73,7 @@ final class EmbyClient {
         guard let url = URL(string: normalizedBase + path) else { throw JSError.message("地址无效") }
         var req = URLRequest(url: url)
         req.httpMethod = method
-        req.timeoutInterval = 30
+        req.timeoutInterval = 15
         let appVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""
         req.setValue("MediaBrowser Client=\"Fengplayer\", Device=\"iPhone\", DeviceId=\"feng-player\", Version=\"\(appVersion)\"", forHTTPHeaderField: "X-Emby-Authorization")
         if !server.token.isEmpty {

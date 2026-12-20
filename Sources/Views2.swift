@@ -355,55 +355,47 @@ struct TMDBHomeView: View {
     }
 
     private func load() async {
-        loadGen += 1; let gen = loadGen; let key = tmdbKey
+        loadGen += 1; let gen = loadGen
         loading = true; error = nil
-        do {
-            async let movies = fetch("discover/movie?sort_by=primary_release_date.desc&primary_release_date.lte=2026-12-31&vote_count.gte=10&with_original_language=zh", key: key)
-            async let tv = fetch("discover/tv?sort_by=first_air_date.desc&first_air_date.lte=2026-12-31&vote_count.gte=10&with_original_language=zh", key: key)
-            async let anime = fetch("discover/tv?sort_by=first_air_date.desc&first_air_date.lte=2026-12-31&vote_count.gte=10&with_genres=16&with_original_language=ja", key: key)
-            async let usTv = fetch("discover/tv?sort_by=first_air_date.desc&first_air_date.lte=2026-12-31&vote_count.gte=10&with_original_language=en", key: key)
-            let m = try await movies
-            guard gen == loadGen else { return }
-            var failed = 0
-            func section(_ name: String, _ value: [TMDBItem]?) -> (String, [TMDBItem]) {
-                if value == nil { failed += 1 }
-                return (name, value ?? [])
+        // 并行拉取不串行：继续/最新/收藏/媒体库同时发，先到先显
+        async let resumeTask = try? await client.resume()
+        async let latestTask = try? await client.latest()
+        async let favTask = try? await client.favorites()
+        async let viewsTask = try? await client.views()
+        let (resume, latest, favs, views) =
+            await (resumeTask, latestTask, favTask, viewsTask)
+        guard gen == loadGen else { return }
+        var result: [(EmbyItem, [EmbyItem])] = []
+        if let resume, !resume.isEmpty {
+            result.append((EmbyItem(Id: "__resume", Name: "继续观看", type: "Section"), resume))
+        }
+        if let latest, !latest.isEmpty {
+            result.append((EmbyItem(Id: "__latest", Name: "最新添加", type: "Section"), latest))
+        }
+        if let favs, !favs.isEmpty {
+            result.append((EmbyItem(Id: "__fav", Name: "收藏", type: "Section"), favs))
+        }
+        if !result.isEmpty { sections = result }
+        if let views {
+            await withTaskGroup(of: (Int, EmbyItem, [EmbyItem]).self) { group in
+                for (i, view) in views.enumerated() {
+                    group.addTask {
+                        (i, view, (try? await client.items(parentId: view.Id, limit: 30)) ?? [])
+                    }
+                }
+                var collected: [(Int, EmbyItem, [EmbyItem])] = []
+                for await v in group { collected.append(v) }
+                for (_, view, items) in collected.sorted(by: { $0.0 < $1.0 })
+                where !items.isEmpty { result.append((view, items)) }
             }
-            var result: [(String, [TMDBItem])] = [("电影", m),
-                        section("剧集", try? await tv),
-                        section("动漫", try? await anime),
-                        section("欧美剧", try? await usTv)]
-            let extra: [(String, String)] = [
-                ("热门电影", "movie/popular?"), ("热门剧集", "tv/popular?"),
-                ("高分电影", "movie/top_rated?"), ("高分剧集", "tv/top_rated?"),
-                ("正在热映", "movie/now_playing?"), ("今日播出", "tv/airing_today?"),
-                ("韩剧", "discover/tv?sort_by=first_air_date.desc&vote_count.gte=10&with_original_language=ko"),
-                ("日剧", "discover/tv?sort_by=first_air_date.desc&vote_count.gte=10&with_original_language=ja"),
-                ("动作电影", "discover/movie?sort_by=primary_release_date.desc&vote_count.gte=10&with_genres=28"),
-                ("喜剧电影", "discover/movie?sort_by=primary_release_date.desc&vote_count.gte=10&with_genres=35"),
-                ("爱情电影", "discover/movie?sort_by=primary_release_date.desc&vote_count.gte=10&with_genres=10749"),
-                ("科幻电影", "discover/movie?sort_by=primary_release_date.desc&vote_count.gte=10&with_genres=878"),
-                ("综艺", "discover/tv?sort_by=first_air_date.desc&vote_count.gte=10&with_genres=10764&with_original_language=zh"),
-                ("纪录片", "discover/movie?sort_by=primary_release_date.desc&vote_count.gte=10&with_genres=99"),
-            ]
-            await withTaskGroup(of: (String, [TMDBItem]?).self) { group in
-                for (name, path) in extra {
-                    group.addTask { (name, try? await self.fetch(path, key: key)) }
-                }
-                var collected: [String: [TMDBItem]] = [:]
-                for await (name, items) in group {
-                    if let items { collected[name] = items } else { failed += 1 }
-                }
-                for (name, _) in extra {
-                    if let items = collected[name], !items.isEmpty { result.append((name, items)) }
-                }
-            }
-            guard gen == loadGen else { return }
-            failedSections = failed
-            sections = result.filter { !$0.1.isEmpty }
-        } catch {
-            guard gen == loadGen else { return }
-            self.error = error.localizedDescription
+        }
+        guard gen == loadGen else { return }
+        sections = result.map { section in
+            var seen = Set<String>()
+            return (section.0, section.1.filter { seen.insert($0.Id).inserted })
+        }
+        if result.isEmpty {
+            error = views == nil ? "连不上服务器（超时），下拉重试" : "没有找到媒体"
         }
         if gen == loadGen { loading = false }
     }
