@@ -565,24 +565,6 @@ private struct FSPlayerTrialView: View {
         .simultaneousGesture(TapGesture().onEnded { pokeControls() })
     }
 
-    private func speedLayer(geo: GeometryProxy) -> some View {
-        ZStack {
-            VStack(spacing: 0) {
-                Color.clear.frame(height: max(12, geo.safeAreaInsets.top + 4) + 64)
-                    .allowsHitTesting(false)
-                Color.black.opacity(0.001)
-                    .onTapGesture { setSpeed(false) }
-            }
-            .ignoresSafeArea(edges: .all)
-            speedPopover
-                .frame(maxWidth: .infinity, maxHeight: .infinity,
-                       alignment: .topTrailing)
-                .padding(.trailing, 16)
-                .padding(.top, 64)
-                .transition(.move(edge: .bottom).combined(with: .opacity))
-        }
-    }
-
     // MARK: - 顶栏/中央/进度/底栏（与 Aether 同位同序）
 
     private var topBar: some View {
