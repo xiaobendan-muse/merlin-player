@@ -254,13 +254,24 @@ NSString * _Nullable FengPythonCallForModule(NSString *bootstrap,
                     if (victim == nil) break;
                     PyThreadState *victimTState =
                         (PyThreadState *)FengSubTStates[victim].pointerValue;
-                    [FengSubLock unlock];
-                    BOOL ended = FengEndSubInterpreter(victimTState);
-                    [FengSubLock lock];
-                    if (!ended) break;  // 有自起线程，软上限保留不硬杀
+                    // 先摘注册表再 EndInterpreter（4号复核）：End 期间并发
+                    // 调用查不到该源、不会拿到正在销毁的 tstate；End 失败
+                    // （有自起线程）再挂回，软上限保留不硬杀。
                     [FengSubTStates removeObjectForKey:victim];
                     [FengSubInUse removeObjectForKey:victim];
                     [FengSubLRU removeObject:victim];
+                    [FengSubLock unlock];
+                    BOOL ended = FengEndSubInterpreter(victimTState);
+                    [FengSubLock lock];
+                    if (!ended) {
+                        if (FengSubTStates[victim] == nil) {
+                            FengSubTStates[victim] =
+                                [NSValue valueWithPointer:victimTState];
+                            FengSubInUse[victim] = @0;
+                            [FengSubLRU insertObject:victim atIndex:0];
+                        }
+                        break;
+                    }
                 }
             } else {
                 // 同源 Swift 侧串行，实际不会并发创建；防御性复用已有的，

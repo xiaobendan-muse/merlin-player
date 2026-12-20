@@ -132,6 +132,10 @@ struct SubscriptionRecord: Codable, Identifiable, Hashable {
     enum Health { case ok, bad, unverified }
     /// 健康三态：只认探活结果；探活失败或上次更新报错=异常，没探过=未验
     var health: Health {
+        // 探活超7天过期回未验（对照映匣审计），不拿旧绿冒充今天正常
+        if let probeAt, Date().timeIntervalSince(probeAt) > 7 * 86400 {
+            return .unverified
+        }
         if probeOK == true { return .ok }
         if probeOK == false || lastError?.isEmpty == false { return .bad }
         return .unverified

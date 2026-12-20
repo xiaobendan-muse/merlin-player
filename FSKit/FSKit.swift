@@ -264,7 +264,14 @@ private struct FSPlayerTrialView: View {
                 .presentationBackground(.ultraThinMaterial)
                 .environment(\.colorScheme, .dark)
         }
-        .onAppear { scheduleHide() }
+        .onAppear {
+            scheduleHide()
+            let sk = title.components(separatedBy: "·").first?
+                .trimmingCharacters(in: .whitespaces) ?? title
+            if !sk.isEmpty, let saved = UserDefaults.standard.object(forKey: "speed." + sk) as? Double {
+                rate = Float(saved)
+            }
+        }
         .onChange(of: scenePhase) { phase in
             switch phase {
             case .background, .inactive:
@@ -774,7 +781,7 @@ private struct FSPlayerTrialView: View {
                 ForEach([Float(0.5), 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3], id: \.self) { r in
                     Button {
                         rate = r
-                        UserDefaults.standard.set(Double(r), forKey: "settings.defaultRate")
+                        UserDefaults.standard.set(Double(r), forKey: "speed." + (title.components(separatedBy: "·").first?.trimmingCharacters(in: .whitespaces) ?? title))
                         holder.player?.playbackRate = r
                         setSpeed(false)
                         pokeControls()

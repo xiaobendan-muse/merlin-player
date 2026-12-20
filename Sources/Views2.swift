@@ -45,6 +45,78 @@ enum SettingsKey {
     static let brightnessVolumeGesture = "settings.brightnessVolumeGesture"
     static let watchlist = "watchlist.v1"
     static let progress = "progress.v1"
+    static let keepControlsVisible = "settings.keepControlsVisible"
+}
+
+// 自动播放语义（对照映匣审计）：默认开、只单集；剧集等选集不抢播。
+// 存量用户显式关过保持关（object判无值才用新默认）。
+enum AutoPlayPref {
+    static var enabled: Bool {
+        UserDefaults.standard.object(forKey: "settings.autoPlayOnDetail") as? Bool ?? true
+    }
+}
+
+// MARK: - 匹配/搜索调度（映匣式全源并发思路，只借思路）
+// 旧版每4个一批、批批等最慢者：222模块=56轮屏障，真机1分钟才40个。
+// 现滑动窗口：任一完成立即补下一个；总并发20、py并发6（子解释器上限8+GIL，
+// 全齐发曾闪退）；快源优先（历史耗时EMA，未知居中，慢/超时沉底）；
+// 单源超时由调用方给8秒；结果增量回调；任务取消即停补位。
+enum MatchLatency {
+    private static let key = "matchLatency.v1"
+    static func load() -> [String: Double] {
+        (UserDefaults.standard.dictionary(forKey: key) as? [String: Double]) ?? [:]
+    }
+    static func record(id: String, seconds: Double) {
+        var all = load()
+        let old = all[id]
+        all[id] = old.map { $0 * 0.6 + seconds * 0.4 } ?? seconds
+        if all.count > 600 { // 防无限涨：只留最快的600
+            all = Dictionary(uniqueKeysWithValues:
+                all.sorted { $0.value < $1.value }.prefix(600).map { ($0.key, $0.value) })
+        }
+        UserDefaults.standard.set(all, forKey: key)
+    }
+    static func prioritized(_ modules: [JSModule]) -> [JSModule] {
+        let lat = load()
+        return modules.sorted {
+            let a = (lat[$0.id] ?? 3.0) + ($0.kind == "python" ? 0.5 : 0)
+            let b = (lat[$1.id] ?? 3.0) + ($1.kind == "python" ? 0.5 : 0)
+            return a < b
+        }
+    }
+}
+
+@MainActor
+func slidingWindowSearch<T: Sendable>(
+    modules: [JSModule], totalCap: Int = 20, pyCap: Int = 6,
+    work: @escaping @Sendable (JSModule) async -> T,
+    onResult: @escaping @MainActor (JSModule, T) -> Void
+) async {
+    var queue = MatchLatency.prioritized(modules)
+    var running = 0
+    var runningPy = 0
+    await withTaskGroup(of: (JSModule, T).self) { group in
+        func fill() {
+            while running < totalCap, !queue.isEmpty, !Task.isCancelled {
+                // py名额满时跳过py先跑JS，慢py不堵快JS
+                guard let idx = queue.firstIndex(where: {
+                    $0.kind != "python" || runningPy < pyCap
+                }) else { return }
+                let module = queue.remove(at: idx)
+                running += 1
+                if module.kind == "python" { runningPy += 1 }
+                group.addTask { (module, await work(module)) }
+            }
+        }
+        fill()
+        for await (module, result) in group {
+            running -= 1
+            if module.kind == "python" { runningPy -= 1 }
+            if Task.isCancelled { group.cancelAll(); return }
+            onResult(module, result)
+            fill()
+        }
+    }
 }
 
 // MARK: - 根标签栏
@@ -317,12 +389,18 @@ struct TMDBHomeView: View {
 
     // 每个分区必须有自己的 path。旧版只认 3 个名字、其余全落欧美剧，
     // 点进网格一翻页就串台。新增分区时这里必须同步加映射。
+    private static var todayString: String {
+        let f = DateFormatter()
+        f.dateFormat = "yyyy-MM-dd"
+        f.locale = Locale(identifier: "en_US_POSIX")
+        return f.string(from: Date())
+    }
     private func sectionPath(_ name: String) -> String {
         switch name {
-        case "电影": return "discover/movie?sort_by=primary_release_date.desc&primary_release_date.lte=2026-12-31&vote_count.gte=10&with_original_language=zh"
-        case "剧集": return "discover/tv?sort_by=first_air_date.desc&first_air_date.lte=2026-12-31&vote_count.gte=10&with_original_language=zh"
-        case "动漫": return "discover/tv?sort_by=first_air_date.desc&first_air_date.lte=2026-12-31&vote_count.gte=10&with_genres=16&with_original_language=ja"
-        case "欧美剧": return "discover/tv?sort_by=first_air_date.desc&first_air_date.lte=2026-12-31&vote_count.gte=10&with_original_language=en"
+        case "电影": return "discover/movie?sort_by=primary_release_date.desc&primary_release_date.lte=\(Self.todayString)&vote_count.gte=10&with_original_language=zh"
+        case "剧集": return "discover/tv?sort_by=first_air_date.desc&first_air_date.lte=\(Self.todayString)&vote_count.gte=10&with_original_language=zh"
+        case "动漫": return "discover/tv?sort_by=first_air_date.desc&first_air_date.lte=\(Self.todayString)&vote_count.gte=10&with_genres=16&with_original_language=ja"
+        case "欧美剧": return "discover/tv?sort_by=first_air_date.desc&first_air_date.lte=\(Self.todayString)&vote_count.gte=10&with_original_language=en"
         case "热门电影": return "movie/popular?"
         case "热门剧集": return "tv/popular?"
         case "高分电影": return "movie/top_rated?"
@@ -358,10 +436,10 @@ struct TMDBHomeView: View {
         loadGen += 1; let gen = loadGen; let key = tmdbKey
         loading = true; error = nil
         do {
-            async let movies = fetch("discover/movie?sort_by=primary_release_date.desc&primary_release_date.lte=2026-12-31&vote_count.gte=10&with_original_language=zh", key: key)
-            async let tv = fetch("discover/tv?sort_by=first_air_date.desc&first_air_date.lte=2026-12-31&vote_count.gte=10&with_original_language=zh", key: key)
-            async let anime = fetch("discover/tv?sort_by=first_air_date.desc&first_air_date.lte=2026-12-31&vote_count.gte=10&with_genres=16&with_original_language=ja", key: key)
-            async let usTv = fetch("discover/tv?sort_by=first_air_date.desc&first_air_date.lte=2026-12-31&vote_count.gte=10&with_original_language=en", key: key)
+            async let movies = fetch("discover/movie?sort_by=primary_release_date.desc&primary_release_date.lte=\(Self.todayString)&vote_count.gte=10&with_original_language=zh", key: key)
+            async let tv = fetch("discover/tv?sort_by=first_air_date.desc&first_air_date.lte=\(Self.todayString)&vote_count.gte=10&with_original_language=zh", key: key)
+            async let anime = fetch("discover/tv?sort_by=first_air_date.desc&first_air_date.lte=\(Self.todayString)&vote_count.gte=10&with_genres=16&with_original_language=ja", key: key)
+            async let usTv = fetch("discover/tv?sort_by=first_air_date.desc&first_air_date.lte=\(Self.todayString)&vote_count.gte=10&with_original_language=en", key: key)
             let m = try await movies
             guard gen == loadGen else { return }
             var failed = 0
@@ -1830,58 +1908,64 @@ struct TMDBDetailView: View {
     }
 
     private var scopedModuleCount: Int {
-        store.enabledModules.filter { MatchScope.includes(moduleId: $0.id) }.count
+        store.enabledModules.filter {
+            MatchScope.includes(moduleId: $0.id) && $0.supportSearch != false
+        }.count
     }
     private func matchModules() async {
         searchedModules = 0
-        let enabled = store.enabledModules.filter { MatchScope.includes(moduleId: $0.id) }
+        let enabled = store.enabledModules.filter {
+            MatchScope.includes(moduleId: $0.id) && $0.supportSearch != false
+        }
         guard !enabled.isEmpty else { matching = false; return }
         let gen = matchGen
         matching = true
         let title = item.displayTitle
         let year = item.year
-        // 匹配并发限4：全模块齐发含多py子解释器曾闪退，分批降压
-        for chunkStart in stride(from: 0, to: enabled.count, by: 4) {
-        let chunk = Array(enabled[chunkStart..<min(chunkStart + 4, enabled.count)])
-        await withTaskGroup(of: (JSModule, DetailResult, Item)?.self) { group in
-            for module in chunk {
-                group.addTask {
-                    let host = ModuleHost(module: module)
-                    guard let r: ListResult = try? await host.call(
-                        "search", params: ["keyword": title, "page": 1, "extra": [:]], timeout: 10)
-                    else { return nil }
-                    let exact = r.items.filter { self.normalize($0.title) == self.normalize(title) }
-                    // 前缀命中须紧跟季/集/版等后缀标记，防续集同名前缀误认领
-                    let loose = r.items.filter { it in
-                        let nt = self.normalize(it.title), nq = self.normalize(title)
-                        guard nt.hasPrefix(nq), nt.count > nq.count else { return false }
-                        let rest = String(nt.dropFirst(nq.count))
-                        return rest.hasPrefix("第") || rest.hasPrefix(":") || rest.hasPrefix("：")
-                            || rest.hasPrefix("(") || rest.hasPrefix("（") || rest.hasPrefix(" ")
-                    }
-                    // 候选逐个试：精确优先，年份对不上试下一条，不整模块放弃
-                    for hit in exact + loose {
-                        var params: [String: Any] = ["itemId": hit.id, "extra": [:]]
-                        params["ref"] = hit.ref?.foundation ?? [:]
-                        guard let detail: DetailResult = try? await host.call("detail", params: params, timeout: 10),
-                              !detail.sources.isEmpty else { continue }
-                        if !year.isEmpty, let dy = detail.year, !dy.isEmpty,
-                           let a = Int(year.prefix(4)), let b = Int(dy.prefix(4)), abs(a - b) > 1 {
-                            continue
-                        }
-                        return (module, detail, hit)
-                    }
-                    return nil
-                }
+        let normalizeTitle = normalize(title)
+        await slidingWindowSearch(modules: enabled) { module in
+            let t0 = Date()
+            let host = ModuleHost(module: module)
+            guard let r: ListResult = try? await host.call(
+                "search", params: ["keyword": title, "page": 1, "extra": [:]], timeout: 8)
+            else {
+                MatchLatency.record(id: module.id, seconds: 12) // 超时/失败沉底
+                return nil as (JSModule, DetailResult, Item)?
             }
-            for await result in group {
-                guard gen == matchGen else { continue }
-                searchedModules += 1
-                if let result, !matches.contains(where: { $0.0.id == result.0.id && $0.2.id == result.2.id }) {
-                    matches.append(result)
+            MatchLatency.record(id: module.id, seconds: Date().timeIntervalSince(t0))
+            func norm(_ t: String) -> String {
+                var v = t.lowercased()
+                for sep in ["：", ":", "·", "-", "—", "(", "（"] {
+                    if let r = v.range(of: sep) { v = String(v[..<r.lowerBound]) }
                 }
+                return v.components(separatedBy: CharacterSet.alphanumerics.inverted).joined()
             }
-        }
+            let exact = r.items.filter { norm($0.title) == normalizeTitle }
+            let loose = r.items.filter { it in
+                let nt = norm(it.title)
+                guard nt.hasPrefix(normalizeTitle), nt.count > normalizeTitle.count else { return false }
+                let rest = String(nt.dropFirst(normalizeTitle.count))
+                return rest.hasPrefix("第") || rest.hasPrefix(":") || rest.hasPrefix("：")
+                    || rest.hasPrefix("(") || rest.hasPrefix("（") || rest.hasPrefix(" ")
+            }
+            for hit in (exact + loose).prefix(3) {
+                var params: [String: Any] = ["itemId": hit.id, "extra": [:]]
+                params["ref"] = hit.ref?.foundation ?? [:]
+                guard let detail: DetailResult = try? await host.call("detail", params: params, timeout: 8),
+                      !detail.sources.isEmpty else { continue }
+                if !year.isEmpty, let dy = detail.year, !dy.isEmpty,
+                   let a = Int(year.prefix(4)), let b = Int(dy.prefix(4)), abs(a - b) > 1 {
+                    continue
+                }
+                return (module, detail, hit)
+            }
+            return nil
+        } onResult: { _, result in
+            guard gen == matchGen else { return }
+            searchedModules += 1
+            if let result, !matches.contains(where: { $0.0.id == result.0.id && $0.2.id == result.2.id }) {
+                matches.append(result)
+            }
         }
         if gen == matchGen { matching = false }
     }
@@ -2449,7 +2533,7 @@ struct SearchScopeView: View {
 // 不做假开关：画质增强/补帧/SDR转HDR/杜比FEL/翻译引擎/字幕样式/
 // 长按倍速/后台播放声音/仅WiFi缓存 底板无对应能力，未列。
 struct PlaybackSettingsView: View {
-    @AppStorage("settings.autoPlayOnDetail") private var autoPlayOnDetail = false
+    @AppStorage("settings.autoPlayOnDetail") private var autoPlayOnDetail = true
     @AppStorage("settings.autoNextEpisode") private var autoNextEpisode = true
     @AppStorage("settings.adSkip") private var adSkip = true
     @AppStorage("danmakuOn") private var danmakuOn = true
@@ -2462,6 +2546,7 @@ struct PlaybackSettingsView: View {
     @AppStorage(SettingsKey.autoPiP) private var autoPiP = true
     @AppStorage("seekSeconds") private var seekSeconds = 10
     @AppStorage("controlHide") private var controlHide = 5
+    @AppStorage(SettingsKey.keepControlsVisible) private var keepControlsVisible = false
     @AppStorage(SettingsKey.defaultKernel) private var defaultKernel = "auto"
     @AppStorage(SettingsKey.fullscreenDirection) private var fullscreenDirection = "auto"
     @AppStorage(SettingsKey.longPressRate) private var longPressRate = 2.0
@@ -2507,7 +2592,7 @@ struct PlaybackSettingsView: View {
             }
             if show("自动播放 下一集 详情小窗 auto") {
                 Section("自动播放") {
-                    Toggle("进入详情自动播放（顶部小窗）", isOn: $autoPlayOnDetail)
+                    Toggle("进入详情自动播放（单集，顶部小窗）", isOn: $autoPlayOnDetail)
                     Toggle("剧集自动播放下一集", isOn: $autoNextEpisode)
                     Text("点播先在详情小窗播，点全屏钮才全屏，不自动跳全屏。")
                         .font(.caption2).foregroundStyle(.secondary)
@@ -2584,6 +2669,7 @@ struct PlaybackSettingsView: View {
                     Text("视频全屏时的方向。「自动」让横向视频横屏、竖向视频（如短剧）保持竖屏；播放器的旋转按钮仍可旋转正在播放的视频。")
                         .font(.caption2).foregroundStyle(.secondary)
                     Toggle("自动画中画", isOn: $autoPiP)
+                    Toggle("始终显示控件", isOn: $keepControlsVisible)
                     HStack {
                         Text("控件自动隐藏")
                         Spacer()
@@ -2685,6 +2771,18 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             Form {
+                if show("网盘 115 夸克 百度 UC 阿里 天翼 迅雷 pikpak cookie 登录 账号") {
+                    Section("网盘") {
+                        NavigationLink {
+                            NetdiskView()
+                        } label: {
+                            Label("网盘配置中心（115 / 夸克 / 百度等）",
+                                  systemImage: "externaldrive.fill")
+                        }
+                        Text("115、夸克、百度等网盘账号在这里登录，填一次各源共用。")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                }
                 if show("历史 备份 导入 待看 我的") {
                     Section("我的") {
                         NavigationLink {
@@ -2736,7 +2834,7 @@ struct SettingsView: View {
                         } label: {
                             Label("环境变量", systemImage: "slider.horizontal.3")
                         }
-                        Text("备份与播放历史在本页「我的」区，网盘账号在「媒体库」。")
+                        Text("备份与播放历史在本页「我的」区，网盘账号在本页顶部「网盘」区。")
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                 }
@@ -3467,9 +3565,7 @@ resolveInitialURL: { try await client.playbackURL(itemId: item.Id, mediaSourceId
         let seriesId = item.type == "Episode" ? item.SeriesId : item.Id
         guard isSeries, let seriesId else {
             loading = false
-            if UserDefaults.standard.bool(forKey: "settings.autoPlayOnDetail") {
-                inlinePlay = true
-            }
+            if AutoPlayPref.enabled { inlinePlay = true }
             return
         }
         loading = true
@@ -3494,11 +3590,7 @@ resolveInitialURL: { try await client.playbackURL(itemId: item.Id, mediaSourceId
             selectedSeason = seasonNumbers.first
             selectedEpisodeId = seasonEpisodes.first?.Id ?? episodes.first?.Id
         }
-        // 自动播放开关真生效：集数定位后顶部窗自动起播
-        if UserDefaults.standard.bool(forKey: "settings.autoPlayOnDetail"),
-           selectedEpisode != nil {
-            inlinePlay = true
-        }
+        // 剧集不自动抢播（对照映匣）：停封面等选集，续播集已定位选中
     }
 
     private var resumeEpisode: EmbyItem? {
@@ -4627,6 +4719,11 @@ struct MerlinPlayerView: View {
                     UserDefaults.standard.removeObject(forKey: "aether.rate")
                     return legacy
                 }
+                let sk = title.components(separatedBy: "·").first?
+                    .trimmingCharacters(in: .whitespaces) ?? title
+                if !sk.isEmpty, let saved = UserDefaults.standard.object(forKey: "speed." + sk) as? Double {
+                    return saved
+                }
                 return UserDefaults.standard.object(forKey: SettingsKey.defaultRate) as? Double ?? 1.0
             }())
             coordinator.fillMode = PictureMode.loadFill()
@@ -4689,7 +4786,7 @@ struct MerlinPlayerView: View {
                     if !suppressStall && (!coordinator.isPaused || coordinator.isWaiting) {
                         if cur == lastStallCheckTime { stallSeconds += 1 } else { stallSeconds = 0 }
                         lastStallCheckTime = cur
-                        let stallLimit = isLive ? 8 : (cur == 0 ? 20 : 15) // 无首帧20秒定版
+                        let stallLimit = isLive ? 8 : (!sawMidPlayback ? 20 : 15) // 无首帧20秒定版（续播位同样）
                         if stallSeconds >= stallLimit && !stallFired && coordinator.errorText == nil {
                             stallFired = true
                             coordinator.errorText = "播放卡住"
@@ -4898,6 +4995,8 @@ struct MerlinPlayerView: View {
     // 控制栏自动隐藏（秒数读设置 controlHide，旧版是死开关）
     private func scheduleHide() {
         hideTask?.cancel()
+        // 始终显示控件（映匣同思路）：不排自动隐藏，手动点按仍可藏
+        if UserDefaults.standard.bool(forKey: SettingsKey.keepControlsVisible) { return }
         let seconds = UserDefaults.standard.object(forKey: "controlHide") as? Int ?? 5
         hideTask = Task {
             try? await Task.sleep(nanoseconds: UInt64(max(2, seconds)) * 1_000_000_000)
@@ -5623,7 +5722,7 @@ struct GlobalSearchView: View {
         let modules = scopedModules
         searching = true; results = []; embyResults = []; searched = 0; searchFailed = 0
         // Emby 与模块并行，不串行堵在前面（映匣式全源并发+单源超时）
-        let embyTask = Task { [servers] in
+        let embyTask = Task { @MainActor [servers] in
             await withTaskGroup(of: (EmbyServer, [EmbyItem])?.self) { group in
                 for server in servers {
                     group.addTask {
@@ -5633,30 +5732,34 @@ struct GlobalSearchView: View {
                     }
                 }
                 var out: [(EmbyServer, [EmbyItem])] = []
-                for await r in group { if let r { out.append(r) } }
+                for await r in group {
+                    if let r {
+                        out.append(r)
+                        // Emby先到先显，不等全部模块搜完（对照审计）
+                        if gen == searchGen { embyResults = out }
+                    }
+                }
                 return out
             }
         }
-        await withTaskGroup(of: (JSModule, [Item], Bool)?.self) { group in
-            for module in modules {
-                group.addTask {
-                    let host = ModuleHost(module: module)
-                    do {
-                        let r: ListResult = try await host.call(
-                            "search", params: ["keyword": kw, "page": 1, "extra": [:]], timeout: 10)
-                        return r.items.isEmpty ? nil : (module, r.items, false)
-                    } catch {
-                        return (module, [], true)
-                    }
-                }
+        await slidingWindowSearch(modules: modules) { module in
+            let t0 = Date()
+            let host = ModuleHost(module: module)
+            do {
+                let r: ListResult = try await host.call(
+                    "search", params: ["keyword": kw, "page": 1, "extra": [:]], timeout: 8)
+                MatchLatency.record(id: module.id, seconds: Date().timeIntervalSince(t0))
+                return r.items.isEmpty ? nil : (module, r.items, false)
+            } catch {
+                MatchLatency.record(id: module.id, seconds: 12)
+                return (module, [Item](), true)
             }
-            for await result in group {
-                guard gen == searchGen else { break }
-                searched += 1
-                if let result {
-                    if result.2 { searchFailed += 1 }
-                    else { results.append((result.0, result.1)) }
-                }
+        } onResult: { _, result in
+            guard gen == searchGen else { return }
+            searched += 1
+            if let result {
+                if result.2 { searchFailed += 1 }
+                else { results.append((result.0, result.1)) }
             }
         }
         if gen == searchGen {

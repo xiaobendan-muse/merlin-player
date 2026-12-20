@@ -333,7 +333,7 @@ struct RexOverlay: View {
                     Button {
                         onInteract()
                         coordinator.rate = r
-                        UserDefaults.standard.set(Double(r), forKey: SettingsKey.defaultRate)
+                        UserDefaults.standard.set(Double(r), forKey: "speed." + (title.components(separatedBy: "·").first?.trimmingCharacters(in: .whitespaces) ?? title))
                         setSpeed(false)
                     } label: {
                         HStack(spacing: 2) {

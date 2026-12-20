@@ -78,7 +78,10 @@ def _http(method, url, headers=None, data=None, timeout=20, verify=True, **kw):
     except Exception as first:
         # 子解释器/证书链差异下 https 可能整类失败（弟大勿勃真机分类空、
         # 映匣同源正常）：降级未验证上下文重试一次，仍败留痕显形
-        if verify and url.lower().startswith("https:"):
+        import ssl as _ssl
+        _has_cred = any(k.lower() in ("cookie", "authorization") for k in hd)
+        if (verify and url.lower().startswith("https:")
+                and isinstance(first, _ssl.SSLError) and not _has_cred):
             try:
                 import ssl
                 ctx2 = ssl._create_unverified_context()

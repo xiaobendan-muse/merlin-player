@@ -597,6 +597,12 @@ struct AetherTrialView: View {
             AetherPiPSession.shared.generation += 1
             myGeneration = AetherPiPSession.shared.generation
             scheduleHide()
+            // 倍速按剧记忆优先于设置默认（对照映匣审计）
+            let sk = title.components(separatedBy: "·").first?
+                .trimmingCharacters(in: .whitespaces) ?? title
+            if !sk.isEmpty, let saved = UserDefaults.standard.object(forKey: "speed." + sk) as? Double {
+                rate = Float(saved); engine?.setRate(rate)
+            }
         }
         .onAppear { if entryBrightness == nil { entryBrightness = UIScreen.main.brightness } }
         .onDisappear {
@@ -798,9 +804,7 @@ struct AetherTrialView: View {
                             lastWatchPos = pos; lastPosAdvance = Date()
                             if !sawPlaying { loadStart = Date() }
                         }
-                        // 超时只认零进展（dur/pos 皆0）且非用户暂停，30秒；慢网有进展不误降
-                        let timedOut = playing && !sawPlaying && dur == 0 && pos == 0
-                            && Date().timeIntervalSince(loadStart) > 30
+                        // 无首帧20秒降档在pollLoop顶部统一判，此处不再设第二判据
                         // stalled(false) 是引擎 reopen 自愈中，连续8秒仍如此才降；只认当前 URL 已 ready 的 phase
                         if !suppressFallback && isReady && phase == .stalled(reconnecting: false) {
                             if stalledSince == nil { stalledSince = Date() }
@@ -827,7 +831,7 @@ struct AetherTrialView: View {
                         } else {
                             lastWatchPos = pos; lastPosAdvance = Date()
                         }
-                        if !suppressFallback && (timedOut || dead || isError || posFrozen) {
+                        if !suppressFallback && (dead || isError || posFrozen) {
                             fallbackToRemux()
                         }
                     }
@@ -1085,7 +1089,7 @@ struct AetherTrialView: View {
                 ForEach([Float(0.5), 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3], id: \.self) { r in
                     Button {
                         rate = r
-                        UserDefaults.standard.set(Double(r), forKey: "settings.defaultRate")
+                        UserDefaults.standard.set(Double(r), forKey: "speed." + (title.components(separatedBy: "·").first?.trimmingCharacters(in: .whitespaces) ?? title))
                         engine?.setRate(r)
                         setSpeed(false)
                         pokeControls()

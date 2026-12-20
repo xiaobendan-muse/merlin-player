@@ -404,50 +404,84 @@ struct PlayerLoadingView: View {
 // 详情文本清洗：源把元信息+简介糊成一串（年份/时间/简介/语言/地区重复两遍）
 // 时拆开——简介只留正文一份，元信息行只留短状态，不原样糊。
 enum DetailTextCleaner {
+    // 保守清洗（对照映匣审计P0）：裸「剧情」永不作截断标记，实体解码保段落，
+    // 只剥确为元信息拼接的「简介：」前缀，删句子级去重防误删有意重复。
     static func summary(_ raw: String) -> String {
-        var t = raw.replacingOccurrences(of: "<[^>]+>", with: " ",
-                                         options: .regularExpression)
-        for marker in ["[展开全部]", "[收起部分]", "展开全部", "收起部分"] {
-            t = t.replacingOccurrences(of: marker, with: " ")
+        var t = raw
+        for _ in 0..<3 { // 实体解码至稳定（治双重转义）
+            let decoded = decodeEntities(t)
+            if decoded == t { break }
+            t = decoded
         }
-        // 有「简介：」取最后一段正文（前面多是元信息拼接）
-        if let r = t.range(of: "简介[:：]", options: .regularExpression) {
-            // 若正文里又出现第二份元信息标记，截到标记前
-            var body = String(t[r.upperBound...])
-            for marker in ["剧情", "语言[:：]", "地区[:：]", "年份[:：]", "时间[:：]"] {
-                if let m = body.range(of: marker, options: .regularExpression),
-                   m.lowerBound > body.startIndex {
-                    body = String(body[..<m.lowerBound])
-                }
-            }
-            t = body
-        }
-        t = t.replacingOccurrences(of: "\\s+", with: " ",
+        t = t.replacingOccurrences(of: "(?i)<br\\s*/?>|</p>|</div>", with: "\n",
                                    options: .regularExpression)
-            .trimmingCharacters(in: .whitespaces)
-        // 句子级去重（同句重复两遍只留一份）
-        if t.contains("。") {
-            var seen = Set<String>(); var kept: [String] = []
-            for part in t.components(separatedBy: "。") {
-                let key = part.trimmingCharacters(in: .whitespaces)
-                if key.isEmpty || seen.insert(key).inserted { kept.append(part) }
+        t = t.replacingOccurrences(of: "<[^>]+>", with: " ",
+                                   options: .regularExpression)
+        // 展开/收起标记只删整行或尾随形态
+        t = t.replacingOccurrences(
+            of: "(?m)^\\s*\\[?(展开全部|收起部分)\\]?\\s*$|\\[?(展开全部|收起部分)\\]?\\s*$",
+            with: "", options: .regularExpression)
+        // 「简介：」前确有元信息拼接（年份/语言/地区/时间/类型）才剥，取最后一段
+        if let r = t.range(of: "简介[:：]", options: [.regularExpression, .backwards]) {
+            let before = String(t[..<r.lowerBound])
+            let metaWords = ["年份", "语言", "地区", "时间", "类型", "导演", "主演"]
+            if metaWords.contains(where: { before.contains($0) }) {
+                t = String(t[r.upperBound...])
             }
-            t = kept.joined(separator: "。")
         }
-        // 正文自重复（后半与前半相同）只留一份
+        // 删整行布局标签（线路/画质整行锚定，短行才删）
+        let lines = t.components(separatedBy: "\n").filter { line in
+            let v = line.trimmingCharacters(in: .whitespaces)
+            if v.count <= 12, ["线路", "画质", "清晰度"].contains(where: { v.hasPrefix($0) }) {
+                return false
+            }
+            return true
+        }
+        t = lines.joined(separator: "\n")
+        // 压空格保段落：行内多空格合一，空行最多留一
+        t = t.replacingOccurrences(of: "[ \\t]+", with: " ", options: .regularExpression)
+        t = t.replacingOccurrences(of: "\\n{3,}", with: "\n\n", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        // 整段自重复（后半与前半相同）只留一份
         if t.count > 40 {
             let half = t.index(t.startIndex, offsetBy: t.count / 2)
-            let first = String(t[..<half]).trimmingCharacters(in: .whitespaces)
+            let first = String(t[..<half]).trimmingCharacters(in: .whitespacesAndNewlines)
             if t.hasSuffix(first) { return first }
         }
         return t
     }
-    // 元信息行里的状态：长串/含简介拼接的不要，只留短状态（如更新至第8集）
+    private static func decodeEntities(_ s: String) -> String {
+        var t = s
+        for (entity, ch) in [("&nbsp;", " "), ("&amp;", "&"), ("&lt;", "<"),
+                             ("&gt;", ">"), ("&quot;", "\""), ("&#39;", "'"),
+                             ("&apos;", "'"), ("&hellip;", "…"), ("&mdash;", "—")] {
+            t = t.replacingOccurrences(of: entity, with: ch)
+        }
+        // 数字实体 &#12345; / &#x4e2d;
+        if let re = try? NSRegularExpression(pattern: "&#(x[0-9a-fA-F]+|\\d+);") {
+            let ns = t as NSString
+            var out = ""; var last = 0
+            for m in re.matches(in: t, range: NSRange(location: 0, length: ns.length)) {
+                out += ns.substring(with: NSRange(location: last, length: m.range.location - last))
+                let code = ns.substring(with: m.range(at: 1))
+                let value = code.hasPrefix("x")
+                    ? UInt32(code.dropFirst(), radix: 16) : UInt32(code)
+                if let value, let scalar = UnicodeScalar(value) {
+                    out += String(scalar)
+                }
+                last = m.range.location + m.range.length
+            }
+            out += ns.substring(from: last)
+            t = out
+        }
+        return t
+    }
+    // 元信息行里的状态：长串截断显省略，含简介拼接整段不要
     static func status(_ raw: String?) -> String? {
         guard let raw, !raw.isEmpty else { return nil }
-        if raw.count > 24 || raw.contains("简介") || raw.contains("时间：")
-            || raw.contains("语言：") { return nil }
-        return raw
+        if raw.contains("简介") || raw.contains("时间：") || raw.contains("语言：")
+            || raw.contains("地区：") || raw.contains("年份：") { return nil }
+        return raw.count > 24 ? String(raw.prefix(24)) + "…" : raw
     }
 }
 
@@ -461,7 +495,7 @@ struct ExpandableText: View {
         VStack(alignment: .leading, spacing: 4) {
             Text(cleaned).font(.subheadline).foregroundStyle(color)
                 .lineLimit(expanded ? nil : 3)
-            if cleaned.count > 90 {
+            if cleaned.count > 60 {
                 Button(expanded ? "收起" : "更多") {
                     withAnimation(Theme.Motion.base) { expanded.toggle() }
                 }
@@ -1441,7 +1475,9 @@ struct DetailView: View {
         return nil
     }
     private func isAutoPlay(_ d: DetailResult) -> Bool {
-        (forceInlinePlay || UserDefaults.standard.bool(forKey: "settings.autoPlayOnDetail"))
+        (forceInlinePlay || (AutoPlayPref.enabled
+            && d.sources.indices.contains(sourceIndex)
+            && d.sources[sourceIndex].episodes.count <= 1))
             && d.sources.indices.contains(sourceIndex)
             && d.sources[sourceIndex].episodes.indices.contains(episodeIndex)
     }

@@ -1294,7 +1294,7 @@ struct CatDetailView: View {
                 selectedEpisodeKey = resumeEpisodeKey ?? episodeChoices.first?.key
             }
             // 自动播放开关真生效（猫源同口径）
-            if UserDefaults.standard.bool(forKey: "settings.autoPlayOnDetail"),
+            if AutoPlayPref.enabled, episodeChoices.count <= 1,
                let choice = selectedChoice, let hit = bestPlayHit(choice: choice) {
                 groupIndex = hit.0
                 beginPlay(hit.1)

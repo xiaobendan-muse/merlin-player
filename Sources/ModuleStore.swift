@@ -228,6 +228,12 @@ final class ModuleStore: ObservableObject {
             }
             setProbe(id: sub.id, ok: true, error: nil)
         } catch {
+            // 离线/取消不记异常（对照映匣审计）：断网不把全订阅判死
+            if let code = (error as? URLError)?.code,
+               [.notConnectedToInternet, .cancelled, .dataNotAllowed,
+                .networkConnectionLost].contains(code) {
+                return
+            }
             let msg = (error as? URLError)?.code == .timedOut
                 ? "探活超时（10 秒无响应）" : Self.humanImportError(error)
             setProbe(id: sub.id, ok: false, error: msg)
@@ -248,9 +254,19 @@ final class ModuleStore: ObservableObject {
             $0.enabled && !($0.url ?? "").isEmpty
                 && ($0.probeAt.map { Date().timeIntervalSince($0) > 600 } ?? true)
         }
+        // 并发上限4滑窗，不全订阅齐发打站
+        var queue = targets
         await withTaskGroup(of: Void.self) { group in
-            for sub in targets {
+            var running = 0
+            while running < 4, !queue.isEmpty {
+                let sub = queue.removeFirst(); running += 1
                 group.addTask { await self.probeSubscription(sub) }
+            }
+            for await _ in group {
+                if !queue.isEmpty {
+                    let sub = queue.removeFirst()
+                    group.addTask { await self.probeSubscription(sub) }
+                }
             }
         }
     }
