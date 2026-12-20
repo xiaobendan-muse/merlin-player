@@ -37,7 +37,10 @@ enum SettingsKey {
     static let autoPiP = "settings.autoPiP"
     static let fullscreenDirection = "settings.fullscreenDirection" // auto/landscape/portrait
     static let longPressRate = "settings.longPressRate"
-    static let doubleTapAction = "settings.doubleTapAction" // playPause/seek/fullscreen/off
+    static let doubleTapAction = "settings.doubleTapAction" // 旧单键，已被分区键取代
+    static let doubleTapLeft = "settings.doubleTapLeft"
+    static let doubleTapCenter = "settings.doubleTapCenter"
+    static let doubleTapRight = "settings.doubleTapRight"
     static let brightnessVolumeGesture = "settings.brightnessVolumeGesture"
     static let watchlist = "watchlist.v1"
     static let progress = "progress.v1"
@@ -1063,7 +1066,7 @@ struct SourceHomeView: View {
         await withTaskGroup(of: (Int, JSModule, [Item]).self) { group in
             for (idx, m) in modules.enumerated() {
                 group.addTask {
-                    let host = JSModuleHost(module: m)
+                    let host = ModuleHost(module: m)
                     // home 只调一次（旧版空 items 时重调，慢源双倍等待）
                     guard let r: HomeResult = try? await host.call(
                         "home", params: ["extra": [:]]) else {
@@ -1115,38 +1118,38 @@ struct TMDBDetailView: View {
     @State private var linePickerModuleId: String?
     @State private var cast: [TMDBCastMember] = []
     @State private var stills: [String] = []
+    // 统一详情播放窗：点播/选集/选资源都在本页顶部窗内播，不跳播放页
+    @State private var inlineModulePlayback: (module: JSModule, detail: DetailResult,
+        source: DetailResult.Source, episode: DetailResult.Episode, item: Item)? = nil
+    @State private var inlineEmbyPlayback: (server: EmbyServer, item: EmbyItem)? = nil
+    @State private var playerFullscreen = false
     private var tmdbKey: String { SecureStore.get(SettingsKey.tmdbKey) ?? "" }
     // 切季/首载集数加载期：selectedEpisode 已清、episodes 未到，
     // 资源区只显骨架，不按未选集展开全部集数刷屏
     private var episodesLoading: Bool { item.isTV && !episodesLoaded }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                ZStack(alignment: .bottom) {
-                    Color.clear.frame(height: UIScreen.main.bounds.height * 0.62)
-                        .overlay {
-                            PosterImage(urlString: item.backdrop_path.map { "https://image.tmdb.org/t/p/w1280" + $0 } ?? item.posterURL)
-                        }
-                        .clipped()
-                    LinearGradient(colors: [.clear, Theme.bg.opacity(0.55), Theme.bg],
-                                   startPoint: .top, endPoint: .bottom)
-                    VStack(spacing: 10) {
-                        Text(item.displayTitle).font(.title2.bold())
-                            .multilineTextAlignment(.center).lineLimit(3)
-                            .padding(.horizontal, 28)
-                        Text(metaLine).font(.subheadline).foregroundStyle(.secondary)
-                    }
-                    .padding(.bottom, 8)
-                }
-                VStack(alignment: .leading, spacing: 20) {
+        GeometryReader { geo in
+            let safeTop = max(geo.safeAreaInsets.top,
+                UIApplication.shared.connectedScenes
+                    .compactMap { $0 as? UIWindowScene }
+                    .first?.windows.first?.safeAreaInsets.top ?? 0)
+            let playerHeight = playerFullscreen ? geo.size.height : geo.size.width * 9 / 16
+            ZStack(alignment: .top) {
+                Color.black.opacity(playerFullscreen ? 1 : 0)
+                VStack(spacing: 0) {
+                    Color.clear.frame(height: playerFullscreen ? 0 : safeTop + playerHeight)
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 20) {
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text(item.displayTitle).font(.title2.bold()).lineLimit(2)
+                                if !metaLine.isEmpty {
+                                    Text(metaLine).font(.subheadline).foregroundStyle(.secondary)
+                                }
+                            }
                     HStack(spacing: 12) {
-                        if let first = firstPlayable {
-                            let source = first.1
-                            let ep = first.2
-                            NavigationLink {
-                                PlayerPage(module: first.0, detail: first.3, source: source, episode: ep, sourceItem: first.4)
-                            } label: {
+                        if firstPlayable != nil {
+                            Button { startFirstPlayable() } label: {
                                 Label(selectedEpisode.map { "播放第\($0.episode_number)集" } ?? "播放", systemImage: "play.fill")
                                     .font(.headline)
                                     .frame(maxWidth: .infinity).padding(.vertical, 16)
@@ -1154,10 +1157,8 @@ struct TMDBDetailView: View {
                                     .foregroundStyle(.white)
                             }
                             .buttonStyle(PressableButtonStyle())
-                        } else if !episodesLoading, let em = embyMatches.first {
-                            NavigationLink {
-                                EmbyDetailView(server: em.0, item: em.1, focusSeason: selectedSeason, focusEpisode: selectedEpisode?.episode_number)
-                            } label: {
+                        } else if !episodesLoading, !embyMatches.isEmpty {
+                            Button { startFirstPlayable() } label: {
                                 Label("播放（Emby）", systemImage: "play.fill")
                                     .font(.headline)
                                     .frame(maxWidth: .infinity).padding(.vertical, 16)
@@ -1309,18 +1310,32 @@ struct TMDBDetailView: View {
                     castSection
                     stillsSection
                 }
-                .padding(.horizontal, 20)
-                .padding(.bottom, 32)
+                        .padding(.horizontal, 20)
+                        .padding(.top, 16)
+                        .padding(.bottom, 32 + geo.safeAreaInsets.bottom)
+                        .frame(width: geo.size.width, alignment: .leading)
+                    }
+                    .opacity(playerFullscreen ? 0 : 1)
+                    .allowsHitTesting(!playerFullscreen)
+                }
+                tmdbWindow
+                    .frame(width: geo.size.width, height: playerHeight)
+                    .padding(.top, playerFullscreen ? 0 : safeTop)
+            }
+            .background(alignment: .top) {
+                Color.black.frame(height: playerFullscreen ? 0 : safeTop + playerHeight)
+            }
+            .overlay(alignment: .topLeading) {
+                if !playerFullscreen {
+                    FloatingBackButton(onDark: true) { dismissDetail() }
+                        .padding(.leading, 12)
+                        .padding(.top, safeTop + 8)
+                        .zIndex(20)
+                }
             }
         }
         .background(Theme.bg.ignoresSafeArea())
-        .ignoresSafeArea(edges: .top)
-        .overlay(alignment: .topLeading) {
-            FloatingBackButton(onDark: true) { dismissDetail() }
-                .padding(.leading, 12)
-                .padding(.top, 62)
-                .zIndex(20)
-        }
+        .ignoresSafeArea()
         .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden(true)
@@ -1340,10 +1355,53 @@ struct TMDBDetailView: View {
     }
 
 
+    @ViewBuilder
+    private var tmdbWindow: some View {
+        if let play = inlineModulePlayback {
+            PlayerPage(module: play.module, detail: play.detail, source: play.source,
+                       episode: play.episode, sourceItem: play.item, inlineEmbedded: true,
+                       onFullscreenChange: { playerFullscreen = $0 })
+                .id("tmdb|" + play.module.id + "|" + play.detail.id + "|" + play.source.id + "|" + play.episode.id)
+                .clipped()
+                .background(Color.black)
+        } else if let em = inlineEmbyPlayback {
+            EmbyDirectPlayView(server: em.server, item: em.item,
+                               focusSeason: selectedSeason,
+                               focusEpisode: selectedEpisode?.episode_number,
+                               inlineEmbedded: true,
+                               onFullscreenChange: { playerFullscreen = $0 })
+                .id("tmdb-emby|" + em.server.id + "|" + em.item.Id + "|\(selectedSeason)|\(selectedEpisode?.episode_number ?? 0)")
+                .clipped()
+                .background(Color.black)
+        } else {
+            UnifiedDetailWindow(
+                posterURL: item.backdrop_path.map { "https://image.tmdb.org/t/p/w1280" + $0 } ?? item.posterURL,
+                playLabel: episodesLoading ? "加载集数中…"
+                    : (firstPlayable != nil || !embyMatches.isEmpty ? "播放"
+                       : (matching ? "匹配资源中…" : "暂无资源")),
+                canPlay: firstPlayable != nil || !embyMatches.isEmpty,
+                onPlay: { startFirstPlayable() })
+        }
+    }
+
+    private func startFirstPlayable() {
+        if let first = firstPlayable {
+            inlineEmbyPlayback = nil
+            inlineModulePlayback = (first.0, first.3, first.1, first.2, first.4)
+        } else if let em = embyMatches.first {
+            inlineModulePlayback = nil
+            inlineEmbyPlayback = em
+        }
+    }
+
     private func selectEpisode(_ ep: TMDBEpisodeInfo) {
         guard selectedEpisode?.id != ep.id else { return }
         // 点集只过滤已匹配资源，不清空不全量重搜（旧版每点一集重搜全部模块，慢且闪空）
         selectedEpisode = ep
+        // 已在本窗播放时选集直接换集，不跳页；未起播只定位资源
+        if inlineModulePlayback != nil || inlineEmbyPlayback != nil {
+            startFirstPlayable()
+        }
         UserDefaults.standard.set(ep.episode_number,
                                   forKey: "tmdb.selectedEp.\(item.id).\(selectedSeason)")
     }
@@ -1483,10 +1541,9 @@ struct TMDBDetailView: View {
                     HStack(alignment: .top, spacing: 10) {
                         // 资源统一一排：Emby 卡与模块卡同排，Emby 直接点播不进二级页
                         ForEach(embyMatches, id: \.1.Id) { em in
-                            NavigationLink {
-                                EmbyDirectPlayView(server: em.0, item: em.1,
-                                                   focusSeason: selectedSeason,
-                                                   focusEpisode: selectedEpisode?.episode_number)
+                            Button {
+                                inlineModulePlayback = nil
+                                inlineEmbyPlayback = em
                             } label: {
                                 HorizontalResourceCard(bucket: "Emby",
                                                        title: em.0.name,
@@ -1515,9 +1572,11 @@ struct TMDBDetailView: View {
                     NavigationStack {
                         List {
                             ForEach(filteredEntries.filter { $0.module.id == picker.id }) { entry in
-                                NavigationLink {
-                                    PlayerPage(module: entry.module, detail: entry.detail,
-                                               source: entry.source, episode: entry.episode, sourceItem: entry.item)
+                                Button {
+                                    inlineEmbyPlayback = nil
+                                    inlineModulePlayback = (entry.module, entry.detail,
+                                                            entry.source, entry.episode, entry.item)
+                                    linePickerModuleId = nil
                                 } label: {
                                     VStack(alignment: .leading, spacing: 4) {
                                         Text(entry.source.name.isEmpty ? entry.module.name : entry.source.name)
@@ -1695,7 +1754,7 @@ struct TMDBDetailView: View {
         await withTaskGroup(of: (JSModule, DetailResult, Item)?.self) { group in
             for module in enabled {
                 group.addTask {
-                    let host = JSModuleHost(module: module)
+                    let host = ModuleHost(module: module)
                     guard let r: ListResult = try? await host.call(
                         "search", params: ["keyword": title, "page": 1, "extra": [:]], timeout: 10)
                     else { return nil }
@@ -2314,7 +2373,9 @@ struct PlaybackSettingsView: View {
     @AppStorage(SettingsKey.remuxMaxBitrate) private var remuxMaxBitrate = 0.0
     @AppStorage(SettingsKey.fullscreenDirection) private var fullscreenDirection = "auto"
     @AppStorage(SettingsKey.longPressRate) private var longPressRate = 2.0
-    @AppStorage(SettingsKey.doubleTapAction) private var doubleTapAction = "playPause"
+    @AppStorage(SettingsKey.doubleTapLeft) private var doubleTapLeft = "seekBack"
+    @AppStorage(SettingsKey.doubleTapCenter) private var doubleTapCenter = "playPause"
+    @AppStorage(SettingsKey.doubleTapRight) private var doubleTapRight = "seekForward"
     @AppStorage(SettingsKey.brightnessVolumeGesture) private var brightnessVolumeGesture = true
 
     private func stepSeek(_ dir: Int) {
@@ -2387,14 +2448,29 @@ struct PlaybackSettingsView: View {
                     Button { stepSeek(1) } label: { Image(systemName: "plus") }
                         .buttonStyle(.borderless)
                 }
-                Picker("双击", selection: $doubleTapAction) {
+                Picker("双击左区（<33%）", selection: $doubleTapLeft) {
+                    Text("快退").tag("seekBack")
                     Text("播放 / 暂停").tag("playPause")
-                    Text("快进快退").tag("seek")
+                    Text("快进").tag("seekForward")
+                    Text("全屏").tag("fullscreen")
+                    Text("关").tag("off")
+                }
+                Picker("双击中区", selection: $doubleTapCenter) {
+                    Text("播放 / 暂停").tag("playPause")
+                    Text("快退").tag("seekBack")
+                    Text("快进").tag("seekForward")
+                    Text("全屏").tag("fullscreen")
+                    Text("关").tag("off")
+                }
+                Picker("双击右区（>67%）", selection: $doubleTapRight) {
+                    Text("快进").tag("seekForward")
+                    Text("播放 / 暂停").tag("playPause")
+                    Text("快退").tag("seekBack")
                     Text("全屏").tag("fullscreen")
                     Text("关").tag("off")
                 }
                 Toggle("亮度和音量", isOn: $brightnessVolumeGesture)
-                Text("长按画面以所选倍速播放、松手恢复；双击设为「快进快退」时双击左侧快退、右侧快进，时长同上；左侧上下滑调亮度、右侧调音量。")
+                Text("长按画面以所选倍速播放、横滑调档（1.25–3×）、松手恢复；双击按左/中/右分区执行上选动作；左侧上下滑调亮度、右侧调音量；下半屏上滑 48pt 锁定控制层，点左下锁钮解锁。")
                     .font(.caption2).foregroundStyle(.secondary)
             }
             Section("画面与控件") {
@@ -2761,6 +2837,8 @@ struct EmbyDirectPlayView: View {
     let item: EmbyItem
     var focusSeason: Int? = nil
     var focusEpisode: Int? = nil
+    var inlineEmbedded = false
+    var onFullscreenChange: ((Bool) -> Void)? = nil
     @State private var episodes: [EmbyItem] = []
     @State private var loaded = false
     private var client: EmbyClient { EmbyClient(server: server) }
@@ -2797,12 +2875,19 @@ struct EmbyDirectPlayView: View {
                                      else { return nil }
                                      return EpisodeResolution(url: r.url, headers: r.headers)
                                  } : nil,
-                                 resolveInitialURL: { try await client.playbackURL(itemId: ep.Id) })
+                                 resolveInitialURL: { try await client.playbackURL(itemId: ep.Id) },
+                                 inlineEmbedded: inlineEmbedded,
+                                 onFullscreenChange: onFullscreenChange)
             } else {
-                VStack(spacing: 12) {
-                    ProgressView()
-                    Text(loaded ? "暂无集数" : "定位集数中…").foregroundStyle(.secondary)
+                ZStack {
+                    Color.black
+                    VStack(spacing: 12) {
+                        ProgressView().tint(.white)
+                        Text(loaded ? "暂无集数" : "定位集数中…").foregroundStyle(.white.opacity(0.85))
+                    }
                 }
+                .frame(maxWidth: .infinity,
+                       maxHeight: inlineEmbedded ? UIScreen.main.bounds.width * 9 / 16 : .infinity)
             }
         }
         .task {
@@ -2836,6 +2921,9 @@ struct EmbyDetailView: View {
     @State private var variantsForId: String? = nil
     @State private var fetchedSeasonNumbers: [Int] = []
     @State private var favoriteOverride: Bool? = nil
+    @State private var inlinePlay = false
+    @State private var playerFullscreen = false
+    @State private var selectedVariantId: String? = nil
     @ObservedObject private var watchlist = WatchlistStore.shared
     private var client: EmbyClient { EmbyClient(server: server) }
     private var sortedVariants: [EmbyMediaSource] {
@@ -2906,24 +2994,24 @@ struct EmbyDetailView: View {
     }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                // 段1 头图+标题+元信息；演员/剧照无数据整段隐藏不占位
-                ZStack(alignment: .bottom) {
-                    Color.clear.frame(height: UIScreen.main.bounds.height * 0.62)
-                        .overlay { PosterImage(urlString: client.imageURL(item: item, type: "Backdrop") ?? client.imageURL(item: item)) }
-                        .clipped()
-                    LinearGradient(colors: [.clear, Theme.bg.opacity(0.55), Theme.bg],
-                                   startPoint: .top, endPoint: .bottom)
-                    VStack(spacing: 10) {
-                        Text(item.Name).font(.title2.bold())
-                            .multilineTextAlignment(.center).lineLimit(3)
-                            .padding(.horizontal, 28)
-                        Text(embyMetaLine).font(.subheadline).foregroundStyle(.secondary)
-                    }
-                    .padding(.bottom, 8)
-                }
-                VStack(alignment: .leading, spacing: 20) {
+        GeometryReader { geo in
+            let safeTop = max(geo.safeAreaInsets.top,
+                UIApplication.shared.connectedScenes
+                    .compactMap { $0 as? UIWindowScene }
+                    .first?.windows.first?.safeAreaInsets.top ?? 0)
+            let playerHeight = playerFullscreen ? geo.size.height : geo.size.width * 9 / 16
+            ZStack(alignment: .top) {
+                Color.black.opacity(playerFullscreen ? 1 : 0)
+                VStack(spacing: 0) {
+                    Color.clear.frame(height: playerFullscreen ? 0 : safeTop + playerHeight)
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 20) {
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text(item.Name).font(.title2.bold()).lineLimit(2)
+                                if !embyMetaLine.isEmpty {
+                                    Text(embyMetaLine).font(.subheadline).foregroundStyle(.secondary)
+                                }
+                            }
                     // 段2 播放行 + 收藏钮（四详情同壳）
                     HStack(spacing: 12) {
                         Group {
@@ -2994,7 +3082,11 @@ struct EmbyDetailView: View {
                                 ScrollView(.horizontal, showsIndicators: false) {
                                     HStack(alignment: .top, spacing: 12) {
                                         ForEach(seasonEpisodes) { ep in
-                                            Button { selectedEpisodeId = ep.Id } label: {
+                                            Button {
+                                                selectedEpisodeId = ep.Id
+                                                selectedVariantId = nil
+                                                inlinePlay = true
+                                            } label: {
                                                 VStack(alignment: .leading, spacing: 8) {
                                                     PosterImage(urlString: client.imageURL(item: ep),
                                                                 fallbackURLStrings: [client.imageURL(item: item, type: "Backdrop"),
@@ -3056,18 +3148,32 @@ struct EmbyDetailView: View {
                         .task(id: ep.Id) { await loadVariants(epId: ep.Id) }
                     }
                 }
-                .padding(.horizontal, 20)
-                .padding(.bottom, 32)
+                        .padding(.horizontal, 20)
+                        .padding(.top, 16)
+                        .padding(.bottom, 32 + geo.safeAreaInsets.bottom)
+                        .frame(width: geo.size.width, alignment: .leading)
+                    }
+                    .opacity(playerFullscreen ? 0 : 1)
+                    .allowsHitTesting(!playerFullscreen)
+                }
+                embyWindow
+                    .frame(width: geo.size.width, height: playerHeight)
+                    .padding(.top, playerFullscreen ? 0 : safeTop)
+            }
+            .background(alignment: .top) {
+                Color.black.frame(height: playerFullscreen ? 0 : safeTop + playerHeight)
+            }
+            .overlay(alignment: .topLeading) {
+                if !playerFullscreen {
+                    FloatingBackButton(onDark: true) { dismissDetail() }
+                        .padding(.leading, 12)
+                        .padding(.top, safeTop + 8)
+                        .zIndex(20)
+                }
             }
         }
         .background(Theme.bg.ignoresSafeArea())
-        .ignoresSafeArea(edges: .top)
-        .overlay(alignment: .topLeading) {
-            FloatingBackButton(onDark: true) { dismissDetail() }
-                .padding(.leading, 12)
-                .padding(.top, 62)
-                .zIndex(20)
-        }
+        .ignoresSafeArea()
         .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden(true)
@@ -3086,10 +3192,31 @@ struct EmbyDetailView: View {
     }
 
     @ViewBuilder
+    private var embyWindow: some View {
+        if inlinePlay, let ep = isSeries ? selectedEpisode : item {
+            playerPage(ep: ep,
+                       mediaSourceId: selectedVariantId
+                           ?? (variantsForId == ep.Id ? sortedVariants.first?.id : nil))
+                .id("emby-inline|" + ep.Id + "|" + (selectedVariantId ?? "default"))
+                .clipped()
+                .background(Color.black)
+        } else {
+            UnifiedDetailWindow(
+                posterURL: client.imageURL(item: item, type: "Backdrop") ?? client.imageURL(item: item),
+                playLabel: isSeries && selectedEpisode == nil
+                    ? (loading ? "加载集数中…" : "暂无集数") : "播放",
+                canPlay: !isSeries || selectedEpisode != nil,
+                onPlay: { inlinePlay = true })
+        }
+    }
+
+    @ViewBuilder
     private func playLink(ep: EmbyItem, label: String) -> some View {
-        // 播放行默认排序第一（画质最高码率最优版本），版本未拉到走默认取流
-        NavigationLink {
-            playerPage(ep: ep, mediaSourceId: variantsForId == ep.Id ? sortedVariants.first?.id : nil)
+        // 本页顶部窗内播，不跳独立播放页；默认最高画质版本
+        Button {
+            selectedEpisodeId = ep.Id
+            selectedVariantId = nil
+            inlinePlay = true
         } label: {
             Label(label, systemImage: "play.fill")
                 .font(.headline).frame(maxWidth: .infinity).padding(.vertical, 16)
@@ -3101,7 +3228,11 @@ struct EmbyDetailView: View {
 
     @ViewBuilder
     private func playCardLink(ep: EmbyItem, variant: EmbyMediaSource? = nil) -> some View {
-        NavigationLink { playerPage(ep: ep, mediaSourceId: variant?.id) } label: {
+        Button {
+            selectedEpisodeId = ep.Id
+            selectedVariantId = variant?.id
+            inlinePlay = true
+        } label: {
             DetailResourceCard(icon: "server.rack", title: server.name,
                                subtitle: ep.Name,
                                detail: variant.map {
@@ -3138,13 +3269,17 @@ struct EmbyDetailView: View {
                                  else { return nil }
                                  return EpisodeResolution(url: r.url, headers: r.headers)
                              },
-                             resolveInitialURL: { try await client.playbackURL(itemId: ep.Id, mediaSourceId: mediaSourceId) })
+                             resolveInitialURL: { try await client.playbackURL(itemId: ep.Id, mediaSourceId: mediaSourceId) },
+                             inlineEmbedded: true,
+                             onFullscreenChange: { playerFullscreen = $0 })
         } else {
             DirectPlayerPage(title: item.Name, urlString: client.streamURL(itemId: item.Id), headers: client.playbackHeaders, startKernel: "fsplayer", progressKey: "emby|\(server.id)|\(item.Id)",
                              historyId: "emby|\(item.Id)", historyTitle: item.Name,
                              historyPoster: client.imageURL(item: item), historyModuleId: "emby|\(server.id)",
                              historyItemId: item.Id, historyItemRef: .string(item.type ?? "Movie"),
-                             resolveInitialURL: { try await client.playbackURL(itemId: item.Id, mediaSourceId: mediaSourceId) })
+                             resolveInitialURL: { try await client.playbackURL(itemId: item.Id, mediaSourceId: mediaSourceId) },
+                             inlineEmbedded: true,
+                             onFullscreenChange: { playerFullscreen = $0 })
         }
     }
 
@@ -3227,6 +3362,27 @@ struct DirectPlayerPage: View {
     var historyItemId: String? = nil
     var historyItemRef: JSONValue? = nil
     var resolveEpisodeURL: ((Int) async -> EpisodeResolution?)? = nil
+    // 统一详情播放窗：内嵌时与源详情 PlayerPage 同形态（顶部 16:9 窗，
+    // 全屏原地扩满不跳页）；独立播放页常显返回钮，不靠控制层显隐
+    var inlineEmbedded = false
+    var onFullscreenChange: ((Bool) -> Void)? = nil
+    @State private var showFullscreen = false
+    private var inlineWindow: Bool { inlineEmbedded && !showFullscreen }
+    private func closeDirectPlayer() {
+        if showFullscreen {
+            showFullscreen = false
+        } else {
+            OrientationResolver.exitPlayer()
+            dismiss()
+        }
+    }
+    private func toggleDirectFullscreen() {
+        if inlineEmbedded {
+            showFullscreen.toggle()
+        } else {
+            OrientationResolver.toggleFullscreen()
+        }
+    }
     @State private var historyRecordedEp: Int? = nil
     @State private var subtitleCues: [(start: Double, end: Double, text: String)] = []
     @State private var subtitleCueKey = ""
@@ -3392,11 +3548,12 @@ struct DirectPlayerPage: View {
                 }
             } else if resolveInitialURL != nil && !initialResolved {
                 PlayerLoadingView(stage: initialDiag.isEmpty ? "向服务器取流…" : initialDiag,
-                                  timeout: 15, onCancel: { OrientationResolver.exitPlayer(); dismiss() })
+                                  timeout: 15, onCancel: { closeDirectPlayer() },
+                                  hideClose: inlineWindow)
             } else if let url = validURL {
                 if probePending {
                     PlayerLoadingView(stage: "探测流形态…", timeout: 8,
-                                      onCancel: { OrientationResolver.exitPlayer(); dismiss() },
+                                      onCancel: { closeDirectPlayer() },
                                       extraActionLabel: "跳过探测直接播",
                                       onExtraAction: { probeDoneURL = activeURL })
                 } else if useRemux {
@@ -3406,7 +3563,7 @@ struct DirectPlayerPage: View {
                                     onTime: { t in aetherTime = t; if t > 1, historyRecordedEp != curEp { recordHistory(ep: curEp) } }, onPlayingChange: { danmakuPlaying = $0 },
                                     autoRouted: fsFailedURL == activeURL, isLive: isLive,
                                     failedKernels: failedKernelList,
-                                    onClose: { OrientationResolver.exitPlayer(); dismiss() },
+                                    onClose: { closeDirectPlayer() },
                                     onKernelChange: { k in
                                         StallMemory.clear(line: stallLine, ifBadKernel: k)
                                         if k == "fsplayer" { fsFailedURL = nil }
@@ -3427,14 +3584,15 @@ struct DirectPlayerPage: View {
                                     onSelectVariant: activeVariantURLs.count > 1 ? { idx in selectVariant(idx) } : nil,
                                     onNext: (curEp + 1 < episodeTitles.count) ? { selectEpisode(curEp + 1) } : nil,
                                     onPrev: prevEpisodeAction,
+                                    onFullscreenTap: { toggleDirectFullscreen() }, inline: inlineWindow,
                                     isFavorite: isFavorite, onToggleFavorite: { toggleFavorite() })
                         .id(activeURL + "|remux|\(curEp)")
-                        .ignoresSafeArea()
+                        .ignoresSafeArea(edges: inlineWindow ? [] : .all)
                 } else if useFS {
                     makeFSPlayerTrialView(
                         url: url, headers: effectiveHeaders,
-                        onClose: { OrientationResolver.exitPlayer(); dismiss() },
-                        onFullscreen: { OrientationResolver.toggleFullscreen() },
+                        onClose: { closeDirectPlayer() },
+                        onFullscreen: { toggleDirectFullscreen() },
                         title: activeTitle, episodeNames: episodeTitles, currentEpisode: curEp,
                         onSelectEpisode: episodeTitles.isEmpty ? nil : { idx in selectEpisode(idx) },
                         variantLabels: activeVariantLabels, currentVariant: variantIndex ?? startVariant,
@@ -3488,16 +3646,17 @@ struct DirectPlayerPage: View {
                             fsFailedURL = activeURL
                             StallMemory.record(line: stallLine, badKernel: "fsplayer")
                             kernel = remuxFailedURL == activeURL ? "aether" : "remux"
-                        }, isFavorite: isFavorite, onToggleFavorite: { toggleFavorite() })
+                        }, inline: inlineWindow,
+                        isFavorite: isFavorite, onToggleFavorite: { toggleFavorite() })
                         .id(activeURL + "|fsplayer|\(curEp)")
                         .onAppear { NativePiPSession.shared.takeover(except: nil) }
-                        .ignoresSafeArea()
+                        .ignoresSafeArea(edges: inlineWindow ? [] : .all)
                         .playerOrientation(isLive: isLive)
                 } else if (kernel ?? effectiveStartKernel) == "aether" || (kernel ?? effectiveStartKernel) == "auto" {
                     makeAetherTrialView(
                         url: url, headers: effectiveHeaders,
-                        onClose: { OrientationResolver.exitPlayer(); dismiss() },
-                        onFullscreen: { OrientationResolver.toggleFullscreen() },
+                        onClose: { closeDirectPlayer() },
+                        onFullscreen: { toggleDirectFullscreen() },
                         title: activeTitle, episodeNames: episodeTitles, currentEpisode: curEp,
                         onSelectEpisode: episodeTitles.isEmpty ? nil : { idx in selectEpisode(idx) },
                         variantLabels: activeVariantLabels, currentVariant: variantIndex ?? startVariant,
@@ -3544,12 +3703,12 @@ struct DirectPlayerPage: View {
                             UserDefaults.standard.removeObject(forKey: "skipIntro." + show)
                             UserDefaults.standard.removeObject(forKey: "skipOutro." + show)
                         }, skipOutro: isLive ? 0 : Double(UserDefaults.standard.integer(forKey: "skipOutro." + showName)),
-                        failedKernels: failedKernelList,
+                        failedKernels: failedKernelList, inline: inlineWindow,
                         isFavorite: isFavorite, onToggleFavorite: { toggleFavorite() })
                         .id(activeURL + "|aether|" + (kernel ?? effectiveStartKernel) + "|\(curEp)")
                         // Aether 页接管：停旧 Native 小窗，防跨内核双播
                         .onAppear { NativePiPSession.shared.takeover(except: nil) }
-                        .ignoresSafeArea()
+                        .ignoresSafeArea(edges: inlineWindow ? [] : .all)
                         .playerOrientation(isLive: isLive)
                 } else {
                 MerlinPlayerView(url: url, headers: effectiveHeaders,
@@ -3582,9 +3741,10 @@ struct DirectPlayerPage: View {
                                  fallbackLabel: "切 Aether 播放",
                         failedKernels: failedKernelList,
                                  onErrorFallback: { StallMemory.clear(line: stallLine, ifBadKernel: "aether"); kernel = "aether" },
+                                 onFullscreenTap: { toggleDirectFullscreen() }, inline: inlineWindow,
                                  isFavorite: isFavorite, onToggleFavorite: { toggleFavorite() })
                     .id(activeURL + (kernel ?? effectiveStartKernel) + "|\(curEp)")
-                    .ignoresSafeArea()
+                    .ignoresSafeArea(edges: inlineWindow ? [] : .all)
                 }
             } else {
                 // 无效 URL 错误态：有退出路，不黑屏困死（导航栏已隐藏）
@@ -3628,14 +3788,45 @@ struct DirectPlayerPage: View {
                 DanmakuPanel(controller: danmaku) { showDanmakuPanel = false }
             }
         }
+        .overlay(alignment: .topLeading) {
+            // Emby/直连播放常显返回：控制层隐藏、加载、报错时都在；
+            // 内嵌小窗由详情悬浮返回负责只留一个，全屏时本钮退回小窗
+            if !inlineWindow {
+                FloatingBackButton(onDark: true) { closeDirectPlayer() }
+                    .padding(.leading, 12)
+                    .padding(.top, 54)
+                    .zIndex(50)
+            }
+        }
+        .frame(maxWidth: .infinity,
+               maxHeight: inlineWindow ? UIScreen.main.bounds.width * 9 / 16 : .infinity)
+        .clipped()
         .animation(Theme.Motion.drawer, value: showDanmakuPanel)
         .navigationTitle(activeTitle)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .tabBar)
         .toolbar(.hidden, for: .navigationBar)
+        .onChange(of: showFullscreen) { shown in
+            onFullscreenChange?(shown)
+            OrientationResolver.inlineMode = !shown
+            OrientationResolver.setFullscreenCover(shown)
+            if !shown { OrientationResolver.exitPlayer() }
+        }
+        .onDisappear {
+            if showFullscreen {
+                onFullscreenChange?(false)
+                OrientationResolver.setFullscreenCover(false)
+                OrientationResolver.exitPlayer()
+            }
+        }
         .onAppear {
-            // Emby/猫源/网盘直达播放页先锁竖屏，点全屏钮才横屏，不自动跳横屏
-            OrientationResolver.beginDirectPlayer()
+            if inlineEmbedded {
+                OrientationResolver.inlineMode = !showFullscreen
+                if !showFullscreen { OrientationResolver.exitPlayer() }
+            } else {
+                // Emby/猫源/网盘直达播放页先锁竖屏，点全屏钮才横屏，不自动跳横屏
+                OrientationResolver.beginDirectPlayer()
+            }
             // 历史等真播出时间再记（旧版进页就记，播不了也进历史）
         }
         .task {
@@ -4003,10 +4194,10 @@ struct MerlinPlayerView: View {
     @State private var speedOpen = false
     // 手势设置（播放设置「手势」区，四内核同键）
     @AppStorage(SettingsKey.longPressRate) private var longPressRate = 2.0
-    @AppStorage(SettingsKey.doubleTapAction) private var doubleTapAction = "playPause"
     @AppStorage(SettingsKey.brightnessVolumeGesture) private var brightnessVolumeGesture = true
     @AppStorage("seekSeconds") private var seekSeconds = 10
     @State private var rateBeforeLongPress: Float? = nil
+    @State private var gestureLocked = false
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -4048,12 +4239,15 @@ struct MerlinPlayerView: View {
                     .rotationEffect(.degrees(Double(videoRotation)))
                     .position(x: geo.size.width / 2, y: geo.size.height / 2)
             }
+            .clipped()
             // 手势只挂画面层（与 Aether 页同口径）：旧版挂整个 ZStack，
             // 双击/单击 exclusive 手势与控制层按钮抢点按，点了没反应。
             .contentShape(Rectangle())
             .gesture(SpatialTapGesture(count: 2).onEnded { value in
-                handleDoubleTap(x: value.location.x)
+                guard !gestureLocked else { return }
+                handleDoubleTap(x: value.location.x, width: geo.size.width)
             }.exclusively(before: TapGesture().onEnded {
+                guard !gestureLocked else { return }
                 if panel != nil { closePanel(); return }
                 if showControls { speedOpen = false }
                 withAnimation(Theme.Motion.base) { showControls.toggle() }
@@ -4062,6 +4256,15 @@ struct MerlinPlayerView: View {
             .simultaneousGesture(
                 DragGesture(minimumDistance: 24)
                     .onChanged { value in
+                        guard !gestureLocked else { return }
+                        // 下半屏上滑 48pt 锁定（Marco）：先于亮度/音量判定，锁后只剩解锁钮
+                        if !inline, value.translation.height < -48,
+                           abs(value.translation.height) > abs(value.translation.width),
+                           value.startLocation.y > UIScreen.main.bounds.height * 0.55 {
+                            gestureLocked = true; showControls = false
+                            seekHint = nil; dragStartTime = nil
+                            return
+                        }
                         // 进度条/底栏区域让行：外层横滑不在底部 150pt 内抢 seek（双 seek/底栏误 seek）
                         if value.startLocation.y > UIScreen.main.bounds.height - 150 { return }
                         let dx = value.translation.width
@@ -4104,10 +4307,13 @@ struct MerlinPlayerView: View {
                 LongPressGesture(minimumDuration: 0.45)
                     .sequenced(before: DragGesture(minimumDistance: 0))
                     .onChanged { state in
-                        if case .second(_, _) = state, rateBeforeLongPress == nil, !coordinator.isPaused {
-                            rateBeforeLongPress = coordinator.rate
-                            coordinator.rate = Float(longPressRate)
-                            seekHint = "\(String(format: "%g", longPressRate))× 快进中"
+                        guard !gestureLocked else { return }
+                        if case .second(_, let drag) = state, !coordinator.isPaused {
+                            if rateBeforeLongPress == nil { rateBeforeLongPress = coordinator.rate }
+                            // 长按横滑调档 1.25–3×，松手恢复原倍速
+                            coordinator.rate = PlayerGesturePrefs.adjustedRate(
+                                base: longPressRate, dx: drag?.translation.width ?? 0)
+                            seekHint = PlayerGesturePrefs.rateText(coordinator.rate)
                         }
                     }
                     .onEnded { _ in endLongPress() }
@@ -4195,7 +4401,7 @@ struct MerlinPlayerView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity,
                            alignment: .topLeading)
             }
-            if showControls && coordinator.errorText == nil {
+            if showControls && !gestureLocked && coordinator.errorText == nil {
                 RexOverlay(coordinator: coordinator,
                            kernel: $kernel,
                            onClose: { closePlayer() },
@@ -4217,6 +4423,10 @@ struct MerlinPlayerView: View {
             }
             if let panel {
                 panelView(panel)
+            }
+            if gestureLocked {
+                GestureLockOverlay { gestureLocked = false; showControls = true; scheduleHide() }
+                    .zIndex(30)
             }
             if let seekHint {
                 VStack(spacing: 6) {
@@ -4394,12 +4604,12 @@ struct MerlinPlayerView: View {
         }
     }
 
-    // 双击按设置分发：播放暂停 / 左右快退快进 / 全屏 / 关（关则什么都不做）
-    private func handleDoubleTap(x: CGFloat) {
-        switch doubleTapAction {
-        case "seek":
+    // 双击分区自定义（左<33%/中/右>67%，设置「手势」区三选）
+    private func handleDoubleTap(x: CGFloat, width: CGFloat) {
+        switch PlayerGesturePrefs.doubleTapAction(x: x, width: width) {
+        case "seekBack", "seekForward":
             guard !isLive else { return }
-            let back = x < UIScreen.main.bounds.width / 2
+            let back = PlayerGesturePrefs.doubleTapAction(x: x, width: width) == "seekBack"
             let target = max(0, coordinator.currentTime + (back ? -seekSeconds : seekSeconds))
             coordinator.seek(time: TimeInterval(target))
             seekHint = "\(back ? "-" : "+")\(seekSeconds)s  \(fmt(target)) / \(coordinator.totalTime > 0 ? fmt(coordinator.totalTime) : "--:--")"
@@ -5286,7 +5496,7 @@ struct GlobalSearchView: View {
         await withTaskGroup(of: (JSModule, [Item], Bool)?.self) { group in
             for module in modules {
                 group.addTask {
-                    let host = JSModuleHost(module: module)
+                    let host = ModuleHost(module: module)
                     do {
                         let r: ListResult = try await host.call(
                             "search", params: ["keyword": kw, "page": 1, "extra": [:]], timeout: 10)
@@ -5482,7 +5692,7 @@ struct ModuleConfigView: View {
         runningActionId = action.id
         actionError = nil
         do {
-            try await JSModuleHost(module: module).runAction(
+            try await ModuleHost(module: module).runAction(
                 handler: action.handler, actionId: action.id, config: currentConfig())
         } catch {
             actionError = "「\(action.title)」执行失败：\(error.localizedDescription)"

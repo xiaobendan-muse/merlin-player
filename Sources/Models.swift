@@ -75,6 +75,9 @@ struct JSModule: Codable, Identifiable, Hashable {
     // 协议 1.2.0：meta.supportSections（栏目布局）/ 订阅条目 supportSearch
     var supportSections: Bool?
     var supportSearch: Bool?
+    // Python 蜘蛛：kind="python"（旧数据 nil=JS），ext 为订阅下传的 init 参数
+    var kind: String?
+    var ext: String?
 }
 
 // 订阅记录（映匣式一条订阅一张卡）：模块靠 subscriptionId 归属到这里，

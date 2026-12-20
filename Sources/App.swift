@@ -256,6 +256,44 @@ struct FloatingBackButton: View {
     }
 }
 
+// 统一详情播放窗（源/豆瓣/TMDB/Emby 同套）：顶部 16:9 窗，未起播显
+// 背景图+播放钮，点播/选集/选资源都在本窗内播，不跳另一套播放页。
+struct UnifiedDetailWindow: View {
+    var posterURL: String? = nil
+    var module: JSModule? = nil
+    var playLabel: String = "播放"
+    var canPlay = true
+    var onPlay: () -> Void = {}
+    var body: some View {
+        GeometryReader { geo in
+            ZStack {
+                Color.black
+                PosterImage(urlString: posterURL, module: module)
+                    .frame(width: geo.size.width, height: geo.size.height)
+                    .clipped()
+                LinearGradient(colors: [.black.opacity(0.18), .clear, .black.opacity(0.42)],
+                               startPoint: .top, endPoint: .bottom)
+                Button(action: onPlay) {
+                    VStack(spacing: 8) {
+                        Image(systemName: canPlay ? "play.circle.fill" : "hourglass.circle.fill")
+                            .font(.system(size: 58))
+                            .foregroundStyle(.white)
+                            .shadow(color: .black.opacity(0.45), radius: 8, y: 2)
+                        Text(playLabel).font(.subheadline.bold()).foregroundStyle(.white)
+                            .shadow(color: .black.opacity(0.45), radius: 6, y: 1)
+                    }
+                }
+                .buttonStyle(PressableButtonStyle())
+                .disabled(!canPlay)
+                .accessibilityLabel(playLabel)
+            }
+            .frame(width: geo.size.width, height: geo.size.height)
+            .clipped()
+        }
+        .background(Color.black)
+    }
+}
+
 // 全屏页统一返回：fullScreenCover 无系统返回/下滑关闭，左上悬浮返回钮
 struct FullScreenBackModifier: ViewModifier {
     @Environment(\.dismiss) private var dismiss
@@ -587,7 +625,7 @@ struct ModuleHomeView: View {
     @State private var homeSections: [HomeSection] = []
     @Namespace private var chipNS
 
-    private var host: JSModuleHost { JSModuleHost(module: module) }
+    private var host: ModuleHost { ModuleHost(module: module) }
     /// 落地态与选后态一致：筛选默认值必须真发给模块，不能只在 chip 上显选中、请求却发空
     private func seedFilterDefaults() {
         var seeded: [String: String] = [:]
@@ -1121,6 +1159,9 @@ struct DetailView: View {
     @State private var matchDone = false
     @State private var doubanFetched: Double? = nil
     @State private var seasonFilter: Int? = nil  // nil=全部
+    // 豆瓣等无源详情匹配到其他源后在本页窗内播，不再跳源详情页
+    @State private var matchedPlayback: (module: JSModule, item: Item, detail: DetailResult)? = nil
+    @State private var matchedLoadingId: String? = nil
 
     var body: some View {
         ZStack {
@@ -1151,17 +1192,12 @@ struct DetailView: View {
                         // 重连、进度归0缓冲（0.3.58 退全屏真机截图）。
                         Color.black.opacity(playerFullscreen ? 1 : 0)
                         VStack(spacing: 0) {
-                            Color.clear.frame(height: isAutoPlay(detail) && !playerFullscreen
+                            Color.clear.frame(height: !playerFullscreen
                                               ? safeTop + playerHeight : 0)
                             ScrollView {
                                 VStack(alignment: .leading, spacing: 20) {
-                                    if !isAutoPlay(detail) {
-                                        header(detail, containerSize: geo.size)
-                                    }
                                     VStack(alignment: .leading, spacing: 20) {
-                                        if isAutoPlay(detail) {
-                                            titleBlock(detail)
-                                        }
+                                        titleBlock(detail)
                                         actionRow(detail)
                                         if let summary = detail.summary, !summary.isEmpty {
                                             ExpandableText(text: summary, color: .secondary)
@@ -1175,7 +1211,7 @@ struct DetailView: View {
                                         stillsSection(detail)
                                     }
                                     .padding(.horizontal, 20)
-                                    .padding(.top, isAutoPlay(detail) ? 16 : 0)
+                                    .padding(.top, 16)
                                     .padding(.bottom, 32 + geo.safeAreaInsets.bottom)
                                     // 内容宽锁容器宽（含左右边距），简介不裁字
                                     .frame(width: geo.size.width, alignment: .leading)
@@ -1187,7 +1223,7 @@ struct DetailView: View {
                             .opacity(playerFullscreen ? 0 : 1)
                             .allowsHitTesting(!playerFullscreen)
                         }
-                        if isAutoPlay(detail) {
+                        Group {
                             header(detail, containerSize: geo.size)
                                 // 贴边全宽；全屏外框即整屏，同一实例只改 frame
                                 .frame(width: geo.size.width, height: playerHeight)
@@ -1195,7 +1231,7 @@ struct DetailView: View {
                         }
                     }
                     .background(alignment: .top) {
-                        Color.black.frame(height: isAutoPlay(detail) && !playerFullscreen
+                        Color.black.frame(height: !playerFullscreen
                                           ? safeTop + playerHeight : 0)
                     }
                     .overlay(alignment: .topLeading) {
@@ -1276,7 +1312,24 @@ struct DetailView: View {
     }
 
     private func header(_ d: DetailResult, containerSize: CGSize) -> some View {
-        // 自动播放开：播放窗固定顶部（状态栏下）内嵌小窗播，不跟滚、不带标题
+        // 豆瓣匹配源在本窗播；源详情自动播放/点播也在本窗，同一套形态
+        if let matched = matchedPlayback,
+           let source = matched.detail.sources.first,
+           let episode = source.episodes.first {
+            return AnyView(
+                PlayerPage(module: matched.module, detail: matched.detail,
+                           source: source, episode: episode,
+                           sourceItem: matched.item, inlineEmbedded: true,
+                           onFullscreenChange: { playerFullscreen = $0 })
+                    .id("matched|" + matched.module.id + "|" + matched.detail.id)
+                    .frame(width: containerSize.width,
+                           height: playerFullscreen
+                               ? containerSize.height
+                               : containerSize.width * 9 / 16)
+                    .clipped()
+                    .background(Color.black)
+            )
+        }
         if isAutoPlay(d) {
             return AnyView(
                 PlayerPage(module: module, detail: d,
@@ -1284,7 +1337,6 @@ struct DetailView: View {
                            episode: d.sources[sourceIndex].episodes[episodeIndex],
                            sourceItem: item, inlineEmbedded: true,
                            onFullscreenChange: { playerFullscreen = $0 })
-                    // 切线路/集重建播放器（episode 是 @State 初值，不重建不换流）
                     .id("\(sourceIndex)|\(episodeIndex)")
                     .frame(width: containerSize.width,
                            height: playerFullscreen
@@ -1294,27 +1346,15 @@ struct DetailView: View {
                     .background(Color.black)
             )
         }
-        return AnyView(ZStack(alignment: .bottom) {
-            // 沉浸式大背景：占大半屏（屏高 62%），标题压图下沿、渐变过渡到页面底色
-            Color.clear.frame(height: containerSize.height * 0.62)
-                .overlay {
-                    PosterImage(urlString: item.backdrop ?? d.backdrop ?? d.poster ?? item.poster, module: module)
-                }
-                .clipped()
-            LinearGradient(colors: [.black.opacity(0.25), .clear, Theme.bg.opacity(0.35), Theme.bg.opacity(0.85), Theme.bg],
-                           startPoint: .top, endPoint: .bottom)
-            VStack(spacing: 10) {
-                Text(d.title)
-                    .font(.largeTitle.bold())
-                    .shadow(color: .black.opacity(0.35), radius: 8, y: 2)
-                    .multilineTextAlignment(.center)
-                    .lineLimit(3)
-                    .padding(.horizontal, 28)
-                Text(metaLine(d))
-                    .font(.subheadline).foregroundStyle(.secondary)
-            }
-            .padding(.bottom, 8)
-        })
+        let hasPlayable = d.sources.contains { !$0.episodes.isEmpty }
+        return AnyView(
+            UnifiedDetailWindow(
+                posterURL: item.backdrop ?? d.backdrop ?? d.poster ?? item.poster,
+                module: module,
+                playLabel: hasPlayable ? "播放" : (matchLoading ? "匹配资源中…" : "暂无播放源"),
+                canPlay: hasPlayable,
+                onPlay: { forceInlinePlay = true })
+        )
     }
 
     // 照映匣：播放窗下标题+年份/类型/状态+评分块
@@ -1619,8 +1659,22 @@ struct DetailView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     Text(pair.0.name).font(.subheadline.bold())
                     ForEach(pair.1.prefix(6)) { found in
-                        NavigationLink {
-                            DetailView(module: pair.0, item: found)
+                        Button {
+                            matchedLoadingId = pair.0.id + "|" + found.id
+                            Task {
+                                var params: [String: Any] = ["itemId": found.id, "extra": [:]]
+                                params["ref"] = found.ref?.foundation ?? [:]
+                                if let detail: DetailResult = try? await ModuleHost(module: pair.0)
+                                    .call("detail", params: params, timeout: 15),
+                                   detail.sources.contains(where: { !$0.episodes.isEmpty }) {
+                                    matchedPlayback = (pair.0, found, detail)
+                                } else {
+                                    NotificationCenter.default.post(
+                                        name: Notification.Name("MerlinToast"),
+                                        object: "该源暂无可播集数，换一个试试")
+                                }
+                                matchedLoadingId = nil
+                            }
                         } label: {
                             HStack(spacing: 10) {
                                 PosterImage(urlString: found.poster, module: pair.0)
@@ -1634,8 +1688,12 @@ struct DetailView: View {
                                     }
                                 }
                                 Spacer()
-                                Image(systemName: "play.circle.fill")
-                                    .foregroundStyle(Theme.accent)
+                                if matchedLoadingId == pair.0.id + "|" + found.id {
+                                    ProgressView().controlSize(.small)
+                                } else {
+                                    Image(systemName: "play.circle.fill")
+                                        .foregroundStyle(Theme.accent)
+                                }
                             }
                         }.buttonStyle(.plain)
                     }
@@ -1654,7 +1712,7 @@ struct DetailView: View {
             await withTaskGroup(of: (JSModule, [Item])?.self) { group in
                 for m in modules {
                     group.addTask {
-                        let host = JSModuleHost(module: m)
+                        let host = ModuleHost(module: m)
                         guard let r: ListResult = try? await host.call(
                             "search", params: ["keyword": title, "page": 1, "extra": [:]],
                             timeout: 10), !r.items.isEmpty else { return nil }
@@ -1742,7 +1800,7 @@ struct DetailView: View {
         if detail == nil { loading = true }
         error = nil
         do {
-            let host = JSModuleHost(module: module)
+            let host = ModuleHost(module: module)
             var params: [String: Any] = ["itemId": item.id, "extra": [:]]
             params["ref"] = item.ref?.foundation ?? [:]
             do {
@@ -2134,8 +2192,8 @@ struct PlayerPage: View {
     // 全屏钮统一切换 showFullscreen：进全屏原地扩满+按方向旋转，退全屏缩回小窗
     private func kernelPlayerContent(inline: Bool) -> AnyView {
         AnyView(
-            // 诊断：内嵌底部对齐，画面贴黑边下沿、顶部缺口=偏移量
-            ZStack(alignment: inline ? .bottom : .center) {
+            // 画面居中、上下黑边均分（内嵌/全屏同口径，不再底部对齐诊断）
+            ZStack(alignment: .center) {
                 Color.black.ignoresSafeArea(edges: inline ? [] : .all)
                 kernelBranch(inline: inline)
                 subtitleOverlay
@@ -2610,7 +2668,7 @@ struct PlayerPage: View {
                 "itemId": detail.id, "sourceId": source.id, "episodeId": episode.id,
                 "mediaTitle": detail.title, "episodeName": episode.name, "extra": [:]]
             params["ref"] = episode.ref?.foundation ?? [:]
-            let r: ResolveResult = try await JSModuleHost(module: module).call("resolve", params: params)
+            let r: ResolveResult = try await ModuleHost(module: module).call("resolve", params: params)
             guard gen == resolveGen else { return }
             resolved = r
             // 模块自报 kernel 生效：旧模块钉的 ffmpeg 软解档映射 auto（Aether 本就是

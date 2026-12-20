@@ -537,7 +537,7 @@ struct SubscriptionDetailView: View {
     }
 
     private static func probeModule(_ module: JSModule) async -> ModuleProbe {
-        let host = JSModuleHost(module: module)
+        let host = ModuleHost(module: module)
         do {
             let home: HomeResult = try await withTimeout(seconds: 15) {
                 try await host.call("home", params: ["extra": [:]])

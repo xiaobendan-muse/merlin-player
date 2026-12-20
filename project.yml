@@ -119,6 +119,25 @@ targets:
           done
           test -f "$DEST/FSPlayer.framework/FSPlayer"
           echo "Embedded FSPlayer.framework from $SRC"
+      - name: Install Python stdlib
+        script: |
+          set -e
+          # BeeWare 官方 utils：拷标准库进 app/python，.so 转 Framework 形态
+          # （iOS 只许 Frameworks 里的动态库）。未签名构建用 ad-hoc 签扩展，
+          # 用户自签时整体重签。
+          export EXPANDED_CODE_SIGN_IDENTITY="-"
+          export EXPANDED_CODE_SIGN_IDENTITY_NAME="Ad Hoc"
+          rm -rf "$CODESIGNING_FOLDER_PATH/python_packages"
+          cp -R "$SRCROOT/Vendor/python_packages" "$CODESIGNING_FOLDER_PATH/python_packages"
+          source "$SRCROOT/Vendor/Python.xcframework/build/utils.sh"
+          install_python Vendor/Python.xcframework python_packages
+          # 瘦身：删测试/闲置大件（蜘蛛用不到），保留完整常用标准库
+          PYLIB="$CODESIGNING_FOLDER_PATH/python/lib/python3.13"
+          rm -rf "$PYLIB/test" "$PYLIB/idlelib" "$PYLIB/tkinter"                  "$PYLIB/turtledemo" "$PYLIB/ensurepip" "$PYLIB/venv"                  "$PYLIB/lib2to3" "$PYLIB/pydoc_data"
+          find "$CODESIGNING_FOLDER_PATH/python" -name "__pycache__" -type d -prune -exec rm -rf {} + 2>/dev/null || true
+          test -f "$CODESIGNING_FOLDER_PATH/python/lib/python3.13/encodings/__init__.py"
+          test -d "$CODESIGNING_FOLDER_PATH/Frameworks/_ssl.framework"
+          du -sh "$CODESIGNING_FOLDER_PATH/python" "$CODESIGNING_FOLDER_PATH/python_packages"
     dependencies:
       - target: AetherKit
         embed: true
@@ -135,6 +154,10 @@ targets:
       - package: FSPlayer
         product: FSPlayer
       - framework: Vendor/NodeMobile.xcframework
+        embed: true
+        codeSign: true
+      # 内嵌 CPython 3.13（BeeWare Python-Apple-support，CI 下载校验后解包）
+      - framework: Vendor/Python.xcframework
         embed: true
         codeSign: true
     info:
@@ -161,8 +184,8 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.feng.player
-        MARKETING_VERSION: "0.3.87"
-        CURRENT_PROJECT_VERSION: "87"
+        MARKETING_VERSION: "0.3.88"
+        CURRENT_PROJECT_VERSION: "88"
         SWIFT_VERSION: "5.0"
         SWIFT_OBJC_BRIDGING_HEADER: Sources/BridgingHeader.h
         ENABLE_BITCODE: NO
@@ -171,6 +194,7 @@ targets:
         SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: NO
         CODE_SIGNING_ALLOWED: NO
         CODE_SIGNING_REQUIRED: NO
+        ENABLE_USER_SCRIPT_SANDBOXING: NO
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         STRIP_INSTALLED_PRODUCT: YES
         COPY_PHASE_STRIP: YES

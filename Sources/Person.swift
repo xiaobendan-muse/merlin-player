@@ -243,7 +243,7 @@ struct ModulePersonView: View {
     }
     private func load() async {
         defer { loading = false }
-        let host = JSModuleHost(module: module)
+        let host = ModuleHost(module: module)
         // capabilities 已声明时按声明门控，未声明存量照调
         let caps = module.capabilities
         async let p: PersonResult? = (caps == nil || caps!.contains("person"))
@@ -262,7 +262,7 @@ struct ModulePersonView: View {
         else { return }
         loadingMore = true
         defer { loadingMore = false }
-        guard let c: PersonCreditsResult = try? await JSModuleHost(module: module)
+        guard let c: PersonCreditsResult = try? await ModuleHost(module: module)
             .call("personCredits", params: params(next)) else { return }
         page = next
         let known = Set(credits.map { $0.id })

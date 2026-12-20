@@ -115,21 +115,8 @@ struct RexOverlay: View {
                     .padding(.top, 70).allowsHitTesting(false)
             }
         }
-        // 长按临时倍速（照映匣）：按住 2×、松手恢复原倍速；与按钮点按并行不抢
-        .simultaneousGesture(
-            LongPressGesture(minimumDuration: 0.45)
-                .sequenced(before: DragGesture(minimumDistance: 0))
-                .onChanged { state in
-                    if case .second(_, _) = state, rateBeforeLongPress == nil, !coordinator.isPaused {
-                        rateBeforeLongPress = coordinator.rate
-                        coordinator.rate = Float(longPressRate)
-                        boostHint = true
-                    }
-                }
-                .onEnded { _ in
-                    if let r = rateBeforeLongPress { coordinator.rate = r }
-                    rateBeforeLongPress = nil; boostHint = false
-                })
+        // 长按倍速由宿主手势层统一处理（横滑调档），此处不重复挂，
+        // 免两份同时改 rate 互相覆盖
         .animation(Theme.Motion.base, value: showSpeed)
         .onChange(of: showSpeed) { onSpeedChange($0) }
     }

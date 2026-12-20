@@ -208,9 +208,9 @@ struct AetherTrialView: View {
     @AppStorage("seekSeconds") private var seekSeconds = 10
     // 手势设置（播放设置「手势」区，四内核同键）
     @AppStorage("settings.longPressRate") private var longPressRate = 2.0
-    @AppStorage("settings.doubleTapAction") private var doubleTapAction = "playPause"
     @AppStorage("settings.brightnessVolumeGesture") private var brightnessVolumeGesture = true
     @State private var rateBeforeLongPress: Float? = nil
+    @State private var gestureLocked = false
     @State private var dragStartBrightness: CGFloat = 0.5
     @State private var dragStartVolume: Float = 0.5
     @State private var verticalDragActive = false
@@ -291,18 +291,30 @@ struct AetherTrialView: View {
                     .scaleEffect(x: pictureScale(container: geo.size, engine: engine).x,
                                  y: pictureScale(container: geo.size, engine: engine).y)
                     .position(x: geo.size.width / 2, y: geo.size.height / 2)
+                    .frame(width: geo.size.width, height: geo.size.height)
+                    .clipped()
                     .contentShape(Rectangle())
                     // 手势只挂画面层：控制层按钮在上层拦截点按，不再误触发显隐；
                     // 双击优先于单击（exclusively），单击不再闪烁。
                     .gesture(SpatialTapGesture(count: 2).onEnded { value in
+                        guard !gestureLocked else { return }
                         handleDoubleTap(x: value.location.x, width: geo.size.width)
                     }.exclusively(before: TapGesture().onEnded {
+                            guard !gestureLocked else { return }
                             if showControls { showSpeed = false }
                             withAnimation(AetherTheme.Motion.base) { showControls.toggle() }
                             if showControls { scheduleHide() }
                         }))
                     .simultaneousGesture(DragGesture(minimumDistance: 30)
                         .onChanged { v in
+                            guard !gestureLocked else { return }
+                            // 下半屏上滑 48pt 锁定，先于亮度/音量判定
+                            if !inline, v.translation.height < -48,
+                               abs(v.translation.height) > abs(v.translation.width),
+                               v.startLocation.y > geo.size.height * 0.55 {
+                                gestureLocked = true; showControls = false; seekHintText = nil
+                                return
+                            }
                             // 进度条/底栏区域让行：外层横滑不在底部 150pt 内抢 seek（双 seek/底栏误 seek）
                             guard v.startLocation.y <= geo.size.height - 150 else { return }
                             if abs(v.translation.height) > abs(v.translation.width) {
@@ -346,11 +358,13 @@ struct AetherTrialView: View {
                         LongPressGesture(minimumDuration: 0.45)
                             .sequenced(before: DragGesture(minimumDistance: 0))
                             .onChanged { state in
-                                if case .second(_, _) = state, rateBeforeLongPress == nil, playing {
-                                    rateBeforeLongPress = rate
-                                    rate = Float(longPressRate)
+                                guard !gestureLocked else { return }
+                                if case .second(_, let drag) = state, playing {
+                                    if rateBeforeLongPress == nil { rateBeforeLongPress = rate }
+                                    rate = PlayerGesturePrefs.adjustedRate(
+                                        base: longPressRate, dx: drag?.translation.width ?? 0)
                                     engine.setRate(rate)
-                                    seekHintText = "\(String(format: "%g", longPressRate))× 快进中"
+                                    seekHintText = PlayerGesturePrefs.rateText(rate)
                                 }
                             }
                             .onEnded { _ in endLongPress() }
@@ -467,7 +481,7 @@ struct AetherTrialView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity,
                            alignment: .topLeading)
             }
-            if showControls && !failed {
+            if showControls && !gestureLocked && !failed {
                 Group {
                     if inline {
                         VStack(spacing: 0) {
@@ -532,6 +546,10 @@ struct AetherTrialView: View {
             }
             if let panel {
                 panelView(panel, width: geo.size.width)
+            }
+            if gestureLocked {
+                GestureLockOverlay { gestureLocked = false; showControls = true; scheduleHide() }
+                    .zIndex(30)
             }
             if showSpeed && showControls {
                 // 点外关闭层避开顶栏区：浮层开着时叉仍可点
@@ -825,8 +843,11 @@ struct AetherTrialView: View {
     private var topBar: some View {
         GeometryReader { geo in
         HStack(spacing: 10) {
-            glassButton("chevron.left") { close() }
-                .accessibilityLabel("关闭")
+            // 内嵌详情已有悬浮返回常显，这里再放会双钮重叠，只留悬浮那个
+            if !inline {
+                glassButton("chevron.left") { close() }
+                    .accessibilityLabel("关闭")
+            }
                 Spacer()
             if isLive {
                 Text("LIVE").font(.caption.bold()).foregroundStyle(.white).lineLimit(1).fixedSize()
@@ -1715,12 +1736,12 @@ struct AetherTrialView: View {
         engine?.stop()
         onClose()
     }
-    // 双击按设置分发：播放暂停 / 左右快退快进 / 全屏 / 关
+    // 双击分区自定义（左<33%/中/右>67%）
     private func handleDoubleTap(x: CGFloat, width: CGFloat) {
-        switch doubleTapAction {
-        case "seek":
+        switch PlayerGesturePrefs.doubleTapAction(x: x, width: width) {
+        case "seekBack", "seekForward":
             guard !isLive, dur > 0, let engine else { return }
-            let back = x < width / 2
+            let back = PlayerGesturePrefs.doubleTapAction(x: x, width: width) == "seekBack"
             let target = min(max(pos + Double(back ? -seekSeconds : seekSeconds), 0), dur)
             Task { await engine.seek(to: target) }
             seekHintText = "\(back ? "-" : "+")\(seekSeconds)s  \(fmt(target)) / \(fmt(dur))"

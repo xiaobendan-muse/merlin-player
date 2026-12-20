@@ -198,9 +198,9 @@ private struct FSPlayerTrialView: View {
     @AppStorage("seekSeconds") private var seekSeconds = 10
     // 手势设置（播放设置「手势」区，四内核同键）
     @AppStorage("settings.longPressRate") private var longPressRate = 2.0
-    @AppStorage("settings.doubleTapAction") private var doubleTapAction = "playPause"
     @AppStorage("settings.brightnessVolumeGesture") private var brightnessVolumeGesture = true
     @State private var rateBeforeLongPress: Float? = nil
+    @State private var gestureLocked = false
     @State private var dragStartBrightness: CGFloat = 0.5
     @State private var dragStartVolume: Float = 0.5
     @State private var verticalDragActive = false
@@ -240,7 +240,11 @@ private struct FSPlayerTrialView: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity,
                                alignment: .topLeading)
                 }
-                if showControls && !failed { controlsLayer(geo: geo) }
+                if showControls && !gestureLocked && !failed { controlsLayer(geo: geo) }
+                if gestureLocked {
+                    GestureLockOverlay { gestureLocked = false; showControls = true; scheduleHide() }
+                        .zIndex(30)
+                }
                 if let panel { panelView(panel, width: geo.size.width) }
                 if showSpeed && showControls { speedLayer(geo: geo) }
             }
@@ -318,16 +322,28 @@ private struct FSPlayerTrialView: View {
                    height: PictureMode.box(container: CGSize(width: width, height: height),
                                             fill: fillMode, aspect: aspectMode).height)
             .position(x: width / 2, y: height / 2)
+            .frame(width: width, height: height)
+            .clipped()
             .contentShape(Rectangle())
             .gesture(SpatialTapGesture(count: 2).onEnded { value in
+                guard !gestureLocked else { return }
                 handleDoubleTap(x: value.location.x, width: width)
             }.exclusively(before: TapGesture().onEnded {
+                    guard !gestureLocked else { return }
                     if showControls { showSpeed = false }
                     withAnimation(FSTheme.Motion.base) { showControls.toggle() }
                     if showControls { scheduleHide() }
                 }))
             .simultaneousGesture(DragGesture(minimumDistance: 30)
                 .onChanged { v in
+                    guard !gestureLocked else { return }
+                    // 下半屏上滑 48pt 锁定，先于亮度/音量判定
+                    if !inline, v.translation.height < -48,
+                       abs(v.translation.height) > abs(v.translation.width),
+                       v.startLocation.y > height * 0.55 {
+                        gestureLocked = true; showControls = false; seekHintText = nil
+                        return
+                    }
                     guard v.startLocation.y <= height - 150 else { return }
                     if abs(v.translation.height) > abs(v.translation.width) {
                         // 竖滑：左亮度右音量（设置可关）
@@ -369,11 +385,13 @@ private struct FSPlayerTrialView: View {
                 LongPressGesture(minimumDuration: 0.45)
                     .sequenced(before: DragGesture(minimumDistance: 0))
                     .onChanged { state in
-                        if case .second(_, _) = state, rateBeforeLongPress == nil, playing {
-                            rateBeforeLongPress = rate
-                            rate = Float(longPressRate)
+                        guard !gestureLocked else { return }
+                        if case .second(_, let drag) = state, playing {
+                            if rateBeforeLongPress == nil { rateBeforeLongPress = rate }
+                            rate = PlayerGesturePrefs.adjustedRate(
+                                base: longPressRate, dx: drag?.translation.width ?? 0)
                             holder.player?.playbackRate = rate
-                            seekHintText = "\(String(format: "%g", longPressRate))× 快进中"
+                            seekHintText = PlayerGesturePrefs.rateText(rate)
                         }
                     }
                     .onEnded { _ in endLongPress() }
@@ -527,8 +545,11 @@ private struct FSPlayerTrialView: View {
     private var topBar: some View {
         GeometryReader { geo in
             HStack(spacing: 10) {
-                glassButton("chevron.left") { close() }
-                    .accessibilityLabel("关闭")
+                // 内嵌详情已有悬浮返回常显，这里再放会双钮重叠，只留悬浮那个
+                if !inline {
+                    glassButton("chevron.left") { close() }
+                        .accessibilityLabel("关闭")
+                }
                 Spacer()
                 if isLive {
                     Text("LIVE").font(.caption.bold()).foregroundStyle(.white).lineLimit(1).fixedSize()
@@ -1038,12 +1059,12 @@ private struct FSPlayerTrialView: View {
 
     // MARK: - 播放控制/回退/轮询
 
-    // 双击按设置分发：播放暂停 / 左右快退快进 / 全屏 / 关
+    // 双击分区自定义（左<33%/中/右>67%）
     private func handleDoubleTap(x: CGFloat, width: CGFloat) {
-        switch doubleTapAction {
-        case "seek":
+        switch PlayerGesturePrefs.doubleTapAction(x: x, width: width) {
+        case "seekBack", "seekForward":
             guard !isLive, dur > 0 else { return }
-            let back = x < width / 2
+            let back = PlayerGesturePrefs.doubleTapAction(x: x, width: width) == "seekBack"
             let target = min(max(pos + Double(back ? -seekSeconds : seekSeconds), 0), dur)
             seek(to: target)
             seekHintText = "\(back ? "-" : "+")\(seekSeconds)s  \(fmt(target)) / \(fmt(dur))"

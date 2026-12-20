@@ -429,23 +429,36 @@ final class ModuleStore: ObservableObject {
     nonisolated private func probeModule(code: String, sourceURL: String?,
                              subscriptionId: String? = nil,
                              subscriptionName: String? = nil,
-                             subscriptionURL: String? = nil) async throws -> JSModule {
-        // 一次性随机 id：probe 期 KV/文件与真模块隔离，不串真数据
-        let probe = JSModule(id: "probe." + UUID().uuidString, name: "probe", version: "0", icon: nil, code: code, sourceURL: sourceURL)
-        let meta = try await JSModuleHost(module: probe).meta()
-        return JSModule(id: meta.id, name: meta.name, version: meta.version,
+                             subscriptionURL: String? = nil,
+                             kind: String? = nil, ext: String? = nil,
+                             forcedId: String? = nil, forcedName: String? = nil,
+                             forcedVersion: String? = nil) async throws -> JSModule {
+        // 一次性随机 id：probe 期 KV/文件与真模块隔离，不串真数据。
+        // Python 源无 meta.id，身份由导入方给（forcedId），probe 用真 id
+        // 让 Spider 实例缓存与正式调用同一份。
+        let probeId = forcedId ?? ("probe." + UUID().uuidString)
+        let probe = JSModule(id: probeId, name: forcedName ?? "probe",
+                             version: forcedVersion ?? "0", icon: nil, code: code,
+                             sourceURL: sourceURL, kind: kind, ext: ext)
+        let meta = try await ModuleHost(module: probe).meta()
+        return JSModule(id: forcedId ?? meta.id,
+                        name: forcedName ?? meta.name,
+                        version: forcedVersion ?? meta.version,
                         icon: meta.icon, code: code, sourceURL: sourceURL, configSchemaJSON: meta.configSchemaJSON,
                         capabilities: meta.capabilities, envPaths: meta.envPaths, readme: meta.readme,
                         actionsJSON: meta.actionsJSON,
                         subscriptionId: subscriptionId, subscriptionName: subscriptionName,
                         subscriptionURL: subscriptionURL,
-                        supportSections: meta.supportSections)
+                        supportSections: meta.supportSections,
+                        kind: kind, ext: ext)
     }
 
     /// 并行 probe（窗口 4）：单模块 meta 可堵 ~90s，串行整订阅会被一个慢模块拖死；
     /// probe 已 nonisolated 且一次性 id 隔离，upsert 仍串行保序。
     private func probeAll(
-        _ jobs: [(index: Int, code: String, sourceURL: String?)],
+        _ jobs: [(index: Int, code: String, sourceURL: String?, kind: String?,
+                  ext: String?, forcedId: String?, forcedName: String?,
+                  forcedVersion: String?)],
         subscriptionId: String?, subscriptionName: String?, subscriptionURL: String?
     ) async -> [Int: Result<JSModule, Error>] {
         var out: [Int: Result<JSModule, Error>] = [:]
@@ -459,7 +472,10 @@ final class ModuleStore: ObservableObject {
                             code: job.code, sourceURL: job.sourceURL,
                             subscriptionId: subscriptionId,
                             subscriptionName: subscriptionName,
-                            subscriptionURL: subscriptionURL)))
+                            subscriptionURL: subscriptionURL,
+                            kind: job.kind, ext: job.ext,
+                            forcedId: job.forcedId, forcedName: job.forcedName,
+                            forcedVersion: job.forcedVersion)))
                     } catch {
                         return (job.index, .failure(error))
                     }
@@ -477,6 +493,39 @@ final class ModuleStore: ObservableObject {
     /// 手动单导入与订阅同口径版本择优：旧版/同版不覆盖现行版，明细报跳过。
     func importCode(_ code: String, sourceURL: String?) async throws -> ModuleImportResult {
         var code = code
+        // Python 蜘蛛单文件：class Spider + homeContent 等，CPython 内嵌跑
+        if PythonModuleHost.isPythonCode(code, sourceURL: sourceURL) {
+            let base = sourceURL.flatMap {
+                URL(string: $0)?.deletingPathExtension().lastPathComponent
+            } ?? "python"
+            let m: JSModule
+            do {
+                m = try await probeModule(code: code, sourceURL: sourceURL,
+                                          kind: "python",
+                                          forcedId: "py." + base,
+                                          forcedName: nil,
+                                          forcedVersion: "1.0.0")
+            } catch {
+                throw JSError.message(Self.humanImportError(error))
+            }
+            var result = ModuleImportResult(title: m.name)
+            if let i = modules.firstIndex(where: { $0.id == m.id }) {
+                // 手动重导 py 文件即换新代码（无版本号可比），保留开关/订阅归属
+                var next = m
+                next.enabled = modules[i].enabled
+                next.subscriptionId = modules[i].subscriptionId
+                next.subscriptionName = modules[i].subscriptionName
+                next.subscriptionURL = modules[i].subscriptionURL
+                modules[i] = next
+                save()
+                result.updated = 1
+            } else {
+                modules.append(m)
+                save()
+                result.installed = 1
+            }
+            return result
+        }
         if DrpyAdapter.isDrpy(code) {
             let base = sourceURL.flatMap { URL(string: $0)?.deletingPathExtension().lastPathComponent }
                 ?? "drpy"
@@ -652,7 +701,8 @@ final class ModuleStore: ObservableObject {
             else if let e = site["ext"],
                     let d = try? JSONSerialization.data(withJSONObject: e),
                     let str = String(data: d, encoding: .utf8) { ext = str }
-            return (key, name, api, ext, type == 3 ? "js" : "maccms")
+            let isPy = URL(string: api)?.pathExtension.lowercased() == "py"
+            return (key, name, api, ext, isPy ? "python" : (type == 3 ? "js" : "maccms"))
         }
         result.failures.append(contentsOf: unsupported)
         guard !entries.isEmpty else {
@@ -682,7 +732,9 @@ final class ModuleStore: ObservableObject {
                 enqueue()
             }
         }
-        var probeJobs: [(index: Int, code: String, sourceURL: String?)] = []
+        var probeJobs: [(index: Int, code: String, sourceURL: String?, kind: String?,
+                         ext: String?, forcedId: String?, forcedName: String?,
+                         forcedVersion: String?)] = []
         for (index, entry) in entries.enumerated() {
             do {
                 guard let outcome = downloaded[index] else {
@@ -698,12 +750,17 @@ final class ModuleStore: ObservableObject {
                         throw JSError.message("脚本不是 UTF-8 文本（可能是加密模块）")
                     }
                     code = raw
-                    if DrpyAdapter.isDrpy(code) {
+                    if entry.kind != "python" && DrpyAdapter.isDrpy(code) {
                         code = DrpyAdapter.wrap(code: code, id: "drpy." + entry.key,
                                                 name: entry.name, ext: entry.ext)
                     }
                 }
-                probeJobs.append((index: index, code: code, sourceURL: entry.api))
+                probeJobs.append((index: index, code: code, sourceURL: entry.api,
+                                  kind: entry.kind == "python" ? "python" : nil,
+                                  ext: entry.kind == "python" ? entry.ext : nil,
+                                  forcedId: entry.kind == "python" ? "py." + entry.key : nil,
+                                  forcedName: entry.kind == "python" ? entry.name : nil,
+                                  forcedVersion: entry.kind == "python" ? "1.0.0" : nil))
             } catch {
                 result.failures.append(
                     "\(entry.name)：映匣模块暂跑不了（\(Self.humanImportError(error))）")
@@ -730,7 +787,7 @@ final class ModuleStore: ObservableObject {
                 + result.failures.prefix(5).joined(separator: "\n"))
         }
         // 同步删除：清单里已移除/隐藏的站删掉（失败站仍在 entries 里，保留旧版）
-        let presentIds = Set(entries.flatMap { ["drpy." + $0.key, "maccms." + $0.key] })
+        let presentIds = Set(entries.flatMap { ["drpy." + $0.key, "maccms." + $0.key, "py." + $0.key] })
         let beforeCount = modules.count
         let removedModules = modules.filter {
             $0.subscriptionId == subId && !presentIds.contains($0.id)
@@ -784,11 +841,13 @@ final class ModuleStore: ObservableObject {
         var toFetch: [(index: Int, entry: SubscriptionManifest.Entry)] = []
         for (index, entry) in manifest.modules.enumerated() {
             let eid = entry.id.trimmingCharacters(in: .whitespacesAndNewlines)
-            if entry.type != "source" {
+            let isPythonEntry = entry.type == "python"
+                || URL(string: entry.url)?.pathExtension.lowercased() == "py"
+            if entry.type != "source" && !isPythonEntry {
                 result.failures.append("\(entry.name)：不支持的类型 \(entry.type)，已跳过")
                 continue
             }
-            if let api = entry.apiVersion, api != 3 {
+            if !isPythonEntry, let api = entry.apiVersion, api != 3 {
                 result.failures.append("\(entry.name)：apiVersion \(api) 不支持（只认 3），已跳过")
                 continue
             }
@@ -838,7 +897,9 @@ final class ModuleStore: ObservableObject {
                 enqueue()
             }
         }
-        var probeJobs: [(index: Int, code: String, sourceURL: String?)] = []
+        var probeJobs: [(index: Int, code: String, sourceURL: String?, kind: String?,
+                         ext: String?, forcedId: String?, forcedName: String?,
+                         forcedVersion: String?)] = []
         for item in toFetch {
             let entry = item.entry
             do {
@@ -858,7 +919,13 @@ final class ModuleStore: ObservableObject {
                 } else {
                     throw JSError.message("条目 URL 是相对地址且订阅无直链基准：\(entry.url)")
                 }
-                probeJobs.append((index: item.index, code: code, sourceURL: entryURL))
+                let isPy = entry.type == "python"
+                    || URL(string: entryURL)?.pathExtension.lowercased() == "py"
+                probeJobs.append((index: item.index, code: code, sourceURL: entryURL,
+                                  kind: isPy ? "python" : nil, ext: nil,
+                                  forcedId: isPy ? entry.id : nil,
+                                  forcedName: isPy ? entry.name : nil,
+                                  forcedVersion: isPy ? entry.version : nil))
             } catch {
                 result.failures.append("\(entry.name)：\(error.localizedDescription)")
             }

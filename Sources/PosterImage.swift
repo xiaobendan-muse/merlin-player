@@ -230,7 +230,7 @@ struct PosterImage: View {
                 params[item.name] = item.value ?? ""
             }
         }
-        let data = try? await JSModuleHost(module: module).proxyImage(params: params)
+        let data = try? await ModuleHost(module: module).proxyImage(params: params)
         if let data, UIImage(data: data) != nil {
             Self.lazyCache.setObject(data as NSData, forKey: cacheKey, cost: data.count)
             if !Task.isCancelled, normalized == s {
@@ -253,7 +253,7 @@ struct PosterImage: View {
         let lazyDeclared = module.capabilities.map { $0.contains("lazyImage") } ?? true
         var data: Data? = nil
         if lazyDeclared {
-            let r: LazyResult? = try? await JSModuleHost(module: module)
+            let r: LazyResult? = try? await ModuleHost(module: module)
                 .call("lazyImage", params: ["address": s])
             if let r { data = Data(base64Encoded: r.base64) }
         }

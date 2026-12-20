@@ -23,23 +23,66 @@ enum PictureMode {
         if let v = UserDefaults.standard.object(forKey: "settings.fillMode") as? Int { return min(2, max(0, v)) }
         return UserDefaults.standard.bool(forKey: "settings.aspectFill") ? 1 : 0
     }
+    // 默认 16:9 填满（用户定）：新键 v2 无值一律 16:9，旧键存的原始比例不带过来；
+    // 用户手动改回原始/4:3 后写 v2 持久化，不再被默认顶掉。
     static func loadAspect() -> Int {
-        min(2, max(0, UserDefaults.standard.integer(forKey: "settings.aspectMode")))
+        guard let v = UserDefaults.standard.object(forKey: "settings.aspectMode.v2") as? Int
+        else { return 1 }
+        return min(2, max(0, v))
     }
     static func save(fill: Int, aspect: Int) {
         UserDefaults.standard.set(fill, forKey: "settings.fillMode")
-        UserDefaults.standard.set(aspect, forKey: "settings.aspectMode")
+        UserDefaults.standard.set(aspect, forKey: "settings.aspectMode.v2")
     }
-    // 画面盒：原始比例=整个容器；显式比例=按比例适配的盒，填满档再放大到盖满容器
+    // 画面盒：原始比例=整个容器；显式比例（16:9/4:3）真生效填满窗：
+    // 按所选比例放大到盖满容器（cover），溢出部分由宿主裁掉、上下左右不留黑边。
+    // 旧版 fit 进容器，选 16:9 仍填不满（真机反馈）。
     static func box(container: CGSize, fill: Int, aspect: Int) -> CGSize {
         guard let r = ratio(aspect), container.width > 0, container.height > 0 else { return container }
-        var w = container.width, h = w / r
-        if h > container.height { h = container.height; w = h * r }
-        if fill == 1 {
-            let scale = max(container.width / w, container.height / h)
-            w *= scale; h *= scale
+        if fill == 2 { return container } // 拉伸：直接满窗
+        let w = max(container.width, container.height * r)
+        return CGSize(width: w, height: w / r)
+    }
+}
+
+// Marco 手势状态机（只借形态）：双击左/中/右分区自定义、长按横滑调档、上滑锁定。
+// 三内核共用同一套键与档位，宿主只负责把动作落到各自播放器。
+enum PlayerGesturePrefs {
+    static func doubleTapAction(x: CGFloat, width: CGFloat) -> String {
+        let zone = width > 0 && x < width / 3 ? "Left"
+            : width > 0 && x > width * 2 / 3 ? "Right" : "Center"
+        let fallback = zone == "Left" ? "seekBack" : zone == "Right" ? "seekForward" : "playPause"
+        return UserDefaults.standard.string(forKey: "settings.doubleTap" + zone) ?? fallback
+    }
+    // 长按基速横滑调档：每 60pt 一档，钳 1.25–3×（Marco 档位）
+    static func adjustedRate(base: Double, dx: CGFloat) -> Float {
+        let steps = [1.25, 1.5, 1.75, 2.0, 2.5, 3.0]
+        let start = steps.enumerated().min { abs($0.element - base) < abs($1.element - base) }?.offset ?? 3
+        let idx = min(steps.count - 1, max(0, start + Int((dx / 60).rounded())))
+        return Float(steps[idx])
+    }
+    static func rateText(_ rate: Float) -> String {
+        String(format: "%g× 快进中 · 横滑调档", rate)
+    }
+}
+
+// 上滑锁定后整层吃手势，只剩左下解锁钮（与全屏锁钮同貌）
+struct GestureLockOverlay: View {
+    let onUnlock: () -> Void
+    var body: some View {
+        ZStack(alignment: .bottomLeading) {
+            Color.black.opacity(0.001).contentShape(Rectangle())
+                .onTapGesture {}
+            Button(action: onUnlock) {
+                Image(systemName: "lock.fill")
+                    .font(.system(size: 19)).foregroundStyle(.white)
+                    .frame(width: 36, height: 36)
+                    .shadow(color: .black.opacity(0.8), radius: 2, y: 1)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityLabel("解锁")
+            .padding(.leading, 16).padding(.bottom, 18)
         }
-        return CGSize(width: w, height: h)
     }
 }
 
