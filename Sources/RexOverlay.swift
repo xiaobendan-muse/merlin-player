@@ -71,7 +71,7 @@ struct RexOverlay: View {
                         PlayerScreenshot.save(
                             PlayerScreenshot.frame(from: coordinator.player.currentItem))
                     },
-                    onSpeed: { setSpeed(!showSpeed) },
+                    onSpeed: { onPanel("speed") },
                     onAudio: { onPanel("audio") },
                     onSubtitle: { onPanel("subtitle") },
                     onDanmaku: { onPanel("danmaku") },
@@ -82,6 +82,8 @@ struct RexOverlay: View {
                         else { coordinator.pause() }
                     },
                     onEpisodes: hasEpisodes ? { onPanel("episodes") } : nil,
+                    isMuted: coordinator.isMutedUser,
+                    onMute: { coordinator.toggleMute() },
                     onInteract: onInteract,
                     airPlay: { airPlayButton },
                     progress: { progressBarWithTimes })
@@ -89,23 +91,7 @@ struct RexOverlay: View {
                 .padding(.top, topInset)
                 .padding(.bottom, 10)
             }
-            if showSpeed {
-                // 点外关闭层避开顶栏区：浮层开着时叉仍可点（旧版全屏层先吃掉叉的点按）
-                VStack(spacing: 0) {
-                    Color.clear.frame(height: topInset + 64).allowsHitTesting(false)
-                    Color.black.opacity(0.001)
-                        .onTapGesture { setSpeed(false) }
-                }
-                .ignoresSafeArea(edges: inline ? [] : .all)
-                speedPopover
-                    .padding(.trailing, 16)
-                    .padding(.top, inline ? 0 : topInset + 52)
-                    .padding(.bottom, inline ? 96 : 0)
-                    .offset(y: inline ? 170 : 0) // 内嵌倍速面板下沉到详情区不挡画面
-                    .frame(maxWidth: .infinity, maxHeight: .infinity,
-                           alignment: inline ? .bottomTrailing : .topTrailing)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
-            }
+            // 倍速/选集在底部设置面板内（与弹幕/字幕同面板，2026-12-21 定版）
         }
         .overlay(alignment: .top) {
             if boostHint {
@@ -120,6 +106,7 @@ struct RexOverlay: View {
         // 免两份同时改 rate 互相覆盖
         .animation(Theme.Motion.base, value: showSpeed)
         .onChange(of: showSpeed) { onSpeedChange($0) }
+        // 倍速页在宿主底部设置面板，图标经 onPanel("speed") 打开
     }
 
     // 顶栏一行：叉44+标题+LIVE+弹44+更多44，与 Aether 页同位同序。
@@ -304,16 +291,18 @@ struct RexOverlay: View {
                 .padding(.horizontal, 10).padding(.vertical, 5)
                 .background(.ultraThinMaterial, in: Capsule())
             Spacer()
-            if !isLive {
-                Button { onInteract(); setSpeed(!showSpeed) } label: {
+            if !isLive, PlayerPrefs.buttonVisible("speed") {
+                Button { onInteract(); onPanel("speed") } label: {
                     pill(coordinator.rate == 1 ? "倍速" : String(format: "%.2gx", coordinator.rate))
                 }
             }
-            if hasEpisodes && !isLive {
+            if hasEpisodes && !isLive, PlayerPrefs.buttonVisible("episodes") {
                 Button { onInteract(); onPanel("episodes") } label: { pill("选集") }
             }
-            glassButton("pip.enter") { onInteract(); coordinator.startPictureInPicture() }
-                .accessibilityLabel("画中画")
+            if PlayerPrefs.buttonVisible("pip") {
+                glassButton("pip.enter") { onInteract(); coordinator.startPictureInPicture() }
+                    .accessibilityLabel("画中画")
+            }
             glassButton("ellipsis") { onInteract(); onPanel("settings") }
                 .accessibilityLabel("更多")
             glassButton("arrow.up.left.and.arrow.down.right") { onInteract(); onFullscreen() }
@@ -326,11 +315,9 @@ struct RexOverlay: View {
 
     // 倍速浮层：3×3 网格防横屏溢出（旧版 9 行竖列高约 400pt，横屏裁档位）；
     // 选中纯 accent，点外关闭。倍速读写 coordinator 真实值，无本地副本脱节。
-    private var speedPopover: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("倍速").font(.footnote.bold()).foregroundStyle(.secondary)
-            LazyVGrid(columns: [GridItem(.fixed(72)), GridItem(.fixed(72)), GridItem(.fixed(72))], spacing: 8) {
-                ForEach([Float(0.5), 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3], id: \.self) { r in
+    private var speedGrid: some View {
+            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
+                ForEach(PlayerPrefs.rateSteps, id: \.self) { r in
                     Button {
                         onInteract()
                         coordinator.rate = r
@@ -353,8 +340,16 @@ struct RexOverlay: View {
                     .buttonStyle(PressableButtonStyle())
                 }
             }
+    }
+
+    private var speedPopover: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("倍速").font(.footnote.bold()).foregroundStyle(.secondary)
+            ScrollView { speedGrid }
+                .frame(maxHeight: 320)
         }
         .padding(12)
+        .frame(width: 260)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: Theme.Radius.l))
         .shadow(color: .black.opacity(0.25), radius: 16, y: 6)
     }

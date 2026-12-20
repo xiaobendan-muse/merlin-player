@@ -260,6 +260,21 @@ struct AetherTrialView: View {
     // 切集/切档 resetForLoad 清镜像，防旧集选中串到新集。
     @State private var subtitleMirror: Int? = nil
     @State private var subtitleMirrorSet = false
+    // 开始静音：引擎无公开静音 API，走系统音量存/恢复（退出恢复原音量）
+    @State private var isMuted = false
+    @State private var savedVolume: Float? = nil
+    @State private var didApplyStartMute = false
+    @MainActor private func toggleMute() {
+        if isMuted {
+            isMuted = false
+            AetherSystemVolume.set(savedVolume ?? 0.5)
+            savedVolume = nil
+        } else {
+            savedVolume = AVAudioSession.sharedInstance().outputVolume
+            isMuted = true
+            AetherSystemVolume.set(0)
+        }
+    }
     @State private var audioMirror: Int? = nil
     @State private var audioMirrorSet = false
     init(url: URL, headers: [String: String]) {
@@ -509,7 +524,7 @@ struct AetherTrialView: View {
                             onPiP: { AetherPiPSession.shared.controller?.startPictureInPicture() },
                             onFavorite: onToggleFavorite,
                             onScreenshot: { captureScreenshot() },
-                            onSpeed: { setSpeed(!showSpeed) },
+                            onSpeed: { openSettings(page: "speed") },
                             onAudio: { openPanel("audio") },
                             onSubtitle: { openPanel("subtitle") },
                             onDanmaku: (onOpenDanmakuPanel != nil || onToggleDanmaku != nil)
@@ -517,7 +532,9 @@ struct AetherTrialView: View {
                             onMore: { openSettings() },
                             onPrev: onPrev, onNext: onNext,
                             onPlayPause: { togglePlay() },
-                            onEpisodes: episodeNames.isEmpty ? nil : { openPanel("episodes") },
+                            onEpisodes: episodeNames.isEmpty ? nil : { openSettings(page: "episodes") },
+                            isMuted: isMuted,
+                            onMute: { toggleMute() },
                             onInteract: { pokeControls() },
                             airPlay: { AetherAirPlayButton() },
                             progress: { progressBarWithTimes })
@@ -546,29 +563,11 @@ struct AetherTrialView: View {
                 .simultaneousGesture(TapGesture().onEnded { pokeControls() })
             }
             if let panel {
-                panelView(panel, width: geo.size.width).offset(y: inline && panel == "episodes" ? 330 : 0) // 内嵌选集下沉详情区
+                panelView(panel, width: geo.size.width)
             }
             if gestureLocked {
                 GestureLockOverlay { gestureLocked = false; showControls = true; scheduleHide() }
                     .zIndex(30)
-            }
-            if showSpeed && showControls {
-                // 点外关闭层避开顶栏区：浮层开着时叉仍可点
-                VStack(spacing: 0) {
-                    Color.clear.frame(height: max(12, geo.safeAreaInsets.top + 4) + 64)
-                        .allowsHitTesting(false)
-                    Color.black.opacity(0.001)
-                        .onTapGesture { setSpeed(false) }
-                }
-                .ignoresSafeArea(edges: .all)
-                speedPopover
-                    .frame(maxWidth: .infinity, maxHeight: .infinity,
-                           alignment: inline ? .bottomTrailing : .topTrailing)
-                    .padding(.trailing, 16)
-                    .padding(.top, inline ? 0 : 64)
-                    .padding(.bottom, inline ? 96 : 0)
-                    .offset(y: inline ? 170 : 0) // 内嵌倍速面板下沉到详情区不挡画面
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
         .animation(AetherTheme.Motion.base, value: showControls)
@@ -585,6 +584,8 @@ struct AetherTrialView: View {
                 .presentationBackground(.ultraThinMaterial)
                 .environment(\.colorScheme, .dark)
         }
+        // 倍速/选集在底部设置面板内（与弹幕/字幕同面板，2026-12-21 定版）：
+        // 点图标 openSettings(page:) 打开对应页，不再浮层/sheet 盖播放窗
         .onAppear {
             networkMonitor.start()
             // 万一视图被重建：进度先显续播位，不闪 0:00/连接源站缓冲
@@ -605,9 +606,14 @@ struct AetherTrialView: View {
             if !sk.isEmpty, let saved = UserDefaults.standard.object(forKey: "speed." + sk) as? Double {
                 rate = Float(saved); engine?.setRate(rate)
             }
+            if !didApplyStartMute {
+                didApplyStartMute = true
+                if PlayerPrefs.startsMuted && !isMuted { toggleMute() }
+            }
         }
         .onAppear { if entryBrightness == nil { entryBrightness = UIScreen.main.brightness } }
         .onDisappear {
+            if isMuted { toggleMute() } // 系统音量恢复，不留静音给全机
             if let b = entryBrightness { UIScreen.main.brightness = b }
             resumeTask?.cancel(); resumeTask = nil
             networkMonitor.stop()
@@ -654,7 +660,11 @@ struct AetherTrialView: View {
         .onChange(of: scenePhase) { phase in
             // BUG-21：切后台/锁屏快照，回前台按意图续播原位置
             switch phase {
-            case .background, .inactive: handleInterruptionBegan(pauseNow: false)
+            case .background, .inactive:
+                // 后台声音开：不暂停、不快照恢复，后台继续出声
+                if !PlayerPrefs.backgroundSound {
+                    handleInterruptionBegan(pauseNow: false)
+                }
             case .active: attemptResume()
             @unknown default: break
             }
@@ -1038,16 +1048,18 @@ struct AetherTrialView: View {
                 .font(.footnote.monospacedDigit()).foregroundStyle(.white)
                 .shadow(color: .black.opacity(0.8), radius: 2, y: 1)
             Spacer()
-            if !isLive {
-                Button { pokeControls(); setSpeed(!showSpeed) } label: {
+            if !isLive, PlayerPrefs.buttonVisible("speed") {
+                Button { pokeControls(); openSettings(page: "speed") } label: {
                     pill(rate == 1 ? "倍速" : String(format: "%.2gx", rate))
                 }
             }
-            if !episodeNames.isEmpty && !isLive {
-                Button { pokeControls(); openPanel("episodes") } label: { pill("选集") }
+            if !episodeNames.isEmpty && !isLive, PlayerPrefs.buttonVisible("episodes") {
+                Button { pokeControls(); openSettings(page: "episodes") } label: { pill("选集") }
             }
-            glassButton("pip.enter") { pokeControls(); AetherPiPSession.shared.controller?.startPictureInPicture() }
-                .accessibilityLabel("画中画")
+            if PlayerPrefs.buttonVisible("pip") {
+                glassButton("pip.enter") { pokeControls(); AetherPiPSession.shared.controller?.startPictureInPicture() }
+                    .accessibilityLabel("画中画")
+            }
             glassButton("ellipsis") { pokeControls(); openSettings() }
                 .accessibilityLabel("更多")
             glassButton("arrow.up.left.and.arrow.down.right") { pokeControls(); onFullscreen() }
@@ -1084,16 +1096,13 @@ struct AetherTrialView: View {
     }
 
     // 倍速浮层：3×3 网格防横屏溢出，选中纯 accent，点外关闭（与 Native 同规格）
-    private var speedPopover: some View {
-        VStack(alignment: .leading, spacing: AetherTheme.Space.s) {
-            Text("倍速").font(.footnote.bold()).foregroundStyle(.secondary)
-            LazyVGrid(columns: [GridItem(.fixed(72)), GridItem(.fixed(72)), GridItem(.fixed(72))], spacing: 8) {
-                ForEach([Float(0.5), 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3], id: \.self) { r in
+    private var speedGrid: some View {
+            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
+                ForEach(PlayerPrefs.rateSteps, id: \.self) { r in
                     Button {
                         rate = r
                         UserDefaults.standard.set(Double(r), forKey: "speed." + (title.components(separatedBy: "·").first?.trimmingCharacters(in: .whitespaces) ?? title))
                         engine?.setRate(r)
-                        setSpeed(false)
                         pokeControls()
                     } label: {
                         HStack(spacing: 2) {
@@ -1112,8 +1121,16 @@ struct AetherTrialView: View {
                     .buttonStyle(AetherPressableButtonStyle())
                 }
             }
+    }
+
+    private var speedPopover: some View {
+        VStack(alignment: .leading, spacing: AetherTheme.Space.s) {
+            Text("倍速").font(.footnote.bold()).foregroundStyle(.secondary)
+            ScrollView { speedGrid }
+                .frame(maxHeight: 320)
         }
         .padding(AetherTheme.Space.m)
+        .frame(width: 260)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: AetherTheme.Radius.l))
         .shadow(color: .black.opacity(0.25), radius: 16, y: 6)
     }
@@ -1171,6 +1188,7 @@ struct AetherTrialView: View {
                 timerText: SleepTimerStore.text,
                 hasEpisodes: !episodeNames.isEmpty && !isLive,
                 episodeText: episodeNames.isEmpty ? "" : "\(currentEpisode + 1) / \(episodeNames.count)",
+                speedText: String(format: "%g×", rate),
                 hasNext: onNext != nil && !isLive,
                 hasPiP: pipReady,
                 hasRotate: false),
@@ -1201,6 +1219,11 @@ struct AetherTrialView: View {
     @ViewBuilder
     private func settingsSubpage(_ page: String) -> some View {
         switch page {
+        case "speed":
+            // 倍速与弹幕/字幕同面板；选档后留在面板可继续调，点关闭回播放
+            speedGrid
+        case "episodes":
+            panelContent("episodes")
         case "source":
             VStack(alignment: .leading, spacing: 10) {
                 Text("内核").font(.subheadline.bold()).foregroundStyle(.white)
@@ -1478,14 +1501,15 @@ struct AetherTrialView: View {
                             VStack {
                                 Spacer()
                                 Text(text)
-                                    .font(.system(size: 17, weight: .semibold))
-                                    .foregroundStyle(.white)
+                                    .font(.system(size: PlayerPrefs.subtitleFontSize, weight: .semibold))
+                                    .foregroundStyle(PlayerPrefs.subtitleColor)
+                                    .shadow(color: PlayerPrefs.subtitleOutline ? .black : .clear, radius: 2)
                                     .multilineTextAlignment(.center)
                                     .padding(.horizontal, 10).padding(.vertical, 4)
-                                    .background(Color.black.opacity(0.55),
+                                    .background(Color.black.opacity(PlayerPrefs.subtitleBackground),
                                                 in: RoundedRectangle(cornerRadius: AetherTheme.Radius.s))
                                     .padding(.horizontal, 24)
-                                    .padding(.bottom, showControls ? 118 : 36)
+                                    .padding(.bottom, showControls ? 118 : PlayerPrefs.subtitleBottom)
                             }
                         }
                     case .image(let image):
@@ -1707,7 +1731,9 @@ struct AetherTrialView: View {
         return (1, 1)
     }
     private var autoPiPEnabled: Bool {
-        UserDefaults.standard.object(forKey: "settings.autoPiP") as? Bool ?? true
+        // 后台声音与自动 PiP 互斥
+        (UserDefaults.standard.object(forKey: "settings.autoPiP") as? Bool ?? true)
+            && !PlayerPrefs.backgroundSound
     }
     // 每个 URL 一套播放状态；倍速是用户偏好，不随 URL 重置。
     @MainActor private func resetForLoad(_ target: URL) -> Int {

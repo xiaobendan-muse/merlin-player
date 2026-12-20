@@ -59,7 +59,17 @@ final class NativePlayerCoordinator: NSObject, ObservableObject, AVPictureInPict
         didSet { if !isPaused { player.rate = rate } }
     }
     @Published var volume: Float = 1 {
-        didSet { player.volume = volume }
+        didSet {
+            player.volume = volume
+            if volume > 0, isMutedUser { isMutedUser = false; player.isMuted = false }
+        }
+    }
+    // 开始静音：会话首载读一次，换集/重建不重读；喇叭钮/音量手势取消
+    @Published var isMutedUser = false
+    private var didApplyStartMute = false
+    func toggleMute() {
+        isMutedUser.toggle()
+        player.isMuted = isMutedUser
     }
 
     let player: AVPlayer = {
@@ -110,8 +120,12 @@ final class NativePlayerCoordinator: NSObject, ObservableObject, AVPictureInPict
             pipController?.delegate = self
             pipLayer = layer
         }
+        // 后台声音与自动 PiP 互斥：开后台声音则离开不自动起小窗
         pipController?.canStartPictureInPictureAutomaticallyFromInline =
-            UserDefaults.standard.object(forKey: SettingsKey.autoPiP) as? Bool ?? true
+            (UserDefaults.standard.object(forKey: SettingsKey.autoPiP) as? Bool ?? true)
+            && !PlayerPrefs.backgroundSound
+        player.audiovisualBackgroundPlaybackPolicy =
+            PlayerPrefs.backgroundSound ? .continuesIfPossible : .automatic
     }
 
     func load(url: URL, headers: [String: String], startAt: Double, bufferSeconds: Double, isLive: Bool = false, knownDuration: Double = 0) {
@@ -166,7 +180,12 @@ final class NativePlayerCoordinator: NSObject, ObservableObject, AVPictureInPict
         try? AVAudioSession.sharedInstance().setActive(true)
         player.replaceCurrentItem(with: item)
         player.volume = volume
-        player.isMuted = startAt > 5 // 续播seek落地前静音，防先出0秒声
+        if !didApplyStartMute {
+            didApplyStartMute = true
+            isMutedUser = PlayerPrefs.startsMuted
+        }
+        // 开始静音或续播 seek 落地前静音，防先出 0 秒声
+        player.isMuted = isMutedUser || startAt > 5
         player.automaticallyWaitsToMinimizeStalling = false
 
         statusObservation?.invalidate()
@@ -276,7 +295,7 @@ final class NativePlayerCoordinator: NSObject, ObservableObject, AVPictureInPict
             Task { @MainActor in
                 guard let self, self.wantsPlayback else { return }
                 self.currentTime = Int(target)
-                self.player.isMuted = false
+                self.player.isMuted = self.isMutedUser
                 self.play()
             }
         }

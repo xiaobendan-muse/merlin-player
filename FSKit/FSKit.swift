@@ -206,6 +206,21 @@ private struct FSPlayerTrialView: View {
     @State private var gestureLocked = false
     @State private var dragStartBrightness: CGFloat = 0.5
     @State private var dragStartVolume: Float = 0.5
+    // 开始静音：FS 无公开静音 API，走系统音量存/恢复（退出恢复）
+    @State private var isMuted = false
+    @State private var savedVolume: Float? = nil
+    @State private var didApplyStartMute = false
+    private func toggleMute() {
+        if isMuted {
+            isMuted = false
+            FSSystemVolume.set(savedVolume ?? 0.5)
+            savedVolume = nil
+        } else {
+            savedVolume = AVAudioSession.sharedInstance().outputVolume
+            isMuted = true
+            FSSystemVolume.set(0)
+        }
+    }
     @State private var verticalDragActive = false
 
     init(url: URL, headers: [String: String], title: String, isLive: Bool, startAt: Double,
@@ -248,8 +263,9 @@ private struct FSPlayerTrialView: View {
                     GestureLockOverlay { gestureLocked = false; showControls = true; scheduleHide() }
                         .zIndex(30)
                 }
-                if let panel { panelView(panel, width: geo.size.width).offset(y: inline && panel == "episodes" ? 330 : 0) } // 内嵌选集下沉详情区
-                if showSpeed && showControls { speedLayer(geo: geo) }
+                if let panel {
+                    panelView(panel, width: geo.size.width)
+                }
             }
             .animation(FSTheme.Motion.base, value: showControls)
             .animation(FSTheme.Motion.base, value: showSpeed)
@@ -265,6 +281,7 @@ private struct FSPlayerTrialView: View {
                 .presentationBackground(.ultraThinMaterial)
                 .environment(\.colorScheme, .dark)
         }
+        // 倍速/选集在底部设置面板内（与弹幕/字幕同面板，2026-12-21 定版）
         .onAppear {
             scheduleHide()
             let sk = title.components(separatedBy: "·").first?
@@ -272,11 +289,18 @@ private struct FSPlayerTrialView: View {
             if !sk.isEmpty, let saved = UserDefaults.standard.object(forKey: "speed." + sk) as? Double {
                 rate = Float(saved)
             }
+            if !didApplyStartMute {
+                didApplyStartMute = true
+                if PlayerPrefs.startsMuted && !isMuted { toggleMute() }
+            }
         }
         .onChange(of: scenePhase) { phase in
             switch phase {
             case .background, .inactive:
-                if resumeSnapshot == nil { resumeSnapshot = pos }
+                // 后台声音开：不快照暂停，后台继续出声
+                if !PlayerPrefs.backgroundSound, resumeSnapshot == nil {
+                    resumeSnapshot = pos
+                }
             case .active:
                 attemptResume()
             @unknown default: break
@@ -284,6 +308,7 @@ private struct FSPlayerTrialView: View {
         }
         .onAppear { if entryBrightness == nil { entryBrightness = UIScreen.main.brightness } }
         .onDisappear {
+            if isMuted { toggleMute() }
             if let b = entryBrightness { UIScreen.main.brightness = b }
             hideTask?.cancel()
             // PiP 活跃时保留播放器（静态持有），其余退出即停，防退页双播/后台出声
@@ -487,7 +512,7 @@ private struct FSPlayerTrialView: View {
                     onPiP: { if pipSupported { startPiP() } else { onKernel("avplayer") } },
                     onFavorite: onToggleFavorite,
                     onScreenshot: { captureScreenshot() },
-                    onSpeed: { setSpeed(!showSpeed) },
+                    onSpeed: { openSettings(page: "speed") },
                     onAudio: { openPanel("audio") },
                     onSubtitle: { openPanel("subtitle") },
                     onDanmaku: (onOpenDanmakuPanel != nil || onToggleDanmaku != nil)
@@ -495,7 +520,9 @@ private struct FSPlayerTrialView: View {
                     onMore: { openSettings() },
                     onPrev: onPrev, onNext: onNext,
                     onPlayPause: { togglePlay() },
-                    onEpisodes: episodeNames.isEmpty ? nil : { openPanel("episodes") },
+                    onEpisodes: episodeNames.isEmpty ? nil : { openSettings(page: "episodes") },
+                    isMuted: isMuted,
+                    onMute: { toggleMute() },
                     onInteract: { pokeControls() },
                     airPlay: {
                         Button {
@@ -540,11 +567,9 @@ private struct FSPlayerTrialView: View {
             .ignoresSafeArea(edges: .all)
             speedPopover
                 .frame(maxWidth: .infinity, maxHeight: .infinity,
-                       alignment: inline ? .bottomTrailing : .topTrailing)
+                       alignment: .topTrailing)
                 .padding(.trailing, 16)
-                .padding(.top, inline ? 0 : 64)
-                .padding(.bottom, inline ? 96 : 0)
-                    .offset(y: inline ? 170 : 0) // 内嵌倍速面板下沉到详情区不挡画面
+                .padding(.top, 64)
                 .transition(.move(edge: .bottom).combined(with: .opacity))
         }
     }
@@ -743,16 +768,18 @@ private struct FSPlayerTrialView: View {
                 .font(.footnote.monospacedDigit()).foregroundStyle(.white)
                 .shadow(color: .black.opacity(0.8), radius: 2, y: 1)
             Spacer()
-            if !isLive {
-                Button { pokeControls(); setSpeed(!showSpeed) } label: {
+            if !isLive, PlayerPrefs.buttonVisible("speed") {
+                Button { pokeControls(); openSettings(page: "speed") } label: {
                     pill(rate == 1 ? "倍速" : String(format: "%.2gx", rate))
                 }
             }
-            if !episodeNames.isEmpty && !isLive {
-                Button { pokeControls(); openPanel("episodes") } label: { pill("选集") }
+            if !episodeNames.isEmpty && !isLive, PlayerPrefs.buttonVisible("episodes") {
+                Button { pokeControls(); openSettings(page: "episodes") } label: { pill("选集") }
             }
-            glassButton("pip.enter") { pokeControls(); if pipSupported { startPiP() } else { onKernel("avplayer") } }
-                .accessibilityLabel("画中画")
+            if PlayerPrefs.buttonVisible("pip") {
+                glassButton("pip.enter") { pokeControls(); if pipSupported { startPiP() } else { onKernel("avplayer") } }
+                    .accessibilityLabel("画中画")
+            }
             glassButton("ellipsis") { pokeControls(); openSettings() }
                 .accessibilityLabel("更多")
             glassButton("arrow.up.left.and.arrow.down.right") { pokeControls(); onFullscreen() }
@@ -776,16 +803,13 @@ private struct FSPlayerTrialView: View {
         return "\(Int(videoSize.width))×\(Int(videoSize.height))"
     }
 
-    private var speedPopover: some View {
-        VStack(alignment: .leading, spacing: FSTheme.Space.s) {
-            Text("倍速").font(.footnote.bold()).foregroundStyle(.secondary)
-            LazyVGrid(columns: [GridItem(.fixed(72)), GridItem(.fixed(72)), GridItem(.fixed(72))], spacing: 8) {
-                ForEach([Float(0.5), 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3], id: \.self) { r in
+    private var speedGrid: some View {
+            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
+                ForEach(PlayerPrefs.rateSteps, id: \.self) { r in
                     Button {
                         rate = r
                         UserDefaults.standard.set(Double(r), forKey: "speed." + (title.components(separatedBy: "·").first?.trimmingCharacters(in: .whitespaces) ?? title))
                         holder.player?.playbackRate = r
-                        setSpeed(false)
                         pokeControls()
                     } label: {
                         HStack(spacing: 2) {
@@ -804,10 +828,6 @@ private struct FSPlayerTrialView: View {
                     .buttonStyle(FSPressableButtonStyle())
                 }
             }
-        }
-        .padding(FSTheme.Space.m)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: FSTheme.Radius.l))
-        .shadow(color: .black.opacity(0.25), radius: 16, y: 6)
     }
 
     // MARK: - 面板（SidePanel 同规格）
@@ -1405,6 +1425,7 @@ private struct FSPlayerTrialView: View {
                 timerText: SleepTimerStore.text,
                 hasEpisodes: !episodeNames.isEmpty && !isLive,
                 episodeText: episodeNames.isEmpty ? "" : "\(currentEpisode + 1) / \(episodeNames.count)",
+                speedText: String(format: "%g×", rate),
                 hasNext: onNext != nil && !isLive,
                 hasPiP: pipSupported,
                 hasRotate: false),
@@ -1435,6 +1456,10 @@ private struct FSPlayerTrialView: View {
     @ViewBuilder
     private func settingsSubpage(_ page: String) -> some View {
         switch page {
+        case "speed":
+            speedGrid
+        case "episodes":
+            panelContent("episodes")
         case "source":
             VStack(alignment: .leading, spacing: 10) {
                 Text("内核").font(.subheadline.bold()).foregroundStyle(.white)

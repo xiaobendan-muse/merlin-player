@@ -1361,7 +1361,7 @@ struct DetailView: View {
                         Color.black.opacity(playerFullscreen ? 1 : 0)
                         VStack(spacing: 0) {
                             Color.clear.frame(height: !playerFullscreen
-                                              ? max(safeTop - 4, 44) + playerHeight : 0)
+                                              ? max(safeTop - 11, 44) + playerHeight : 0)
                             ScrollView {
                                 VStack(alignment: .leading, spacing: 20) {
                                     VStack(alignment: .leading, spacing: 20) {
@@ -1395,12 +1395,12 @@ struct DetailView: View {
                             header(detail, containerSize: geo.size)
                                 // 贴边全宽；全屏外框即整屏，同一实例只改 frame
                                 .frame(width: geo.size.width, height: playerHeight)
-                                .padding(.top, playerFullscreen ? 0 : max(safeTop - 4, 44))
+                                .padding(.top, playerFullscreen ? 0 : max(safeTop - 11, 44))
                         }
                     }
                     .background(alignment: .top) {
                         Color.black.frame(height: !playerFullscreen
-                                          ? max(safeTop - 4, 44) + playerHeight : 0)
+                                          ? max(safeTop - 11, 44) + playerHeight : 0)
                     }
                     .overlay(alignment: .topLeading) {
                         if !playerFullscreen {
@@ -1426,6 +1426,14 @@ struct DetailView: View {
         .navigationBarBackButtonHidden(true)
         .toolbar(.hidden, for: .tabBar)
         .toolbar(.hidden, for: .navigationBar)
+        // 内嵌黑顶带上状态栏强制浅色字：浅色外观下默认深色字黑-on-黑，
+        // 时间/信号看不见只剩电量。toolbarColorScheme 须配背景可见才生效，
+        // 导航栏本身仍隐藏不占位、不盖播放框；全屏状态栏照旧隐藏。
+        .toolbarBackground(Color.black, for: .navigationBar)
+        .toolbarBackground(detail != nil && !playerFullscreen ? .visible : .hidden,
+                           for: .navigationBar)
+        .toolbarColorScheme(detail != nil && !playerFullscreen ? .dark : nil,
+                            for: .navigationBar)
         .statusBarHidden(playerFullscreen)
         .edgeSwipeBack()
         .task { if detail == nil { await load() } }
@@ -2125,6 +2133,7 @@ struct PlayerPage: View {
     // 否则失败只改 kernel、useRemux 仍 true，停在 spinner 假出口。手动再选重封装时清除重试
     @State private var resolveGen = 0
     @State private var showFullscreen = false
+    @State private var didStartFullscreen = false
     @State private var currentVariant = 0
     @State private var subtitleCues: [(start: Double, end: Double, text: String)] = []
     @State private var subtitleCueKey = ""
@@ -2286,6 +2295,13 @@ struct PlayerPage: View {
         .navigationBarBackButtonHidden(true)
         .toolbar(.hidden, for: .tabBar)
         .toolbar(.hidden, for: .navigationBar)
+        // 内嵌小窗同详情口径：黑顶带状态栏浅色字全显（时间/信号/电量），
+        // 内层偏好不许把详情层浅色字覆盖回深色；非内嵌/全屏不声明。
+        .toolbarBackground(Color.black, for: .navigationBar)
+        .toolbarBackground(inlineEmbedded && !showFullscreen ? .visible : .hidden,
+                           for: .navigationBar)
+        .toolbarColorScheme(inlineEmbedded && !showFullscreen ? .dark : nil,
+                            for: .navigationBar)
         .task {
             if let poster = (detail.poster?.isEmpty == false ? detail.poster : sourceItem?.poster) {
                 UserDefaults.standard.set(poster, forKey: "nowPlaying.artworkURL")
@@ -2314,8 +2330,12 @@ struct PlayerPage: View {
                 kernel = pref
                 kernelManuallySet = true
             }
-            // 照映匣：详情/点播都先小窗竖屏播，点全屏钮才全屏，绝不自动跳全屏横屏。
-            // 非内嵌页同样算小窗（旧版只认 inlineEmbedded，手动点播页被自动旋转顶成横屏）
+            // 默认小窗竖屏播；开「开始全屏」则首载自动扩满，只转一次，
+            // 后续换集/退回小窗不再强转（照映匣开始全屏口径）
+            if PlayerPrefs.startFullscreen && inlineEmbedded && !didStartFullscreen {
+                didStartFullscreen = true
+                showFullscreen = true
+            }
             OrientationResolver.inlineMode = !showFullscreen
             if !showFullscreen { OrientationResolver.exitPlayer() }
         }
@@ -2387,15 +2407,15 @@ struct PlayerPage: View {
                 .animation(Theme.Motion.drawer, value: showDanmakuPanel)
                 .statusBarHidden(!inline)  // 内嵌显状态栏，只全屏隐藏
                 .task(id: (UserDefaults.standard.string(forKey: "subtitle.customURL") ?? "") + "|" + (resolved?.subtitles?.first?.url ?? "")) {
-                    let custom = UserDefaults.standard.string(forKey: "subtitle.customURL") ?? ""
-                    let subURLString = custom.isEmpty ? (resolved?.subtitles?.first?.url ?? "") : custom
+                    let custom = PlayerPrefs.subtitleSourceManual ? (UserDefaults.standard.string(forKey: "subtitle.customURL") ?? "") : ""
+                    let subURLString = custom.isEmpty ? (sortedModuleSubtitles.first?.url ?? "") : custom
                     guard let subURL = URL(string: subURLString), subURL.host != nil
                     else { subtitleCues = []; return }
                     guard subtitleCueKey != subURLString else { return }
                     subtitleCueKey = subURLString
                     var req = URLRequest(url: subURL)
                     req.timeoutInterval = 10
-                    (resolved?.subtitles?.first?.headers ?? [:]).forEach { req.setValue($0.value, forHTTPHeaderField: $0.key) }
+                    (sortedModuleSubtitles.first?.headers ?? [:]).forEach { req.setValue($0.value, forHTTPHeaderField: $0.key) }
                     guard let (data, _) = try? await URLSession.shared.data(for: req),
                           data.count <= 4 * 1024 * 1024,
                           let text = String(data: data, encoding: .utf8)
@@ -2458,7 +2478,7 @@ struct PlayerPage: View {
                             danmakuOn: danmaku.isOn, danmakuCount: danmaku.items.count,
                             onToggleDanmaku: { danmaku.isOn = $0 },
                             onOpenDanmakuPanel: { showDanmakuPanel = true },
-                            externalSubtitles: (resolved?.subtitles ?? []).compactMap { sub in
+                            externalSubtitles: sortedModuleSubtitles.compactMap { sub in
                                 URL(string: sub.url).map { FSExternalSubtitle(url: $0, label: sub.label, headers: sub.headers) }
                             },
                             onKernel: { k in
@@ -2531,7 +2551,7 @@ struct PlayerPage: View {
                                             danmakuCount: danmaku.items.count,
                                             onToggleDanmaku: { danmaku.isOn = $0 },
                                             onOpenDanmakuPanel: { showDanmakuPanel = true },
-                                            externalSubtitles: (resolved?.subtitles ?? []).compactMap { sub in
+                                            externalSubtitles: sortedModuleSubtitles.compactMap { sub in
                                                 URL(string: sub.url).map { AetherExternalSubtitle(url: $0, label: sub.label, headers: sub.headers) }
                                             },
                                             onKernel: { k in
@@ -2663,6 +2683,15 @@ struct PlayerPage: View {
                 }
     }
 
+    // 外挂字幕来源开关+首选语言排序：关模块来源则不下传，排序后首条即默认
+    private var sortedModuleSubtitles: [(url: String, label: String?, headers: [String: String]?)] {
+        guard PlayerPrefs.subtitleSourceModule else { return [] }
+        return (resolved?.subtitles ?? [])
+            .map { (url: $0.url, label: $0.label, headers: $0.headers) }
+            .sorted { PlayerPrefs.subtitleRank(label: $0.label)
+                    < PlayerPrefs.subtitleRank(label: $1.label) }
+    }
+
     @ViewBuilder private var subtitleOverlay: some View {
                 // 外挂字幕 overlay：原生/重封装无外挂接口，宿主按时钟渲染，切内核不丢
                 if kernel == "avplayer",
@@ -2670,13 +2699,13 @@ struct PlayerPage: View {
                     VStack {
                         Spacer()
                         Text(cue.text)
-                            .font(.system(size: CGFloat(UserDefaults.standard.object(forKey: "subtitle.fontSize") as? Double ?? 17), weight: .semibold))
-                            .shadow(color: (UserDefaults.standard.object(forKey: "subtitle.outline") as? Bool ?? true) ? .black : .clear, radius: 2)
-                            .foregroundStyle(.white)
+                            .font(.system(size: CGFloat(PlayerPrefs.subtitleFontSize), weight: .semibold))
+                            .shadow(color: PlayerPrefs.subtitleOutline ? .black : .clear, radius: 2)
+                            .foregroundStyle(PlayerPrefs.subtitleColor)
                             .multilineTextAlignment(.center)
                             .padding(.horizontal, 12).padding(.vertical, 6)
-                            .background(.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 8))
-                            .padding(.horizontal, 24).padding(.bottom, 72)
+                            .background(.black.opacity(PlayerPrefs.subtitleBackground), in: RoundedRectangle(cornerRadius: 8))
+                            .padding(.horizontal, 24).padding(.bottom, CGFloat(PlayerPrefs.subtitleBottom))
                     }
                     .allowsHitTesting(false)
                 }
@@ -2772,6 +2801,7 @@ struct PlayerPage: View {
         guard let v = resolved?.variants, v.indices.contains(idx),
               let u = Self.playURL(v[idx].url) else { return }
         currentVariant = idx
+        PlayerPrefs.rememberQualityLabel(v[idx].label)
         currentHeaders = (v[idx].headers ?? resolved?.headers ?? [:])
             .merging(Self.splitPlaySuffix(v[idx].url).headers) { _, new in new }
         let hdrs = currentHeaders
@@ -2834,7 +2864,10 @@ struct PlayerPage: View {
                 func totalScore(_ label: String) -> Int {
                     score(label) * 10 + (3 - QualityBucket.formatRank(label))
                 }
-                currentVariant = variants.indices.max { totalScore(variants[$0].label) < totalScore(variants[$1].label) } ?? 0
+                // 默认画质：上次选档标签/第一条/最高档（设置「默认画质」）
+                currentVariant = PlayerPrefs.qualityIndex(
+                    labels: variants.map { $0.label },
+                    scores: variants.map { totalScore($0.label) })
             } else {
                 currentVariant = 0
             }

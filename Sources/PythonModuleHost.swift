@@ -69,6 +69,13 @@ final class PythonModuleHost {
     // 熔断按源：连续超时计数+熔断截止（锁保护）。旧版全局熔断误伤健康源、
     // 成功不清 breakerUntil、排队未执行的无辜调用也计数——三处都改。
     private static let breakerLock = NSLock()
+    // 冷启动账：本进程内该源子解释器/模块是否已完成过一次调用。
+    // 首次调用含解释器+模块加载，搜索超时/耗时不许记沉底账（见 Views2）。
+    private static var warmedModules: Set<String> = []
+    static func isWarmed(moduleId: String) -> Bool {
+        breakerLock.lock(); defer { breakerLock.unlock() }
+        return warmedModules.contains(moduleId)
+    }
     private static var timeoutCounts: [String: Int] = [:]
     private static var breakerUntilByModule: [String: Date] = [:]
     private static var bootstrap: String? = {
@@ -288,6 +295,10 @@ final class PythonModuleHost {
                 var error: NSString?
                 let raw = FengPythonCallForModule(bootstrap, payloadJSON,
                                                   moduleId, &error)
+                // 调用真正跑完（成败都算）即已热：后续搜索按热源记账
+                Self.breakerLock.lock()
+                Self.warmedModules.insert(moduleId)
+                Self.breakerLock.unlock()
                 // 回退主解释器等显形信息不许吞：成功也留日志
                 if let error, raw != nil { NSLog("[PythonHost] %@", error as String) }
                 guard let raw else {

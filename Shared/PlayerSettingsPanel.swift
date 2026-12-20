@@ -74,6 +74,111 @@ enum PlayerGesturePrefs {
     }
 }
 
+// 播放设置第一档统一偏好层（2026-12-21 照映匣思路、只借分层不抄代码）：
+// 设置页与三内核播放面板共用同一份 UserDefaults 键，不各存一份。
+// 键名不用带点新段以外的形态问题：沿用 settings.* 既有口径，读时直读
+// UserDefaults（不靠 @AppStorage 子视图刷新），写时设置页即时落盘。
+enum PlayerPrefs {
+    static var startsMuted: Bool {
+        UserDefaults.standard.object(forKey: "settings.startsMuted") as? Bool ?? false
+    }
+    // 后台声音：开=进后台不暂停、不自动 PiP；关=维持原自动 PiP/暂停口径
+    static var backgroundSound: Bool {
+        UserDefaults.standard.object(forKey: "settings.backgroundSound") as? Bool ?? false
+    }
+    static var startFullscreen: Bool {
+        UserDefaults.standard.object(forKey: "settings.startFullscreen") as? Bool ?? false
+    }
+    static var fineSpeed: Bool {
+        UserDefaults.standard.object(forKey: "settings.fineSpeed") as? Bool ?? false
+    }
+    // 精细倍速：开=0.5–2.0 每 0.1 一档+2.5/3 两端；关=原粗档
+    static var rateSteps: [Float] {
+        fineSpeed
+            ? (5...20).map { Float($0) / 10 } + [2.5, 3]
+            : [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3]
+    }
+    // 默认画质：last 上次选择（按标签记忆）/ first 第一条 / highest 最高档
+    static var qualityDefault: String {
+        UserDefaults.standard.string(forKey: "settings.qualityDefault") ?? "last"
+    }
+    static var lastQualityLabel: String? {
+        UserDefaults.standard.string(forKey: "settings.qualityLastLabel")
+    }
+    static func rememberQualityLabel(_ label: String) {
+        let v = label.trimmingCharacters(in: .whitespaces)
+        if !v.isEmpty {
+            UserDefaults.standard.set(v, forKey: "settings.qualityLastLabel")
+        }
+    }
+    // 按默认画质从标签表选下标；highest 由调用方给分数（标签解析在宿主）
+    static func qualityIndex(labels: [String], scores: [Int]) -> Int {
+        guard !labels.isEmpty else { return 0 }
+        switch qualityDefault {
+        case "first":
+            return 0
+        case "highest":
+            return scores.indices.max { scores[$0] < scores[$1] } ?? 0
+        default: // last：标签精确匹配，找不到回最高档（旧行为不回归）
+            if let last = lastQualityLabel,
+               let idx = labels.firstIndex(of: last) { return idx }
+            return scores.indices.max { scores[$0] < scores[$1] } ?? 0
+        }
+    }
+    // 按钮显隐：藏按钮≠禁用功能，设置面板里仍有入口；默认全显不回归
+    static func buttonVisible(_ name: String) -> Bool {
+        UserDefaults.standard.object(forKey: "settings.button." + name) as? Bool ?? true
+    }
+    static let buttonNames: [(String, String)] = [
+        ("airplay", "隔空投送"), ("rotate", "旋转"), ("refresh", "刷新"),
+        ("pip", "画中画"), ("favorite", "收藏"), ("screenshot", "截图"),
+        ("speed", "倍速"), ("audio", "音轨"), ("subtitle", "字幕"),
+        ("danmaku", "弹幕"), ("episodes", "选集"), ("mute", "静音"),
+    ]
+    // 字幕样式一份数据：自绘 overlay 三处同读；引擎内嵌轨样式由引擎绘制，
+    // 不在此假装能改（设置页明示）。
+    static var subtitleFontSize: Double {
+        min(30, max(11, UserDefaults.standard.object(forKey: "subtitle.fontSize") as? Double ?? 17))
+    }
+    static var subtitleOutline: Bool {
+        UserDefaults.standard.object(forKey: "subtitle.outline") as? Bool ?? true
+    }
+    static var subtitleColor: Color {
+        (UserDefaults.standard.string(forKey: "subtitle.color") ?? "white") == "yellow"
+            ? .yellow : .white
+    }
+    static var subtitleBackground: Double {
+        min(0.8, max(0, UserDefaults.standard.object(forKey: "subtitle.background") as? Double ?? 0))
+    }
+    static var subtitleBottom: Double {
+        min(120, max(8, UserDefaults.standard.object(forKey: "subtitle.bottom") as? Double ?? 28))
+    }
+    // 字幕来源/语言：来源开关（模块外挂/手动添加）+ 首选语言排序
+    static var subtitleSourceModule: Bool {
+        UserDefaults.standard.object(forKey: "subtitle.sourceModule") as? Bool ?? true
+    }
+    static var subtitleSourceManual: Bool {
+        UserDefaults.standard.object(forKey: "subtitle.sourceManual") as? Bool ?? true
+    }
+    static var subtitleLanguage: String {
+        UserDefaults.standard.string(forKey: "subtitle.language") ?? "zh-Hans"
+    }
+    // 外挂字幕按首选语言标签排序（简/繁/英关键词），同档保原序
+    static func subtitleRank(label: String?) -> Int {
+        let t = (label ?? "").lowercased()
+        let hans = ["简", "chs", "zh-cn", "zh-hans", "简体", "中文"]
+        let hant = ["繁", "cht", "zh-tw", "zh-hant", "繁体"]
+        let eng = ["英", "eng", "english", "en"]
+        func hit(_ keys: [String]) -> Bool { keys.contains { t.contains($0) } }
+        switch subtitleLanguage {
+        case "zh-Hant": return hit(hant) ? 0 : hit(hans) ? 1 : hit(eng) ? 2 : 3
+        case "en": return hit(eng) ? 0 : hit(hans) || hit(hant) ? 1 : 2
+        case "off": return 0
+        default: return hit(hans) && !hit(hant) ? 0 : hit(hant) ? 1 : hit(eng) ? 2 : 3
+        }
+    }
+}
+
 // 上滑锁定后整层吃手势，只剩左下解锁钮（与全屏锁钮同貌）
 struct GestureLockOverlay: View {
     let onUnlock: () -> Void
@@ -106,6 +211,7 @@ struct PlayerSettingsState {
     var timerText: String           // 定时瓷砖回显：定时关闭 / 剩 X 分 / 播完本集
     var hasEpisodes: Bool
     var episodeText: String
+    var speedText: String = "1×"    // 倍速行状态：当前倍速
     var hasNext: Bool
     var hasPiP: Bool
     var hasRotate: Bool
@@ -193,11 +299,12 @@ struct PlayerSettingsPanel<Subpage: View>: View {
         case "skip": return "跳过片头片尾"
         case "timer": return "定时关闭"
         case "episodes": return "选集"
+        case "speed": return "倍速"
         default: return "设置"
         }
     }
 
-    // MARK: - 根页：网格 + 行（选集/下一集/画中画已撤；画面行恢复作比例子页入口，与瓷砖同步）
+    // MARK: - 根页：网格 + 行（倍速/选集与弹幕/字幕同面板，2026-12-21 定版）
 
     private var rootContent: some View {
         VStack(alignment: .leading, spacing: 18) {
@@ -237,6 +344,14 @@ struct PlayerSettingsPanel<Subpage: View>: View {
                 divider
                 row(icon: "captions.bubble.fill", tint: .orange, title: "字幕",
                     value: state.subtitleText) { go("subtitle") }
+                divider
+                row(icon: "gauge.with.dots.needle.50percent", tint: .teal, title: "倍速",
+                    value: state.speedText) { go("speed") }
+                if state.hasEpisodes {
+                    divider
+                    row(icon: "list.bullet", tint: .indigo, title: "选集",
+                        value: state.episodeText) { go("episodes") }
+                }
                 if let danmakuText = state.danmakuText {
                     divider
                     row(icon: "text.bubble.fill", tint: .cyan, title: "弹幕",
@@ -667,6 +782,9 @@ struct FullscreenPlayerChrome<AirPlay: View, Progress: View>: View {
     var onNext: (() -> Void)? = nil
     var onPlayPause: () -> Void
     var onEpisodes: (() -> Void)? = nil
+    // 静音钮：开始静音的取消入口；宿主不传动作则不显（不做假钮）
+    var isMuted = false
+    var onMute: (() -> Void)? = nil
     var onInteract: () -> Void = {}
     @ViewBuilder var airPlay: () -> AirPlay
     @ViewBuilder var progress: () -> Progress
@@ -717,19 +835,27 @@ struct FullscreenPlayerChrome<AirPlay: View, Progress: View>: View {
                 .frame(maxWidth: max(40, geo.size.width - 400))
             HStack(spacing: 14) {
                 iconButton("xmark", label: "关闭", action: onClose)
-                airPlay().frame(width: 36, height: 36)
-                iconButton("rotate.right", label: "旋转", action: onRotate)
-                iconButton("arrow.clockwise", label: "刷新重拉", action: onRefresh)
+                if PlayerPrefs.buttonVisible("airplay") {
+                    airPlay().frame(width: 36, height: 36)
+                }
+                if PlayerPrefs.buttonVisible("rotate") {
+                    iconButton("rotate.right", label: "旋转", action: onRotate)
+                }
+                if PlayerPrefs.buttonVisible("refresh") {
+                    iconButton("arrow.clockwise", label: "刷新重拉", action: onRefresh)
+                }
                 Spacer()
-                if let onPiP {
+                if let onPiP, PlayerPrefs.buttonVisible("pip") {
                     iconButton("pip.enter", label: "画中画", action: onPiP)
                 }
-                if let isFavorite, let onFavorite {
+                if let isFavorite, let onFavorite, PlayerPrefs.buttonVisible("favorite") {
                     iconButton(isFavorite ? "bookmark.fill" : "bookmark",
                                label: isFavorite ? "取消喜欢" : "喜欢", action: onFavorite)
                 }
-                iconButton("camera", label: "截图", action: onScreenshot)
-                if !isLive {
+                if PlayerPrefs.buttonVisible("screenshot") {
+                    iconButton("camera", label: "截图", action: onScreenshot)
+                }
+                if !isLive, PlayerPrefs.buttonVisible("speed") {
                     iconButton("gauge.with.dots.needle.50percent", label: "倍速", action: onSpeed)
                 }
             }
@@ -747,9 +873,17 @@ struct FullscreenPlayerChrome<AirPlay: View, Progress: View>: View {
                     .shadow(color: .black.opacity(0.85), radius: 2, y: 1)
             }
             Spacer()
-            iconButton("waveform.circle", label: "音轨", action: onAudio)
-            iconButton("captions.bubble", label: "字幕", action: onSubtitle)
-            if let onDanmaku {
+            if let onMute, PlayerPrefs.buttonVisible("mute") {
+                iconButton(isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill",
+                           label: isMuted ? "取消静音" : "静音", action: onMute)
+            }
+            if PlayerPrefs.buttonVisible("audio") {
+                iconButton("waveform.circle", label: "音轨", action: onAudio)
+            }
+            if PlayerPrefs.buttonVisible("subtitle") {
+                iconButton("captions.bubble", label: "字幕", action: onSubtitle)
+            }
+            if let onDanmaku, PlayerPrefs.buttonVisible("danmaku") {
                 Button { onInteract(); onDanmaku() } label: {
                     Text("D").font(.footnote.bold()).foregroundStyle(.white)
                         .frame(width: 22, height: 22)
@@ -786,7 +920,7 @@ struct FullscreenPlayerChrome<AirPlay: View, Progress: View>: View {
             HStack {
                 iconButton("lock.open", label: "锁定控制层") { locked = true }
                 Spacer()
-                if let onEpisodes, !isLive {
+                if let onEpisodes, !isLive, PlayerPrefs.buttonVisible("episodes") {
                     iconButton("list.bullet", label: "选集", action: onEpisodes)
                 }
             }
@@ -909,6 +1043,12 @@ struct SubtitleStyleControls: View {
     @AppStorage("subtitle.outline") private var outline = true
     @AppStorage("subtitle.delay") private var delay = 0.0
     @AppStorage("subtitle.customURL") private var customURL = ""
+    @AppStorage("subtitle.color") private var color = "white"
+    @AppStorage("subtitle.background") private var background = 0.0
+    @AppStorage("subtitle.bottom") private var bottom = 28.0
+    @AppStorage("subtitle.sourceModule") private var sourceModule = true
+    @AppStorage("subtitle.sourceManual") private var sourceManual = true
+    @AppStorage("subtitle.language") private var language = "zh-Hans"
     @State private var draft = ""
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -919,6 +1059,33 @@ struct SubtitleStyleControls: View {
                 Text("\(Int(fontSize))").foregroundStyle(.white).font(.caption.monospacedDigit())
             }
             Toggle("描边", isOn: $outline).foregroundStyle(.white)
+            Picker("字色", selection: $color) {
+                Text("白色").tag("white")
+                Text("黄色").tag("yellow")
+            }.foregroundStyle(.white)
+            HStack {
+                Text("背景").foregroundStyle(.white)
+                Slider(value: $background, in: 0...0.8, step: 0.1)
+                Text(String(format: "%.1f", background)).foregroundStyle(.white).font(.caption.monospacedDigit())
+            }
+            HStack {
+                Text("距底").foregroundStyle(.white)
+                Slider(value: $bottom, in: 8...120, step: 4)
+                Text("\(Int(bottom))").foregroundStyle(.white).font(.caption.monospacedDigit())
+            }
+            Text("样式作用于自绘外挂字幕；引擎内嵌轨由引擎绘制，不受此样式影响。")
+                .font(.caption2).foregroundStyle(.white.opacity(0.55))
+            Text("字幕来源与语言").font(.subheadline.bold()).foregroundStyle(.white)
+            Toggle("模块提供的外挂字幕", isOn: $sourceModule).foregroundStyle(.white)
+            Toggle("手动添加的字幕地址", isOn: $sourceManual).foregroundStyle(.white)
+            Picker("首选语言", selection: $language) {
+                Text("简体中文").tag("zh-Hans")
+                Text("繁体中文").tag("zh-Hant")
+                Text("英文").tag("en")
+                Text("不排序").tag("off")
+            }.foregroundStyle(.white)
+            Text("外挂字幕按首选语言标签排序靠前；关掉的来源不加载。")
+                .font(.caption2).foregroundStyle(.white.opacity(0.55))
             HStack {
                 Text("延迟").foregroundStyle(.white)
                 Slider(value: $delay, in: -5...5, step: 0.5)

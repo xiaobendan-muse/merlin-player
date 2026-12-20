@@ -76,6 +76,19 @@ enum MatchLatency {
         }
         UserDefaults.standard.set(all, forKey: key)
     }
+    // py 冷启动：首次搜索含子解释器+模块加载，给 12 秒（热源/JS 仍 8 秒）；
+    // 冷启动成败耗时都不记账，免一次冷启把健康源沉底。热后恢复原记账。
+    static func searchTimeout(_ module: JSModule) -> Double {
+        module.kind == "python" && !PythonModuleHost.isWarmed(moduleId: module.id)
+            ? 12 : 8
+    }
+    static func recordSearch(_ module: JSModule, seconds: Double, wasCold: Bool) {
+        if wasCold { return }
+        record(id: module.id, seconds: seconds)
+    }
+    static func isCold(_ module: JSModule) -> Bool {
+        module.kind == "python" && !PythonModuleHost.isWarmed(moduleId: module.id)
+    }
     static func prioritized(_ modules: [JSModule]) -> [JSModule] {
         let lat = load()
         return modules.sorted {
@@ -250,6 +263,7 @@ struct ContinueWatchingView: View {
                                         .font(.caption2).foregroundStyle(Theme.accent)
                                 }
                             }
+                            .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
                             .contextMenu {
@@ -281,6 +295,8 @@ struct TMDBHomeView: View {
     @State private var error: String?
     @State private var failedSections = 0
     @State private var loadGen = 0
+    // 程序化导航：点击先清后设重触发，防手势竞态/identity 残留吞点击（偶发没反应）
+    @State private var navItem: TMDBItem?
 
     var body: some View {
         NavigationStack {
@@ -339,7 +355,13 @@ struct TMDBHomeView: View {
                                     ScrollView(.horizontal, showsIndicators: false) {
                                         LazyHStack(alignment: .top, spacing: 12) {
                                             ForEach(section.1) { item in
-                                                NavigationLink(value: item) {
+                                                // 不用 NavigationLink(value:)：同一条目多货架重复，
+                                                // value identity 撞车 push 后弹回。程序化导航
+                                                // 先清后设，每次点击都重触发；按压样式给反馈。
+                                                Button {
+                                                    navItem = nil
+                                                    DispatchQueue.main.async { navItem = item }
+                                                } label: {
                                                     VStack(alignment: .leading, spacing: 6) {
                                                         Color.clear
                                                             .aspectRatio(0.72, contentMode: .fit)
@@ -353,8 +375,9 @@ struct TMDBHomeView: View {
                                                                 .font(.caption2).foregroundStyle(.secondary)
                                                         }
                                                     }
+                                                    .contentShape(Rectangle())
                                                 }
-                                                .buttonStyle(.plain)
+                                                .buttonStyle(PressableButtonStyle())
                                             }
                                         }
                                         .padding(.horizontal, 16)
@@ -377,12 +400,12 @@ struct TMDBHomeView: View {
                     }
                 }
             }
-            .navigationDestination(for: TMDBItem.self) { item in
-                TMDBDetailView(item: item)
-            }
             .task(id: tmdbKey) {
                 if tmdbKey.isEmpty { loadGen += 1; loading = false }
                 else { await load() }
+            }
+            .navigationDestination(item: $navItem) { item in
+                TMDBDetailView(item: item)
             }
         }
     }
@@ -1128,6 +1151,7 @@ struct DoubanEntryView: View {
                 }
                 .padding(14)
                 .background(Theme.card, in: RoundedRectangle(cornerRadius: Theme.Radius.m))
+                .contentShape(Rectangle())
                 .padding(.horizontal, 16)
             }.buttonStyle(.plain)
         }
@@ -1285,7 +1309,7 @@ struct TMDBDetailView: View {
             ZStack(alignment: .top) {
                 Color.black.opacity(playerFullscreen ? 1 : 0)
                 VStack(spacing: 0) {
-                    Color.clear.frame(height: playerFullscreen ? 0 : max(safeTop - 4, 44) + playerHeight)
+                    Color.clear.frame(height: playerFullscreen ? 0 : max(safeTop - 11, 44) + playerHeight)
                     ScrollView {
                         VStack(alignment: .leading, spacing: 20) {
                             VStack(alignment: .leading, spacing: 6) {
@@ -1484,12 +1508,14 @@ struct TMDBDetailView: View {
                     .opacity(playerFullscreen ? 0 : 1)
                     .allowsHitTesting(!playerFullscreen)
                 }
+                // 播放框上移贴住灵动岛消小缝（safeTop-11≈岛底），
+                // 状态栏仍显示在黑色顶带上；模块/Emby 详情同公式
                 tmdbWindow
                     .frame(width: geo.size.width, height: playerHeight)
-                    .padding(.top, playerFullscreen ? 0 : max(safeTop - 4, 44))
+                    .padding(.top, playerFullscreen ? 0 : max(safeTop - 11, 44))
             }
             .background(alignment: .top) {
-                Color.black.frame(height: playerFullscreen ? 0 : max(safeTop - 4, 44) + playerHeight)
+                Color.black.frame(height: playerFullscreen ? 0 : max(safeTop - 11, 44) + playerHeight)
             }
             .overlay(alignment: .topLeading) {
                 if !playerFullscreen {
@@ -1507,6 +1533,11 @@ struct TMDBDetailView: View {
         .navigationBarBackButtonHidden(true)
         .toolbar(.hidden, for: .tabBar)
         .toolbar(.hidden, for: .navigationBar)
+        // 内嵌黑顶带上状态栏强制浅色字（时间/信号/电量全显，防深色字
+        // 黑-on-黑只剩电量）；导航栏仍隐藏不盖播放框，全屏照旧隐藏。
+        .toolbarBackground(Color.black, for: .navigationBar)
+        .toolbarBackground(playerFullscreen ? .hidden : .visible, for: .navigationBar)
+        .toolbarColorScheme(playerFullscreen ? nil : .dark, for: .navigationBar)
         .statusBarHidden(playerFullscreen)
         .edgeSwipeBack()
         .task(id: item.id) {
@@ -1926,13 +1957,17 @@ struct TMDBDetailView: View {
         await slidingWindowSearch(modules: enabled) { module in
             let t0 = Date()
             let host = ModuleHost(module: module)
+            let cold = MatchLatency.isCold(module)
             guard let r: ListResult = try? await host.call(
-                "search", params: ["keyword": title, "page": 1, "extra": [:]], timeout: 8)
+                "search", params: ["keyword": title, "page": 1, "extra": [:]],
+                timeout: MatchLatency.searchTimeout(module))
             else {
-                MatchLatency.record(id: module.id, seconds: 12) // 超时/失败沉底
+                // 超时/失败沉底；py 冷启动不沉底
+                MatchLatency.recordSearch(module, seconds: 12, wasCold: cold)
                 return nil as (JSModule, DetailResult, Item)?
             }
-            MatchLatency.record(id: module.id, seconds: Date().timeIntervalSince(t0))
+            MatchLatency.recordSearch(module, seconds: Date().timeIntervalSince(t0),
+                                      wasCold: cold)
             func norm(_ t: String) -> String {
                 var v = t.lowercased()
                 for sep in ["：", ":", "·", "-", "—", "(", "（"] {
@@ -2528,8 +2563,9 @@ struct SearchScopeView: View {
 }
 
 // MARK: - 播放设置（借映匣分组形态，只放真能生效的项）
-// 不做假开关：画质增强/补帧/SDR转HDR/杜比FEL/翻译引擎/字幕样式/
-// 长按倍速/后台播放声音/仅WiFi缓存 底板无对应能力，未列。
+// 不做假开关：画质增强/补帧/SDR转HDR/杜比FEL/翻译引擎/仅WiFi缓存
+// 底板无对应能力，未列。开始静音/后台声音/按钮显隐/字幕样式来源语言/
+// 默认画质/开始全屏/精细倍速已接线（PlayerPrefs 统一键，三内核同读）。
 struct PlaybackSettingsView: View {
     @AppStorage("settings.autoPlayOnDetail") private var autoPlayOnDetail = true
     @AppStorage("settings.autoNextEpisode") private var autoNextEpisode = true
@@ -2552,6 +2588,21 @@ struct PlaybackSettingsView: View {
     @AppStorage(SettingsKey.doubleTapCenter) private var doubleTapCenter = "playPause"
     @AppStorage(SettingsKey.doubleTapRight) private var doubleTapRight = "seekForward"
     @AppStorage(SettingsKey.brightnessVolumeGesture) private var brightnessVolumeGesture = true
+    @AppStorage("settings.startsMuted") private var startsMuted = false
+    @AppStorage("settings.backgroundSound") private var backgroundSound = false
+    @AppStorage("settings.startFullscreen") private var startFullscreen = false
+    @AppStorage("settings.fineSpeed") private var fineSpeed = false
+    @AppStorage("settings.qualityDefault") private var qualityDefault = "last"
+    @AppStorage("subtitle.fontSize") private var subtitleFontSize = 17.0
+    @AppStorage("subtitle.outline") private var subtitleOutline = true
+    @AppStorage("subtitle.color") private var subtitleColor = "white"
+    @AppStorage("subtitle.background") private var subtitleBackground = 0.0
+    @AppStorage("subtitle.bottom") private var subtitleBottom = 28.0
+    @AppStorage("subtitle.delay") private var subtitleDelay = 0.0
+    @AppStorage("subtitle.sourceModule") private var subtitleSourceModule = true
+    @AppStorage("subtitle.sourceManual") private var subtitleSourceManual = true
+    @AppStorage("subtitle.language") private var subtitleLanguage = "zh-Hans"
+    @State private var buttonRefresh = 0
     @State private var query = ""
     @AppStorage(SettingsKey.danmakuBase) private var danmakuBase = ""
     @State private var danmakuProbe = ""
@@ -2592,7 +2643,77 @@ struct PlaybackSettingsView: View {
                 Section("自动播放") {
                     Toggle("进入详情自动播放（单集，顶部小窗）", isOn: $autoPlayOnDetail)
                     Toggle("剧集自动播放下一集", isOn: $autoNextEpisode)
-                    Text("点播先在详情小窗播，点全屏钮才全屏，不自动跳全屏。")
+                    Text("点播先在详情小窗播；开「开始全屏」后起播自动扩满。")
+                        .font(.caption2).foregroundStyle(.secondary)
+                }
+            }
+            if show("开始静音 后台声音 开始全屏 默认画质 精细倍速 静音 后台 全屏 画质") {
+                Section("播放行为") {
+                    Toggle("开始静音", isOn: $startsMuted)
+                    Text("新开播放先静音，点全屏控制层喇叭取消；换集不重新静音。")
+                        .font(.caption2).foregroundStyle(.secondary)
+                    Toggle("后台播放声音", isOn: $backgroundSound)
+                    Text("开后切后台继续出声、不自动画中画；关则按自动画中画口径。")
+                        .font(.caption2).foregroundStyle(.secondary)
+                    Toggle("开始全屏", isOn: $startFullscreen)
+                    Picker("默认画质", selection: $qualityDefault) {
+                        Text("上次选择的").tag("last")
+                        Text("第一条").tag("first")
+                        Text("最高画质").tag("highest")
+                    }
+                    Toggle("精细倍速（0.1 一档）", isOn: $fineSpeed)
+                }
+            }
+            if show("按钮显隐 隔空 旋转 刷新 画中画 收藏 截图 倍速 音轨 字幕 弹幕 选集 静音 隐藏按钮") {
+                Section("播放器按钮显隐") {
+                    ForEach(PlayerPrefs.buttonNames, id: \.0) { name, label in
+                        Toggle(label, isOn: Binding(
+                            get: { _ = buttonRefresh; return PlayerPrefs.buttonVisible(name) },
+                            set: {
+                                UserDefaults.standard.set($0, forKey: "settings.button." + name)
+                                buttonRefresh += 1
+                            }))
+                    }
+                    Text("藏按钮不禁用功能，播放设置面板里仍有入口；关闭/播放/更多/锁定不藏。")
+                        .font(.caption2).foregroundStyle(.secondary)
+                }
+            }
+            if show("字幕样式 字幕来源 字幕语言 字号 描边 字色 背景 距底 延迟 外挂 简体 繁体 英文") {
+                Section("字幕") {
+                    HStack {
+                        Text("字号")
+                        Slider(value: $subtitleFontSize, in: 13...26, step: 1)
+                        Text("\(Int(subtitleFontSize))").monospacedDigit()
+                    }
+                    Toggle("描边", isOn: $subtitleOutline)
+                    Picker("字色", selection: $subtitleColor) {
+                        Text("白色").tag("white")
+                        Text("黄色").tag("yellow")
+                    }
+                    HStack {
+                        Text("背景")
+                        Slider(value: $subtitleBackground, in: 0...0.8, step: 0.1)
+                        Text(String(format: "%.1f", subtitleBackground)).monospacedDigit()
+                    }
+                    HStack {
+                        Text("距底")
+                        Slider(value: $subtitleBottom, in: 8...120, step: 4)
+                        Text("\(Int(subtitleBottom))").monospacedDigit()
+                    }
+                    HStack {
+                        Text("延迟")
+                        Slider(value: $subtitleDelay, in: -5...5, step: 0.5)
+                        Text(String(format: "%+.1f秒", subtitleDelay)).monospacedDigit()
+                    }
+                    Toggle("模块提供的外挂字幕", isOn: $subtitleSourceModule)
+                    Toggle("手动添加的字幕地址", isOn: $subtitleSourceManual)
+                    Picker("首选语言", selection: $subtitleLanguage) {
+                        Text("简体中文").tag("zh-Hans")
+                        Text("繁体中文").tag("zh-Hant")
+                        Text("英文").tag("en")
+                        Text("不排序").tag("off")
+                    }
+                    Text("样式作用于自绘外挂字幕；引擎内嵌轨由引擎绘制。外挂按首选语言排序，关掉的来源不加载。")
                         .font(.caption2).foregroundStyle(.secondary)
                 }
             }
@@ -2991,6 +3112,7 @@ struct EmbyHomeView: View {
                                                         Text(String(y)).font(.caption2).foregroundStyle(.secondary)
                                                     }
                                                 }
+                                                .contentShape(Rectangle())
                                             }
                                             .buttonStyle(.plain)
                                         }
@@ -3283,7 +3405,7 @@ struct EmbyDetailView: View {
             ZStack(alignment: .top) {
                 Color.black.opacity(playerFullscreen ? 1 : 0)
                 VStack(spacing: 0) {
-                    Color.clear.frame(height: playerFullscreen ? 0 : max(safeTop - 4, 44) + playerHeight)
+                    Color.clear.frame(height: playerFullscreen ? 0 : max(safeTop - 11, 44) + playerHeight)
                     ScrollView {
                         VStack(alignment: .leading, spacing: 20) {
                             VStack(alignment: .leading, spacing: 6) {
@@ -3428,10 +3550,10 @@ struct EmbyDetailView: View {
                 }
                 embyWindow
                     .frame(width: geo.size.width, height: playerHeight)
-                    .padding(.top, playerFullscreen ? 0 : max(safeTop - 4, 44))
+                    .padding(.top, playerFullscreen ? 0 : max(safeTop - 11, 44))
             }
             .background(alignment: .top) {
-                Color.black.frame(height: playerFullscreen ? 0 : max(safeTop - 4, 44) + playerHeight)
+                Color.black.frame(height: playerFullscreen ? 0 : max(safeTop - 11, 44) + playerHeight)
             }
             .overlay(alignment: .topLeading) {
                 if !playerFullscreen {
@@ -3449,6 +3571,11 @@ struct EmbyDetailView: View {
         .navigationBarBackButtonHidden(true)
         .toolbar(.hidden, for: .tabBar)
         .toolbar(.hidden, for: .navigationBar)
+        // 内嵌黑顶带上状态栏强制浅色字（时间/信号/电量全显，防深色字
+        // 黑-on-黑只剩电量）；导航栏仍隐藏不盖播放框，全屏照旧隐藏。
+        .toolbarBackground(Color.black, for: .navigationBar)
+        .toolbarBackground(playerFullscreen ? .hidden : .visible, for: .navigationBar)
+        .toolbarColorScheme(playerFullscreen ? nil : .dark, for: .navigationBar)
         .statusBarHidden(playerFullscreen)
         .edgeSwipeBack()
         .task { await loadEpisodes() }
@@ -3643,6 +3770,7 @@ struct DirectPlayerPage: View {
     var inlineEmbedded = false
     var onFullscreenChange: ((Bool) -> Void)? = nil
     @State private var showFullscreen = false
+    @State private var didStartFullscreen = false
     private var inlineWindow: Bool { inlineEmbedded && !showFullscreen }
     private func closeDirectPlayer() {
         if showFullscreen {
@@ -3666,7 +3794,13 @@ struct DirectPlayerPage: View {
     @State private var currentDanmakuURL: String?? = nil
     @State private var currentVariantLabels: [String]? = nil
     @State private var currentVariantURLs: [String]? = nil
-    private var activeSubtitles: [AetherExternalSubtitle] { currentSubtitles ?? externalSubtitles }
+    private var activeSubtitles: [AetherExternalSubtitle] {
+        // 来源开关关则不下传；首选语言排序后首条为默认
+        guard PlayerPrefs.subtitleSourceModule else { return [] }
+        return (currentSubtitles ?? externalSubtitles)
+            .sorted { PlayerPrefs.subtitleRank(label: $0.label)
+                    < PlayerPrefs.subtitleRank(label: $1.label) }
+    }
     private var activeDanmakuURL: String? {
         if let currentDanmakuURL { return currentDanmakuURL }
         return curEp == startEpisode ? danmakuURL : nil
@@ -4008,13 +4142,13 @@ struct DirectPlayerPage: View {
                 VStack {
                     Spacer()
                     Text(cue.text)
-                        .font(.system(size: CGFloat(UserDefaults.standard.object(forKey: "subtitle.fontSize") as? Double ?? 17), weight: .semibold))
-                            .shadow(color: (UserDefaults.standard.object(forKey: "subtitle.outline") as? Bool ?? true) ? .black : .clear, radius: 2)
-                        .foregroundStyle(.white)
+                        .font(.system(size: CGFloat(PlayerPrefs.subtitleFontSize), weight: .semibold))
+                            .shadow(color: PlayerPrefs.subtitleOutline ? .black : .clear, radius: 2)
+                        .foregroundStyle(PlayerPrefs.subtitleColor)
                         .multilineTextAlignment(.center)
                         .padding(.horizontal, 12).padding(.vertical, 6)
-                        .background(.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 8))
-                        .padding(.horizontal, 24).padding(.bottom, 72)
+                        .background(.black.opacity(PlayerPrefs.subtitleBackground), in: RoundedRectangle(cornerRadius: 8))
+                        .padding(.horizontal, 24).padding(.bottom, CGFloat(PlayerPrefs.subtitleBottom))
                 }
                 .allowsHitTesting(false)
             }
@@ -4045,6 +4179,10 @@ struct DirectPlayerPage: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .tabBar)
         .toolbar(.hidden, for: .navigationBar)
+        // 内嵌小窗同详情口径：黑顶带状态栏浅色字全显，内层不覆盖回深色
+        .toolbarBackground(Color.black, for: .navigationBar)
+        .toolbarBackground(inlineWindow ? .visible : .hidden, for: .navigationBar)
+        .toolbarColorScheme(inlineWindow ? .dark : nil, for: .navigationBar)
         .onChange(of: showFullscreen) { shown in
             onFullscreenChange?(shown)
             OrientationResolver.inlineMode = !shown
@@ -4059,6 +4197,11 @@ struct DirectPlayerPage: View {
             }
         }
         .onAppear {
+            // 开始全屏：内嵌首载自动扩满，只转一次
+            if PlayerPrefs.startFullscreen && inlineEmbedded && !didStartFullscreen {
+                didStartFullscreen = true
+                showFullscreen = true
+            }
             if inlineEmbedded {
                 OrientationResolver.inlineMode = !showFullscreen
                 if !showFullscreen { OrientationResolver.exitPlayer() }
@@ -4267,6 +4410,9 @@ extension DirectPlayerPage {
         guard activeVariantURLs.indices.contains(idx),
               let u = URL(string: activeVariantURLs[idx]), u.host != nil else { return }
         variantIndex = idx
+        if activeVariantLabels.indices.contains(idx) {
+            PlayerPrefs.rememberQualityLabel(activeVariantLabels[idx])
+        }
         let gen = selectGen
         let hdrs = effectiveHeaders
         Task { @MainActor in
@@ -4649,8 +4795,11 @@ struct MerlinPlayerView: View {
                            onFullscreen: { if let onFullscreenTap { onFullscreenTap() } else { toggleOrientation() } },
                            onInteract: { scheduleHide() },
                            onPanel: { kind in
-                               // 顶栏「弹」与设置里弹幕同一页：直达设置弹幕子页
+                               // 弹幕/倍速/选集与设置同面板：直达对应子页，
+                               // 不浮层盖播放窗（2026-12-21 定版）
                                if kind == "danmaku" { openSettings(page: "danmaku") }
+                               else if kind == "speed" { openSettings(page: "speed") }
+                               else if kind == "episodes" { openSettings(page: "episodes") }
                                else if kind == "settings" { openSettings() }
                                else { withAnimation(Theme.Motion.drawer) { panel = kind } }
                            },
@@ -4663,7 +4812,7 @@ struct MerlinPlayerView: View {
                     .buttonStyle(PressableButtonStyle())
             }
             if let panel {
-                panelView(panel).offset(y: inline && panel == "episodes" ? 330 : 0)
+                panelView(panel)
             }
             if gestureLocked {
                 GestureLockOverlay { gestureLocked = false; showControls = true; scheduleHide() }
@@ -4909,6 +5058,7 @@ struct MerlinPlayerView: View {
                 timerText: SleepTimerStore.text,
                 hasEpisodes: !episodeNames.isEmpty && !isLive,
                 episodeText: episodeNames.isEmpty ? "" : "\(currentEpisode + 1) / \(episodeNames.count)",
+                speedText: String(format: "%g×", coordinator.rate),
                 hasNext: onNext != nil && !isLive,
                 hasPiP: coordinator.pipSupported,
                 hasRotate: true),
@@ -4938,6 +5088,35 @@ struct MerlinPlayerView: View {
     @ViewBuilder
     private func settingsSubpage(_ page: String) -> some View {
         switch page {
+        case "speed":
+            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()),
+                                GridItem(.flexible())], spacing: 8) {
+                ForEach(PlayerPrefs.rateSteps, id: \.self) { r in
+                    Button {
+                        coordinator.rate = r
+                        UserDefaults.standard.set(
+                            Double(r),
+                            forKey: "speed." + (title.components(separatedBy: "·").first?
+                                .trimmingCharacters(in: .whitespaces) ?? title))
+                    } label: {
+                        HStack(spacing: 2) {
+                            Text(String(format: "%.2gx", r)).monospacedDigit()
+                            if coordinator.rate == r {
+                                Image(systemName: "checkmark").font(.caption.bold())
+                            }
+                        }
+                        .font(.subheadline)
+                        .foregroundStyle(coordinator.rate == r ? .white : .primary)
+                        .frame(maxWidth: .infinity, minHeight: 40)
+                        .background(coordinator.rate == r ? Theme.accent : Theme.accentSoft,
+                                    in: RoundedRectangle(cornerRadius: Theme.Radius.m))
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(PressableButtonStyle())
+                }
+            }
+        case "episodes":
+            panelContent("episodes")
         case "source":
             VStack(alignment: .leading, spacing: 10) {
                 Text("内核").font(.subheadline.bold()).foregroundStyle(.white)
@@ -5743,13 +5922,16 @@ struct GlobalSearchView: View {
         await slidingWindowSearch(modules: modules) { module in
             let t0 = Date()
             let host = ModuleHost(module: module)
+            let cold = MatchLatency.isCold(module)
             do {
                 let r: ListResult = try await host.call(
-                    "search", params: ["keyword": kw, "page": 1, "extra": [:]], timeout: 8)
-                MatchLatency.record(id: module.id, seconds: Date().timeIntervalSince(t0))
+                    "search", params: ["keyword": kw, "page": 1, "extra": [:]],
+                    timeout: MatchLatency.searchTimeout(module))
+                MatchLatency.recordSearch(module, seconds: Date().timeIntervalSince(t0),
+                                          wasCold: cold)
                 return r.items.isEmpty ? nil : (module, r.items, false)
             } catch {
-                MatchLatency.record(id: module.id, seconds: 12)
+                MatchLatency.recordSearch(module, seconds: 12, wasCold: cold)
                 return (module, [Item](), true)
             }
         } onResult: { _, result in
