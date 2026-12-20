@@ -196,7 +196,7 @@ struct PlayerSettingsPanel<Subpage: View>: View {
         }
     }
 
-    // MARK: - 根页：网格 + 行（照映匣排布，状态回显齐）
+    // MARK: - 根页：网格 + 行（选集/下一集/画中画/画面行与播放栏重复，已撤）
 
     private var rootContent: some View {
         VStack(alignment: .leading, spacing: 18) {
@@ -219,18 +219,6 @@ struct PlayerSettingsPanel<Subpage: View>: View {
                     infoOverlayOn.toggle()
                     onClose()
                 }
-                if state.hasEpisodes {
-                    tile(icon: "list.bullet", tint: .orange, label: "选集",
-                         selected: false) { go("episodes") }
-                }
-                if state.hasNext {
-                    tile(icon: "forward.end.fill", tint: .pink, label: "下一集",
-                         selected: false) { actions.next?() }
-                }
-                if state.hasPiP {
-                    tile(icon: "pip.enter", tint: .teal, label: "画中画",
-                         selected: false) { actions.pip?() }
-                }
                 if state.hasRotate {
                     tile(icon: "rotate.right", tint: .mint, label: "旋转画面",
                          selected: false) { actions.rotate?() }
@@ -250,18 +238,10 @@ struct PlayerSettingsPanel<Subpage: View>: View {
                     row(icon: "text.bubble.fill", tint: .cyan, title: "弹幕",
                         value: danmakuText) { go("danmaku") }
                 }
-                divider
-                row(icon: "photo.fill", tint: .blue, title: "画面",
-                    value: PictureMode.fillTitles[state.fillMode]) { go("aspect") }
                 if let skipText = state.skipText {
                     divider
                     row(icon: "forward.frame.fill", tint: .green, title: "跳过片头片尾",
                         value: skipText) { go("skip") }
-                }
-                if state.hasEpisodes {
-                    divider
-                    row(icon: "list.bullet.rectangle.fill", tint: .pink, title: "选集",
-                        value: state.episodeText) { go("episodes") }
                 }
             }
             .background(Color.white.opacity(0.12),
