@@ -644,6 +644,14 @@ struct NativePlayerLayerView: UIViewRepresentable {
 
     func updateUIView(_ uiView: PlayerLayerHostView, context: Context) {
         uiView.playerLayer.videoGravity = coordinator.gravity
+        // 退全屏画面全黑修复：旋转缩回小窗后强制画面层按新尺寸重排重绘；
+        // player 被摘掉时重新挂上（进度在 coordinator，不重连不归0）。
+        if uiView.playerLayer.player !== coordinator.player {
+            uiView.playerLayer.player = coordinator.player
+        }
+        uiView.setNeedsLayout()
+        uiView.layoutIfNeeded()
+        uiView.layer.setNeedsDisplay()
     }
 }
 

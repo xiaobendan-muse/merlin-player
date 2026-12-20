@@ -295,7 +295,8 @@ private struct FSPlayerTrialView: View {
     }
 
     private func surfaceLayer(width: CGFloat, height: CGFloat) -> some View {
-        FSPlayerSurface(holder: holder, url: url, headers: headers, isLive: isLive, startAt: startAt)
+        FSPlayerSurface(holder: holder, url: url, headers: headers, isLive: isLive, startAt: startAt,
+                        size: CGSize(width: width, height: height))
             .id(reloadTick)
             .frame(width: PictureMode.box(container: CGSize(width: width, height: height),
                                            fill: fillMode, aspect: aspectMode).width,
@@ -1422,6 +1423,7 @@ private struct FSPlayerSurface: UIViewRepresentable {
     let headers: [String: String]
     let isLive: Bool
     var startAt: Double = 0
+    var size: CGSize = .zero  // 尺寸进 props：旋转翻转必触发 updateUIView 重排重绘
 
     func makeUIView(context: Context) -> UIView {
         let container = UIView()
@@ -1467,7 +1469,19 @@ private struct FSPlayerSurface: UIViewRepresentable {
         return container
     }
 
-    func updateUIView(_ uiView: UIView, context: Context) {}
+    func updateUIView(_ uiView: UIView, context: Context) {
+        // 退全屏画面全黑修复：尺寸翻转后强制整棵画面层重排重绘，
+        // 不重建播放器（重建会重连、进度归0）。约束已钉满容器，
+        // 这里补 layoutIfNeeded+setNeedsDisplay 唤醒渲染层按新尺寸出图。
+        uiView.setNeedsLayout()
+        uiView.layoutIfNeeded()
+        func redraw(_ v: UIView) {
+            v.setNeedsDisplay()
+            v.layer.setNeedsDisplay()
+            v.subviews.forEach(redraw)
+        }
+        redraw(uiView)
+    }
     static func dismantleUIView(_ uiView: UIView, coordinator: ()) {}
 }
 

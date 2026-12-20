@@ -273,6 +273,10 @@ struct AetherTrialView: View {
             Color.black
             if let engine {
                 AetherPlayerSurface(engine: engine)
+                    // 退全屏画面全黑修复：旋转改尺寸后 Metal 层可能失效黑屏
+                    // （进度照走、控件照显）。方向翻转只重建画面层视图、
+                    // 引擎与进度不动，画面层重新挂载恢复出图。
+                    .id(geo.size.width > geo.size.height ? "aether-surface-land" : "aether-surface-port")
                     .frame(width: PictureMode.box(container: geo.size, fill: fillMode, aspect: aspectMode).width,
                            height: PictureMode.box(container: geo.size, fill: fillMode, aspect: aspectMode).height)
                     .scaleEffect(x: pictureScale(container: geo.size, engine: engine).x,
