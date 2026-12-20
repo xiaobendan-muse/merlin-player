@@ -54,6 +54,10 @@ struct PlayerSettingsPanel<Subpage: View>: View {
         }
         .padding(.horizontal, 18)
         .padding(.top, 14)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        // 面板强制深色底（照映匣弹屏）：文字全是白字，底色不许跟随系统
+        // 浅色外观变白——ultraThinMaterial 在浅色下是白毛玻璃，白字隐形。
+        .background(Color(red: 0.07, green: 0.07, blue: 0.09))
         .environment(\.colorScheme, .dark)
     }
 
