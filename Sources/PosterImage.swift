@@ -23,6 +23,19 @@ struct PosterImage: View {
     private static let stateLock = NSLock()
     private static var negativeCache: [String: Date] = [:]
     private static var inflight: [String: Task<UIImage?, Never>] = [:]
+    // 封面专用会话：证书放行（与模块 $http 同口径）
+    static let imageSession: URLSession = {
+        final class D: NSObject, URLSessionDelegate {
+            func urlSession(_ s: URLSession, didReceive challenge: URLAuthenticationChallenge,
+                            completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+                if challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
+                   let trust = challenge.protectionSpace.serverTrust {
+                    completionHandler(.useCredential, URLCredential(trust: trust))
+                } else { completionHandler(.performDefaultHandling, nil) }
+            }
+        }
+        return URLSession(configuration: .default, delegate: D(), delegateQueue: nil)
+    }()
     static func clearCaches() {
         lazyCache.removeAllObjects()
         imageCache.removeAllObjects()
@@ -52,7 +65,7 @@ struct PosterImage: View {
         if let cached = imageCache.object(forKey: key as NSString) { return cached }
         stateLock.lock()
         if let failedAt = negativeCache[key],
-           Date().timeIntervalSince(failedAt) < 300 {
+           Date().timeIntervalSince(failedAt) < 60 {
             stateLock.unlock()
             return nil
         }
@@ -69,10 +82,34 @@ struct PosterImage: View {
                              forHTTPHeaderField: "User-Agent")
             }
             var image: UIImage?
-            if let (data, resp) = try? await URLSession.shared.data(for: req),
-               (resp as? HTTPURLResponse).map({ $0.statusCode < 400 }) ?? true {
-                image = decodeDownsampled(data)
+            // AVDB 等封面防盗链/证书问题：依次试 原头 → 补 Referer(站点根) → 无头，
+            // 证书放行与模块请求同口径（自签/过期/域名不符不挡封面）
+            var attempts: [[String: String]] = [headers]
+            if headers.keys.allSatisfy({ $0.lowercased() != "referer" }),
+               let host = url.host {
+                var h = headers
+                h["Referer"] = "\(url.scheme ?? "https")://\(host)/"
+                attempts.append(h)
             }
+            attempts.append([:])
+            for attempt in attempts {
+                var r = URLRequest(url: url)
+                r.timeoutInterval = 15
+                attempt.forEach { r.setValue($0.value, forHTTPHeaderField: $0.key) }
+                if r.value(forHTTPHeaderField: "User-Agent") == nil {
+                    r.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15",
+                               forHTTPHeaderField: "User-Agent")
+                }
+                r.setValue("image/avif,image/webp,image/*,*/*;q=0.8",
+                           forHTTPHeaderField: "Accept")
+                if let (data, resp) = try? await Self.imageSession.data(for: r),
+                   (resp as? HTTPURLResponse).map({ $0.statusCode < 400 }) ?? true,
+                   let img = decodeDownsampled(data) {
+                    image = img
+                    break
+                }
+            }
+            _ = req
             stateLock.lock()
             inflight[key] = nil
             if let image {

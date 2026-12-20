@@ -239,7 +239,9 @@ struct FloatingBackButton: View {
 struct FullScreenBackModifier: ViewModifier {
     @Environment(\.dismiss) private var dismiss
     func body(content: Content) -> some View {
-        content.overlay(alignment: .topLeading) {
+        // 只留自绘返回钮：藏系统返回，防源页两个返回钮重叠（全仓 fullScreenBack 同口径）
+        content.navigationBarBackButtonHidden(true)
+        .overlay(alignment: .topLeading) {
             // 安全区已让出状态栏，top 只留 8 与导航行对齐；旧版再加 54
             // 把钮压到卡片上被遮。zIndex 保钮恒在内容之上可点。
             FloatingBackButton { dismiss() }
