@@ -729,13 +729,27 @@ struct CatSiteView: View {
             classes = r.class_ ?? []
             if let f = r.filters, !f.isEmpty { filterDefs = f }
             items = r.list ?? []
-            selected = roots.first
-            selectedChild = nil
+            // 落地统一推荐优先、无推荐首分类（与模块源同口径）：
+            // 顶层推荐优先，其次子分类推荐，最后首分类
+            func isRec(_ c: CatClass) -> Bool {
+                let n = c.type_name.trimmingCharacters(in: .whitespaces)
+                let i = c.type_id.lowercased()
+                return n.contains("推荐") || n == "首页"
+                    || i == "recommend" || i == "recommended" || i == "home" || i == "index"
+            }
+            if let top = roots.first(where: isRec) {
+                selected = top; selectedChild = nil
+            } else if let parent = roots.first(where: { childrenOf($0).contains(where: isRec) }) {
+                selected = parent
+                selectedChild = childrenOf(parent).first(where: isRec)
+            } else {
+                selected = roots.first; selectedChild = nil
+            }
             // 首页有条目且有分类即可续拉（continueHome 接首分类分页）；
             // 无分类站 home 即全部，协议无分页入口，hasMore 保持 false
             hasMore = !items.isEmpty && selected != nil
             if items.isEmpty, selected != nil {
-                // 首页无推荐时落首分类第一页，分页由 loadCategory 接管
+                // 首页无条目：落推荐分类第一页（无推荐才首分类，上面已选好）
                 loading = false
                 await loadCategory(reset: true)
                 return

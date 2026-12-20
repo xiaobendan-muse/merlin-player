@@ -1243,7 +1243,7 @@ struct SourceHomeView: View {
                         return (idx, m, [])
                     }
                     if !r.items.isEmpty { return (idx, m, r.items) }
-                    if let first = r.categories.first,
+                    if let first = Category.landing(in: r.categories).map({ $0.1 ?? $0.0 }),
                        let list: ListResult = try? await host.call("category", params: [
                            "categoryId": first.id, "page": 1, "filters": [:], "extra": [:]]) {
                         return (idx, m, list.items)

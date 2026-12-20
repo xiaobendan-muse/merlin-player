@@ -543,7 +543,7 @@ struct SubscriptionDetailView: View {
                 try await host.call("home", params: ["extra": [:]])
             }
             if !home.items.isEmpty { return .ok }
-            if let first = home.categories.first {
+            if let first = Category.landing(in: home.categories).map({ $0.1 ?? $0.0 }) {
                 let list: ListResult = try await withTimeout(seconds: 15) {
                     try await host.call("category", params: [
                         "categoryId": first.id, "page": 1, "filters": [:], "extra": [:]])

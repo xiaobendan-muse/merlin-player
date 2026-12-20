@@ -1057,20 +1057,28 @@ struct ModuleHomeView: View {
             items = dedupe(r.items)
             page = 1
             // 每次刷新按 id 重绑选中分类：旧对象 filters/children 过时会导致筛选行消失
-            selected = r.categories.first { $0.id == selected?.id } ?? r.categories.first
-            selectedChild = selected?.children?.first { $0.id == selectedChild?.id }
+            // 落地统一推荐优先、无推荐首分类（五类宿主同口径）：
+            // 旧版恒选首分类，久久网打开落日本无码、续拉也接错分类
+            if let keep = r.categories.first(where: { $0.id == selected?.id }), !items.isEmpty {
+                selected = keep
+                selectedChild = keep.children?.first { $0.id == selectedChild?.id }
+            } else if let landing = Category.landing(in: r.categories) {
+                selected = landing.0
+                selectedChild = landing.1
+            } else {
+                selected = nil; selectedChild = nil
+            }
             if filters.isEmpty { seedFilterDefaults() }
             // home 按协议无 page（只回推荐第一批，如半糖 home 恒 50 条），
             // 有分类时首页可续拉：滚到底/页脚走 continueHome 接首分类分页；
             // 无分类的模块 home 即全部，协议无分页入口，hasMore=false 明说边界
             hasMore = !items.isEmpty && selected != nil
             if items.isEmpty, selected != nil, homeSections.isEmpty {
-                // 无推荐条目：优先落名为推荐/首页的分类，没有才首分类
-                if let rec = categories.first(where: {
-                    $0.name.contains("推荐") || $0.name == "首页"
-                }) { selected = rec; selectedChild = nil }
+                // home 无条目：落推荐分类（无推荐才首分类，landing 已选好）；
+                // 落推荐分类时保持 homeMode，推荐 chip 高亮不丢
+                let landingIsRec = (selectedChild ?? selected)?.isRecommendedLanding == true
                 loading = false
-                await loadCategory(reset: true)
+                await loadCategory(reset: true, keepHomeMode: landingIsRec)
                 return
             }
         } catch { if gen == generation { self.error = error.localizedDescription } }
@@ -1079,9 +1087,9 @@ struct ModuleHomeView: View {
     private func dedupe(_ list: [Item]) -> [Item] {
         var seen = Set<String>(); return list.filter { seen.insert($0.id).inserted }
     }
-    private func loadCategory(reset: Bool) async {
+    private func loadCategory(reset: Bool, keepHomeMode: Bool = false) async {
         guard let c = effectiveCategory else { return }
-        if reset { page = 1; generation += 1; homeMode = false }
+        if reset { page = 1; generation += 1; homeMode = keepHomeMode }
         let gen = generation
         loading = true; error = nil
         do {

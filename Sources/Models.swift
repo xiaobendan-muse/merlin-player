@@ -149,6 +149,30 @@ struct SubscriptionRecord: Codable, Identifiable, Hashable {
     }
 }
 
+/// 源落地统一口径（用户定版）：推荐优先、无推荐首分类。
+/// 五类宿主（py/Hamo JS/Rex JS/drpy/猫源）home 都归一成 categories+items，
+/// 落地选择只在壳侧做一处，不靠各源 home 返回顺序（久久网首分类日本无码案）。
+extension Category {
+    var isRecommendedLanding: Bool {
+        let n = name.trimmingCharacters(in: .whitespaces)
+        if n.contains("推荐") || n == "首页" || n == "精选推荐" { return true }
+        let i = id.lowercased()
+        return i == "recommend" || i == "recommended" || i == "home" || i == "index"
+    }
+    /// 返回 (父分类, 子分类?)：顶层推荐优先，其次子分类推荐，最后首分类
+    static func landing(in categories: [Category]) -> (Category, Category?)? {
+        if let top = categories.first(where: { $0.isRecommendedLanding }) {
+            return (top, nil)
+        }
+        for parent in categories {
+            if let child = parent.children?.first(where: { $0.isRecommendedLanding }) {
+                return (parent, child)
+            }
+        }
+        return categories.first.map { ($0, nil) }
+    }
+}
+
 struct Category: Codable, Identifiable, Hashable {
     var id: String
     var name: String
