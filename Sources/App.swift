@@ -732,7 +732,7 @@ struct ModuleHomeView: View {
     @State private var page = 1
     @State private var filters: [String: String] = [:]
     // 筛选默认折叠（片C）：只留折叠条一行，点开才展全部筛选行
-    @State private var filterExpanded = true
+    @State private var filterExpanded = false
     private var filterSummary: String {
         effectiveFilters.compactMap { f -> String? in
             guard let v = filters[f.key], !v.isEmpty,
@@ -781,7 +781,7 @@ struct ModuleHomeView: View {
                                     selectedChild = nil
                                     seedFilterDefaults()
                                     topFilters = []
-                                    filterExpanded = true
+                                    filterExpanded = false
                                     Task { await loadCategory(reset: true) }
                                 }
                             }
@@ -796,14 +796,14 @@ struct ModuleHomeView: View {
                                 chip("全部", active: selectedChild == nil, slideId: "chip-subcat") {
                                     selectedChild = nil
                                     seedFilterDefaults()
-                                    filterExpanded = true
+                                    filterExpanded = false
                                     Task { await loadCategory(reset: true) }
                                 }
                                 ForEach(kids) { c in
                                     chip(c.name, active: selectedChild?.id == c.id, slideId: "chip-subcat") {
                                         selectedChild = c
                                         seedFilterDefaults()
-                                        filterExpanded = true
+                                        filterExpanded = false
                                         Task { await loadCategory(reset: true) }
                                     }
                                 }
