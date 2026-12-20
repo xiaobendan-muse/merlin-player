@@ -202,7 +202,6 @@ struct AetherTrialView: View {
     @State private var timerTick = 0
     @AppStorage("player.infoOverlay") private var infoOverlayOn = false
     @State private var scrubTime: Double? = nil
-    @AppStorage("showShortcuts") private var showShortcuts = false
     @AppStorage("seekSeconds") private var seekSeconds = 10
     // 手势设置（播放设置「手势」区，四内核同键）
     @AppStorage("settings.longPressRate") private var longPressRate = 2.0
@@ -260,9 +259,14 @@ struct AetherTrialView: View {
     init(url: URL, headers: [String: String]) {
         self.url = url
         self.headers = headers
-        // 设置页默认倍速优先（改设置即生效）；未设过才用上次手动倍速
-        let saved = UserDefaults.standard.object(forKey: "settings.defaultRate") as? Double
-            ?? UserDefaults.standard.object(forKey: "aether.rate") as? Double ?? 1
+        // 倍速单键：设置页与播放中改的都是同一键
+        // 倍速单键 settings.defaultRate；旧 aether.rate 是播放中最后选择，首次迁移后删除
+        let legacy = UserDefaults.standard.object(forKey: "aether.rate") as? Double
+        let saved = legacy ?? UserDefaults.standard.object(forKey: "settings.defaultRate") as? Double ?? 1
+        if legacy != nil {
+            UserDefaults.standard.set(saved, forKey: "settings.defaultRate")
+            UserDefaults.standard.removeObject(forKey: "aether.rate")
+        }
         _rate = State(initialValue: Float(saved))
         _fillMode = State(initialValue: PictureMode.loadFill())
         _aspectMode = State(initialValue: PictureMode.loadAspect())
@@ -924,7 +928,7 @@ struct AetherTrialView: View {
                 ForEach([Float(0.5), 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3], id: \.self) { r in
                     Button {
                         rate = r
-                        UserDefaults.standard.set(Double(r), forKey: "aether.rate")
+                        UserDefaults.standard.set(Double(r), forKey: "settings.defaultRate")
                         engine?.setRate(r)
                         setSpeed(false)
                         pokeControls()
@@ -1349,16 +1353,6 @@ struct AetherTrialView: View {
         return lines
     }
 
-    private func infoRow(_ name: String, _ value: String) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 12) {
-            Text(name).font(.subheadline).foregroundStyle(.white.opacity(0.65))
-                .frame(width: 56, alignment: .leading)
-            Text(value).font(.subheadline).foregroundStyle(.white)
-            Spacer()
-        }
-        .padding(12)
-        .background(Color.white.opacity(0.12), in: RoundedRectangle(cornerRadius: AetherTheme.Radius.m))
-    }
 
     private func panelTitle(_ kind: String) -> String {
         switch kind {

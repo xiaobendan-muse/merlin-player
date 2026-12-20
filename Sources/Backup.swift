@@ -57,7 +57,7 @@ enum BackupService {
         "skipIntro.", "skipOutro.", "aether.",
     ]
     private static let defaultExact: Set<String> = [
-        "catBase", "seekSeconds", "controlHide", "showShortcuts",
+        "catBase", "seekSeconds", "controlHide",
     ]
 
     static func makeBackup() -> FengBackup {

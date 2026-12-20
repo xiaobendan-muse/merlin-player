@@ -186,7 +186,6 @@ private struct FSPlayerTrialView: View {
     @State private var selectedSubtitle: Int? = nil
     @State private var selectedExternal: Int? = nil
     @State private var mountedExternal = false
-    @AppStorage("showShortcuts") private var showShortcuts = false
     @AppStorage("seekSeconds") private var seekSeconds = 10
     // 手势设置（播放设置「手势」区，四内核同键）
     @AppStorage("settings.longPressRate") private var longPressRate = 2.0
@@ -204,8 +203,13 @@ private struct FSPlayerTrialView: View {
         self.isLive = isLive; self.startAt = startAt
         self.onClose = onClose; self.onKernel = onKernel
         self.onTime = onTime; self.onPlayingChange = onPlayingChange
-        let saved = UserDefaults.standard.object(forKey: "settings.defaultRate") as? Double
-            ?? UserDefaults.standard.object(forKey: "aether.rate") as? Double ?? 1
+        // 倍速单键 settings.defaultRate；旧 aether.rate 是播放中最后选择，首次迁移后删除
+        let legacy = UserDefaults.standard.object(forKey: "aether.rate") as? Double
+        let saved = legacy ?? UserDefaults.standard.object(forKey: "settings.defaultRate") as? Double ?? 1
+        if legacy != nil {
+            UserDefaults.standard.set(saved, forKey: "settings.defaultRate")
+            UserDefaults.standard.removeObject(forKey: "aether.rate")
+        }
         _rate = State(initialValue: Float(saved))
         _fillMode = State(initialValue: PictureMode.loadFill())
         _aspectMode = State(initialValue: PictureMode.loadAspect())
@@ -647,7 +651,7 @@ private struct FSPlayerTrialView: View {
                 ForEach([Float(0.5), 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3], id: \.self) { r in
                     Button {
                         rate = r
-                        UserDefaults.standard.set(Double(r), forKey: "aether.rate")
+                        UserDefaults.standard.set(Double(r), forKey: "settings.defaultRate")
                         holder.player?.playbackRate = r
                         setSpeed(false)
                         pokeControls()
@@ -887,14 +891,6 @@ private struct FSPlayerTrialView: View {
         }
     }
 
-    private func infoRow(_ label: String, _ value: String) -> some View {
-        HStack(alignment: .top) {
-            Text(label).foregroundStyle(.white.opacity(0.6))
-            Spacer()
-            Text(value).foregroundStyle(.white).multilineTextAlignment(.trailing)
-        }
-        .font(.subheadline)
-    }
 
     private func pill(_ text: String) -> some View {
         Text(text).font(.footnote.bold()).foregroundStyle(.white).lineLimit(1).fixedSize()

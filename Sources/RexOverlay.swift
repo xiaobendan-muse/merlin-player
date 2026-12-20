@@ -17,17 +17,12 @@ struct AirPlayRouteButton: UIViewRepresentable {
 
 struct RexOverlay: View {
     @ObservedObject var coordinator: NativePlayerCoordinator
-    let title: String
     @Binding var kernel: String
     var onClose: () -> Void
     var onFullscreen: () -> Void
-    var onRotate: () -> Void = {}
     var onInteract: () -> Void = {}
     // 面板入口：episodes / variants / danmaku / tracks / info / kernel / skip
     var onPanel: (String) -> Void = { _ in }
-    var hasEpisodes = false
-    var hasVariants = false
-    var variantLabel = "清晰度"
     var onNext: (() -> Void)? = nil
     var onPrev: (() -> Void)? = nil
     // isLive 单一口径：宿主判定传入，不再用 totalTime==0 自判（点播加载期也为 0 会误判直播）
@@ -38,7 +33,6 @@ struct RexOverlay: View {
     @State private var showSpeed = false
     // 拖动进度条时只更新本地预览值，松手才 seek 一次。
     @State private var scrubTime: Double? = nil
-    @AppStorage("showShortcuts") private var showShortcuts = false
     @AppStorage("seekSeconds") private var seekSeconds = 10
 
     var body: some View {
@@ -272,7 +266,7 @@ struct RexOverlay: View {
                     Button {
                         onInteract()
                         coordinator.rate = r
-                        UserDefaults.standard.set(Double(r), forKey: "aether.rate")
+                        UserDefaults.standard.set(Double(r), forKey: SettingsKey.defaultRate)
                         setSpeed(false)
                     } label: {
                         HStack(spacing: 2) {

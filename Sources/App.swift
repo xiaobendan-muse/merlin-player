@@ -46,29 +46,6 @@ enum Theme {
         startPoint: .topLeading, endPoint: .bottomTrailing)
 }
 
-// 来源大卡片统一规格：全宽行卡，图标56+标题+副标题+chevron，模块/猫源/Emby 共用
-struct SourceRowCard<Icon: View>: View {
-    let title: String
-    let subtitle: String
-    @ViewBuilder var icon: Icon
-    var body: some View {
-        HStack(spacing: 14) {
-            icon.frame(width: 56, height: 56)
-                .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.l))
-            VStack(alignment: .leading, spacing: Theme.Space.xs) {
-                Text(title).font(.headline).foregroundStyle(.primary).lineLimit(1)
-                Text(subtitle).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
-            }
-            Spacer(minLength: Theme.Space.s)
-            Image(systemName: "chevron.right")
-                .font(.subheadline.bold()).foregroundStyle(.tertiary)
-        }
-        .padding(Theme.Space.l)
-        .background(Theme.card, in: RoundedRectangle(cornerRadius: Theme.Radius.xl))
-        .overlay(RoundedRectangle(cornerRadius: Theme.Radius.xl).stroke(Theme.separator, lineWidth: 1))
-        .contentShape(Rectangle())
-    }
-}
 
 // 按压反馈：缩放 + 轻触觉。卡片/chip/播放按钮/控制层共用，替代 .plain 无反馈。
 struct PressableButtonStyle: ButtonStyle {
@@ -394,29 +371,6 @@ struct MerlinPlayerApp: App {
 
 // LibraryView（媒体库方块网格 + 文件夹，FEAT-08）已移至 LibraryGrid.swift
 
-struct ModuleCard: View {
-    let module: JSModule
-    var body: some View {
-        SourceRowCard(title: module.name, subtitle: module.subscriptionName.map { "Hamo 模块 · v\(module.version) · \($0)" } ?? "Hamo 模块 · v\(module.version)") {
-            ZStack {
-                RoundedRectangle(cornerRadius: Theme.Radius.l).fill(Theme.gradient)
-                if let icon = module.icon, let url = URL(string: icon) {
-                    AsyncImage(url: url, transaction: Transaction(animation: Theme.Motion.fast)) { phase in
-                        if let img = phase.image {
-                            img.resizable().scaledToFill().transition(.opacity)
-                        } else { Color.clear }
-                    }
-                    .frame(width: 56, height: 56)
-                    .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.l))
-                } else {
-                    Image(systemName: "film.fill")
-                        .font(.title2)
-                        .foregroundStyle(.white)
-                }
-            }
-        }
-    }
-}
 
 struct ImportView: View {
     @EnvironmentObject var store: ModuleStore
@@ -1070,8 +1024,6 @@ struct DetailView: View {
     @State private var loading = true
     @State private var sourceIndex = 0
     @State private var episodeIndex = 0
-    // 模块精选展开态：key=大组|档位子组，展开后该组全量、其余仍精选 3
-    @State private var expandedResourceGroups: Set<String> = []
     @ObservedObject var watchlist = WatchlistStore.shared
     @EnvironmentObject var store: ModuleStore
     @Environment(\.dismiss) private var dismissDetail
@@ -1336,7 +1288,6 @@ struct DetailView: View {
                 ForEach(Array(d.sources.enumerated()), id: \.offset) { idx, source in
                     Button {
                         sourceIndex = idx
-                        expandedResourceGroups = []
                     } label: {
                         Text(source.name.isEmpty ? "线路\(idx + 1)" : source.name)
                             .font(.subheadline.weight(idx == sourceIndex ? .bold : .regular))
@@ -1352,61 +1303,6 @@ struct DetailView: View {
         }
     }
 
-    private func playRow(_ d: DetailResult) -> some View {
-        // 大播放键播当前选中的集（默认恢复上次看到的集），不再恒播第 1 集
-        let selectedNumber = selectedEpisodeNumber(d)
-        // 同集多清晰度全量候选，播放行默认最高画质变体；同画质优先当前选中线路
-        var source: DetailResult.Source?
-        var episode: DetailResult.Episode?
-        var bestRank = Int.max
-        var bestFormat = Int.max
-        var bestSize = -1.0
-        for (idx, candidate) in d.sources.enumerated() {
-            for ep in EpisodeMatcher.matchAll(candidate.episodes, number: selectedNumber) {
-                let rank = QualityBucket.rank(QualityBucket.bucket(candidate.name + " " + ep.name))
-                let format = QualityBucket.formatRank(candidate.name + " " + ep.name)
-                let size = QualityBucket.parseSize(ep.name)
-                if rank < bestRank || (rank == bestRank && format < bestFormat)
-                    || (rank == bestRank && format == bestFormat && size > bestSize)
-                    || (rank == bestRank && format == bestFormat && size == bestSize && idx == sourceIndex) {
-                    bestRank = rank; bestFormat = format; bestSize = size; source = candidate; episode = ep
-                }
-            }
-        }
-        let epCount = d.sources.map { $0.episodes.count }.max() ?? 0
-        let progressDict = UserDefaults.standard.dictionary(forKey: SettingsKey.progress) as? [String: Int] ?? [:]
-        let resumeKey = (source != nil && episode != nil) ? "\(module.id)|\(d.id)|\(source!.id)|\(episode!.id)|\(episode!.name)" : ""
-        let resume = progressDict[resumeKey] ?? 0
-        return HStack(spacing: 12) {
-            if let source, let episode {
-                Button {
-                    if let idx = d.sources.firstIndex(where: { $0.id == source.id }) {
-                        sourceIndex = idx
-                    }
-                    if let ei = source.episodes.firstIndex(where: { $0.id == episode.id }) {
-                        episodeIndex = ei
-                    }
-                    forceInlinePlay = true
-                } label: {
-                    Label(resume > 0 ? "继续播放" : (epCount > 1 ? "播放第 \(selectedNumber) 集" : "播放"),
-                          systemImage: "play.fill")
-                        .font(.headline)
-                        .frame(maxWidth: .infinity).padding(.vertical, 16)
-                        .background(Color.black, in: RoundedRectangle(cornerRadius: Theme.Radius.xl))
-                        .foregroundStyle(.white)
-                }
-                .buttonStyle(PressableButtonStyle())
-            }
-            Button { watchlist.toggleModule(moduleId: module.id, item: item) } label: {
-                Image(systemName: watchlist.containsModule(moduleId: module.id, item: item) || watchlist.contains(d.title) ? "bookmark.fill" : "bookmark")
-                    .font(.title3)
-                    .frame(width: 58, height: 54)
-                    .background(Theme.card, in: RoundedRectangle(cornerRadius: Theme.Radius.xl))
-                    .shadow(color: .black.opacity(0.08), radius: 6, y: 2)
-            }
-            .buttonStyle(PressableButtonStyle())
-        }
-    }
 
     // 选中集号：集名解析优先，无集号按集序；资源按此集号匹配，集数不足的线路跳过不错位
     private func selectedEpisodeNumber(_ d: DetailResult) -> Int {
@@ -1477,7 +1373,6 @@ struct DetailView: View {
                                     sourceIndex = si
                                 }
                                 episodeIndex = i
-                                expandedResourceGroups = []
                                 forceInlinePlay = true
                             } label: {
                                 VStack(alignment: .leading, spacing: 8) {

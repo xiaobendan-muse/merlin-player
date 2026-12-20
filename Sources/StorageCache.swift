@@ -60,7 +60,6 @@ enum StorageService {
         _ = KVStore().clearAllCacheEntries()
         URLCache.shared.removeAllCachedResponses()
         PosterImage.clearCaches()
-        PreloadCache.clearAll()
         let fm = FileManager.default
         let support = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         try? fm.removeItem(at: support.appendingPathComponent("HamoFileCache"))
