@@ -632,9 +632,11 @@ struct FullscreenPlayerChrome<AirPlay: View, Progress: View>: View {
     static func dedupTitle(_ t: String) -> String {
         let parts = t.components(separatedBy: " · ").map {
             $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-        var seen: [String] = []
-        for x in parts where !seen.contains(x) { seen.append(x) }
-        return seen.isEmpty ? t : seen.joined(separator: " · ")
+        // 重复时去掉第一个，只留后面那个
+        if parts.count > 1, Set(parts).count < parts.count {
+            return parts.last ?? t
+        }
+        return parts.isEmpty ? t : parts.joined(separator: " · ")
     }
 
     var body: some View {
