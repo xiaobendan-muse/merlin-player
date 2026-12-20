@@ -2495,6 +2495,16 @@ struct PlaybackSettingsView: View {
 
     var body: some View {
         Form {
+            if show("网盘 115 夸克 百度 UC 阿里 天翼 迅雷 pikpak cookie 登录") {
+                Section("网盘") {
+                    NavigationLink {
+                        NetdiskView()
+                    } label: {
+                        Label("网盘配置中心（115 / 夸克 / 百度等）",
+                              systemImage: "externaldrive.fill")
+                    }
+                }
+            }
             if show("自动播放 下一集 详情小窗 auto") {
                 Section("自动播放") {
                     Toggle("进入详情自动播放（顶部小窗）", isOn: $autoPlayOnDetail)
