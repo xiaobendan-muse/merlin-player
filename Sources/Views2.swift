@@ -1839,8 +1839,11 @@ struct TMDBDetailView: View {
         matching = true
         let title = item.displayTitle
         let year = item.year
+        // 匹配并发限4：全模块齐发含多py子解释器曾闪退，分批降压
+        for chunkStart in stride(from: 0, to: enabled.count, by: 4) {
+        let chunk = Array(enabled[chunkStart..<min(chunkStart + 4, enabled.count)])
         await withTaskGroup(of: (JSModule, DetailResult, Item)?.self) { group in
-            for module in enabled {
+            for module in chunk {
                 group.addTask {
                     let host = ModuleHost(module: module)
                     guard let r: ListResult = try? await host.call(
@@ -1877,6 +1880,7 @@ struct TMDBDetailView: View {
                     matches.append(result)
                 }
             }
+        }
         }
         if gen == matchGen { matching = false }
     }

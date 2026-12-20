@@ -1834,8 +1834,10 @@ struct DetailView: View {
                     && ($0.capabilities == nil || $0.capabilities?.contains("search") == true)
             }
             var out: [(JSModule, [Item])] = []
+            for chunkStart in stride(from: 0, to: modules.count, by: 4) {
+            let chunk = Array(modules[chunkStart..<min(chunkStart + 4, modules.count)])
             await withTaskGroup(of: (JSModule, [Item])?.self) { group in
-                for m in modules {
+                for m in chunk {
                     group.addTask {
                         let host = ModuleHost(module: m)
                         guard let r: ListResult = try? await host.call(
@@ -1845,6 +1847,7 @@ struct DetailView: View {
                     }
                 }
                 for await v in group { if let v { out.append(v) } }
+            }
             }
             matchResults = out.sorted { $0.0.name < $1.0.name }
             matchLoading = false
