@@ -3297,10 +3297,7 @@ struct DirectPlayerPage: View {
             || (!isLive && autoRouteEligible && autoFSURL != nil && autoFSURL == activeURL
                 && fsFailedURL != activeURL)
     }
-    private var probePending: Bool {
-        // 直播不挡预探（FLV 直播本就不路由重封装）
-        !isLive && autoRouteEligible && validURL != nil && probeDoneURL != activeURL
-    }
+    private var probePending: Bool { false }  // 探测并行不挡起播
     private var activeURL: String { currentURL ?? urlString }
     private var activeVariantLabels: [String] {
         if let currentVariantLabels { return currentVariantLabels }
@@ -3656,7 +3653,7 @@ struct DirectPlayerPage: View {
             if let size = r.videoSize {
                 OrientationResolver.autoRotateIfEnabled(videoSize: size, isLive: isLive)
             }
-            if r.useRemux { autoFSURL = target }
+            if r.useRemux && aetherTime < 2 { autoFSURL = target }
             probeDoneURL = target
         }
     }

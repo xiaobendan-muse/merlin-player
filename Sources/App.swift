@@ -1944,9 +1944,8 @@ struct PlayerPage: View {
             || (!isLiveStream && resolved?.audio != nil && kernel != "avplayer")
     }
     private var probePending: Bool {
-        // 直播不挡预探（FLV 直播本就不路由重封装）；分离音轨已强制重封装也不探
-        !isLiveStream && resolved?.audio == nil && autoRouteEligible
-            && currentURL != nil && probeDoneURL != currentURL?.absoluteString
+        // 探测与起播并行：默认直达内核，探测后台跑，怪流且未起播才切 FS
+        false
     }
     private var isLiveStream: Bool {
         // 任一信号命中即直播：模块 type 自报 live，或标题/集名/线路名含「直播」。
@@ -2157,7 +2156,7 @@ struct PlayerPage: View {
                     if let size = r.videoSize {
                         OrientationResolver.autoRotateIfEnabled(videoSize: size, isLive: isLiveStream)
                     }
-                    if r.useRemux { autoFSURL = url.absoluteString }
+                    if r.useRemux && aetherTime < 2 { autoFSURL = url.absoluteString }
                     probeDoneURL = url.absoluteString
                 }
         )
