@@ -158,8 +158,7 @@ private struct FSPlayerTrialView: View {
     // 设置面板：竖屏底部弹屏（sheet 盖详情下半屏，照映匣）、横屏右侧栏
     @State private var showSettingsSheet = false
     @State private var settingsPage: String? = nil
-    @State private var sleepMinutes: Int? = nil
-    @State private var sleepTask: Task<Void, Never>? = nil
+    @State private var timerTick = 0
     @State private var scrubTime: Double? = nil
     @State private var scrubbing = false
     @State private var seekHintText: String? = nil
@@ -250,7 +249,6 @@ private struct FSPlayerTrialView: View {
             }
         }
         .onDisappear {
-            sleepTask?.cancel(); sleepTask = nil
             hideTask?.cancel()
             // PiP 活跃时保留播放器（静态持有），其余退出即停，防退页双播/后台出声
             if holder.player?.isPictureInPictureActive == true && !closedExplicitly {
@@ -261,6 +259,18 @@ private struct FSPlayerTrialView: View {
             }
         }
         .task { await pollLoop() }
+        .task {
+            while !Task.isCancelled {
+                checkSleepTimer()
+                NowPlayingBridge.post(title: title, pos: pos, dur: dur,
+                                      playing: playing, rate: rate)
+                timerTick += 1
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NowPlayingBridge.commandName)) { note in
+            handleRemoteCommand(note.userInfo)
+        }
         .onReceive(NotificationCenter.default.publisher(
             for: Notification.Name(rawValue: NSNotification.Name.FSPlayerDidFinish.rawValue))) { note in
             handleFinish(note)
@@ -741,6 +751,15 @@ private struct FSPlayerTrialView: View {
                 }
             }
         case "skip":
+            let showKey = title.components(separatedBy: "·").first?
+                .trimmingCharacters(in: .whitespaces) ?? title
+            let introMark = UserDefaults.standard.integer(forKey: "skipIntro." + showKey)
+            if introMark > 0 {
+                Button("立即跳过片头（跳到 \(introMark / 60):\(String(format: "%02d", introMark % 60))）") {
+                    seek(to: Double(introMark))
+                    closePanel()
+                }.foregroundStyle(.white)
+            }
             Button("片头（记当前帧）") { onMarkIntro?(pos); closePanel() }
                 .foregroundStyle(.white)
             Button("片尾（记当前帧）") { onMarkOutro?(max(dur - pos, 0)); closePanel() }
@@ -810,29 +829,30 @@ private struct FSPlayerTrialView: View {
     }
 
     private var infoPanel: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            infoRow("标题", title)
-            infoRow("内核", "FSPlayer")
-            if variantLabels.count > 1 {
-                infoRow("清晰度", variantLabels.indices.contains(currentVariant) ? variantLabels[currentVariant] : "-")
-            }
-            if !episodeNames.isEmpty {
-                infoRow("选集", "\(currentEpisode + 1) / \(episodeNames.count)")
-            }
-            if videoSize.width > 0 {
-                infoRow("分辨率", "\(Int(videoSize.width))×\(Int(videoSize.height))")
-            }
-            if let m = holder.player?.monitor {
-                if let v = m.vcodec, !v.isEmpty { infoRow("视频编码", v) }
-                if let a = m.acodec, !a.isEmpty { infoRow("音频编码", a) }
-                if m.bitrate > 0 { infoRow("码率", String(format: "%.1f Mbps", Double(m.bitrate) / 1_000_000)) }
-            }
-            if let p = holder.player, p.currentDownloadSpeed() > 0 {
-                infoRow("下载速度", String(format: "%.1f MB/s", Double(p.currentDownloadSpeed()) / 1_048_576))
-            }
-            infoRow("弹幕", danmakuOn ? "开（\(danmakuCount) 条）" : "关")
-            infoRow("形态", isLive ? "直播" : "点播")
+        var rows: [PlaybackInfoRowData] = [.init(name: "标题", value: title)]
+        if let m = holder.player?.monitor {
+            if let v = m.vcodec, !v.isEmpty { rows.append(.init(name: "视频编码", value: v)) }
         }
+        if let v = PlaybackInfoFormat.resolution(videoSize) {
+            rows.append(.init(name: "分辨率", value: v))
+        }
+        if let m = holder.player?.monitor {
+            if let a = m.acodec, !a.isEmpty { rows.append(.init(name: "音频编码", value: a)) }
+            if let v = PlaybackInfoFormat.bitrate(Double(m.bitrate)) {
+                rows.append(.init(name: "码率", value: v))
+            }
+        }
+        if let p = holder.player,
+           let v = PlaybackInfoFormat.speed(Double(p.currentDownloadSpeed())) {
+            rows.append(.init(name: "下载速度", value: v))
+        }
+        if variantLabels.count > 1, variantLabels.indices.contains(currentVariant) {
+            rows.append(.init(name: "清晰度", value: variantLabels[currentVariant]))
+        }
+        if !episodeNames.isEmpty {
+            rows.append(.init(name: "选集", value: "\(currentEpisode + 1) / \(episodeNames.count)"))
+        }
+        return PlaybackInfoRows(rows: rows)
     }
 
     private func panelRow(_ label: String, selected: Bool, action: @escaping () -> Void) -> some View {
@@ -1184,6 +1204,7 @@ private struct FSPlayerTrialView: View {
     }
 
     private var settingsPanel: some View {
+        _ = timerTick
         let showKey = title.components(separatedBy: "·").first?
             .trimmingCharacters(in: .whitespaces) ?? title
         let skipSet = UserDefaults.standard.integer(forKey: "skipIntro." + showKey) > 0
@@ -1208,7 +1229,8 @@ private struct FSPlayerTrialView: View {
                 danmakuText: (onOpenDanmakuPanel != nil || onToggleDanmaku != nil)
                     ? (danmakuOn ? "开" : "关") : nil,
                 skipText: isLive ? nil : (skipSet ? "已设置" : "未设置"),
-                timerMinutes: sleepMinutes,
+                timerMode: SleepTimerStore.mode,
+                timerText: SleepTimerStore.text,
                 hasEpisodes: !episodeNames.isEmpty && !isLive,
                 episodeText: episodeNames.isEmpty ? "" : "\(currentEpisode + 1) / \(episodeNames.count)",
                 hasNext: onNext != nil && !isLive,
@@ -1256,22 +1278,43 @@ private struct FSPlayerTrialView: View {
         }
     }
 
-    private func setSleepTimer(_ minutes: Int?) {
-        sleepTask?.cancel(); sleepTask = nil
-        sleepMinutes = minutes
-        guard let minutes else { return }
-        sleepTask = Task { @MainActor in
-            try? await Task.sleep(nanoseconds: UInt64(minutes) * 60 * 1_000_000_000)
-            if !Task.isCancelled {
-                wantsPlayback = false
-                holder.player?.pause()
-                playing = false
-                onPlayingChange(false)
-                sleepMinutes = nil
-                NotificationCenter.default.post(
-                    name: Notification.Name("MerlinToast"),
-                    object: "定时关闭：已暂停播放")
-            }
+    private func setSleepTimer(_ mode: Int) {
+        SleepTimerStore.set(mode)
+        timerTick += 1
+    }
+
+    private func pauseForSleepTimer() {
+        wantsPlayback = false
+        holder.player?.pause()
+        playing = false
+        onPlayingChange(false)
+    }
+
+    private func checkSleepTimer() {
+        let due = SleepTimerStore.expired
+            || (!isLive && SleepTimerStore.episodeShouldStop(pos: pos, dur: dur))
+        guard due, SleepTimerStore.mode != 0 else { return }
+        SleepTimerStore.clear()
+        pauseForSleepTimer()
+        NotificationCenter.default.post(
+            name: Notification.Name("MerlinToast"),
+            object: "定时关闭：已暂停播放")
+    }
+
+    private func handleRemoteCommand(_ info: [AnyHashable: Any]?) {
+        switch info?["command"] as? String {
+        case "play":
+            wantsPlayback = true; holder.player?.play(); playing = true; onPlayingChange(true)
+        case "pause": pauseForSleepTimer()
+        case "toggle":
+            if playing { pauseForSleepTimer() }
+            else { wantsPlayback = true; holder.player?.play(); playing = true; onPlayingChange(true) }
+        case "forward": seek(to: pos + 15)
+        case "backward": seek(to: max(0, pos - 15))
+        case "seek": seek(to: info?["value"] as? Double ?? 0)
+        case "next": onNext?()
+        case "prev": onPrev?()
+        default: break
         }
     }
 

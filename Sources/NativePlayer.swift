@@ -305,6 +305,35 @@ final class NativePlayerCoordinator: NSObject, ObservableObject, AVPictureInPict
         }
     }
 
+    // 播放信息真数据：当前 item 轨格式描述直读，探不到回 nil 不编
+    var videoCodec: String? { codecName(for: .video) }
+    var audioCodec: String? { codecName(for: .audio) }
+    var frameRate: Double? {
+        guard let track = player.currentItem?.asset.tracks(withMediaType: .video).first,
+              track.nominalFrameRate > 0 else { return nil }
+        return Double(track.nominalFrameRate)
+    }
+    var audioFormatText: String? {
+        guard let track = player.currentItem?.asset.tracks(withMediaType: .audio).first,
+              let desc = track.formatDescriptions.first,
+              let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(desc as! CMAudioFormatDescription)?.pointee
+        else { return nil }
+        var parts: [String] = []
+        if asbd.mSampleRate > 0 { parts.append(String(format: "%.1f kHz", asbd.mSampleRate / 1000)) }
+        if asbd.mChannelsPerFrame > 0 { parts.append("\(asbd.mChannelsPerFrame) 声道") }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+    private func codecName(for media: AVMediaType) -> String? {
+        guard let track = player.currentItem?.asset.tracks(withMediaType: media).first,
+              let desc = track.formatDescriptions.first else { return nil }
+        let type = CMFormatDescriptionGetMediaSubType(desc as! CMFormatDescription)
+        let chars = [24, 16, 8, 0].map { Character(UnicodeScalar(UInt8((type >> $0) & 0xff))) }
+        let raw = String(chars).trimmingCharacters(in: .whitespaces)
+        let names = ["avc1": "H.264", "hvc1": "HEVC", "hev1": "HEVC", "mp4a": "AAC",
+                     "ac-3": "AC-3", "ec-3": "E-AC-3", "vp09": "VP9", "av01": "AV1"]
+        return names[raw] ?? (raw.isEmpty ? nil : raw)
+    }
+
     func play() {
         wantsPlayback = true
         // 死 item 点播放真重建（旧版只 playImmediately，failed item 永远无响应静默死）

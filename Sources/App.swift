@@ -376,7 +376,7 @@ struct MerlinPlayerApp: App {
     var body: some Scene {
         WindowGroup {
             RootView()
-                .task { CatNode.shared.startIfDownloaded() }
+                .task { NowPlayingCenter.shared.install(); CatNode.shared.startIfDownloaded() }
                 .environmentObject(store)
                 .environmentObject(embyStore)
         }
@@ -1905,6 +1905,9 @@ struct PlayerPage: View {
         .toolbar(.hidden, for: .tabBar)
         .toolbar(.hidden, for: .navigationBar)
         .task {
+            if let poster = (detail.poster?.isEmpty == false ? detail.poster : sourceItem?.poster) {
+                UserDefaults.standard.set(poster, forKey: "nowPlaying.artworkURL")
+            }
             HistoryStore.shared.record(id: "\(module.id)|\(detail.id)",
                                        title: "\(detail.title) · \(episode.name)",
                                        poster: (detail.poster?.isEmpty == false ? detail.poster : sourceItem?.poster),

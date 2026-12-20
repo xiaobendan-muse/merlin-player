@@ -3770,6 +3770,9 @@ struct DirectPlayerPage: View {
     func recordHistory(ep: Int) {
         guard let historyId, !progressKey.isEmpty else { return }
         historyRecordedEp = ep
+        if let historyPoster, !historyPoster.isEmpty {
+            UserDefaults.standard.set(historyPoster, forKey: "nowPlaying.artworkURL")
+        }
         HistoryStore.shared.record(id: historyId, title: historyTitle ?? title,
                                    poster: historyPoster, progressKey: "\(progressKey)|\(ep)",
                                    moduleId: historyModuleId, itemId: historyItemId, itemRef: historyItemRef)
@@ -4059,8 +4062,7 @@ struct MerlinPlayerView: View {
     // 设置面板：竖屏底部弹屏（sheet 盖详情下半屏，照映匣）、横屏右侧栏 panel="settings"
     @State private var showSettingsSheet = false
     @State private var settingsPage: String? = nil
-    @State private var sleepMinutes: Int? = nil
-    @State private var sleepTask: Task<Void, Never>? = nil
+    @State private var timerTick = 0
     @State private var speedOpen = false
     // 手势设置（播放设置「手势」区，四内核同键）
     @AppStorage(SettingsKey.longPressRate) private var longPressRate = 2.0
@@ -4073,14 +4075,21 @@ struct MerlinPlayerView: View {
     var body: some View {
         playerContent
             .playerOrientation(isLive: isLive)
-            // 不要灵动岛波纹：清掉 Now Playing 信息，只留画中画小窗
+            // 全局定时自查 + 锁屏 Now Playing 上报（照映匣，四内核同貌）
             .task {
                 while !Task.isCancelled {
-                    if MPNowPlayingInfoCenter.default().nowPlayingInfo != nil {
-                        MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
-                    }
-                    try? await Task.sleep(nanoseconds: 2_000_000_000)
+                    checkSleepTimer()
+                    NowPlayingBridge.post(title: title,
+                                          pos: Double(coordinator.currentTime),
+                                          dur: Double(coordinator.totalTime),
+                                          playing: !coordinator.isPaused,
+                                          rate: coordinator.rate)
+                    timerTick += 1
+                    try? await Task.sleep(nanoseconds: 1_000_000_000)
                 }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: NowPlayingBridge.commandName)) { note in
+                handleRemoteCommand(note.userInfo)
             }
     }
 
@@ -4420,7 +4429,6 @@ struct MerlinPlayerView: View {
         }
         .onDisappear {
             endLongPress()
-            sleepTask?.cancel(); sleepTask = nil
             skipTask?.cancel(); skipTask = nil
             hideTask?.cancel(); hideTask = nil
             if !isLive, !progressKey.isEmpty,
@@ -4483,6 +4491,7 @@ struct MerlinPlayerView: View {
     }
 
     private var settingsPanel: some View {
+        _ = timerTick
         let showKey = title.components(separatedBy: "·").first?
             .trimmingCharacters(in: .whitespaces) ?? title
         let skipSet = UserDefaults.standard.integer(forKey: "skipIntro." + showKey) > 0
@@ -4498,7 +4507,8 @@ struct MerlinPlayerView: View {
                 subtitleText: coordinator.selectedOption(.legible)?.displayName ?? "关",
                 danmakuText: danmakuInfoText,
                 skipText: isLive ? nil : (skipSet ? "已设置" : "未设置"),
-                timerMinutes: sleepMinutes,
+                timerMode: SleepTimerStore.mode,
+                timerText: SleepTimerStore.text,
                 hasEpisodes: !episodeNames.isEmpty && !isLive,
                 episodeText: episodeNames.isEmpty ? "" : "\(currentEpisode + 1) / \(episodeNames.count)",
                 hasNext: onNext != nil && !isLive,
@@ -4547,19 +4557,35 @@ struct MerlinPlayerView: View {
         }
     }
 
-    private func setSleepTimer(_ minutes: Int?) {
-        sleepTask?.cancel(); sleepTask = nil
-        sleepMinutes = minutes
-        guard let minutes else { return }
-        sleepTask = Task {
-            try? await Task.sleep(nanoseconds: UInt64(minutes) * 60 * 1_000_000_000)
-            if !Task.isCancelled {
-                coordinator.pause()
-                sleepMinutes = nil
-                NotificationCenter.default.post(
-                    name: Notification.Name("MerlinToast"),
-                    object: "定时关闭：已暂停播放")
-            }
+    private func setSleepTimer(_ mode: Int) {
+        SleepTimerStore.set(mode)
+        timerTick += 1
+    }
+
+    // 全局定时：截止时间存 UserDefaults，切集/切内核新视图照样自查到时暂停
+    private func checkSleepTimer() {
+        let due = SleepTimerStore.expired
+            || (!isLive && SleepTimerStore.episodeShouldStop(
+                pos: Double(coordinator.currentTime), dur: Double(coordinator.totalTime)))
+        guard due, SleepTimerStore.mode != 0 else { return }
+        SleepTimerStore.clear()
+        coordinator.pause()
+        NotificationCenter.default.post(
+            name: Notification.Name("MerlinToast"),
+            object: "定时关闭：已暂停播放")
+    }
+
+    private func handleRemoteCommand(_ info: [AnyHashable: Any]?) {
+        switch info?["command"] as? String {
+        case "play": coordinator.play()
+        case "pause": coordinator.pause()
+        case "toggle": coordinator.isPaused ? coordinator.play() : coordinator.pause()
+        case "forward": coordinator.seek(time: TimeInterval(coordinator.currentTime + 15))
+        case "backward": coordinator.seek(time: TimeInterval(max(0, coordinator.currentTime - 15)))
+        case "seek": coordinator.seek(time: info?["value"] as? Double ?? 0)
+        case "next": onNext?()
+        case "prev": onPrev?()
+        default: break
         }
     }
 
@@ -4680,6 +4706,14 @@ struct MerlinPlayerView: View {
                             }
                         case "skip":
                             let showKey = title.components(separatedBy: "·").first?.trimmingCharacters(in: .whitespaces) ?? title
+                            let introMark = UserDefaults.standard.integer(forKey: "skipIntro." + showKey)
+                            if introMark > 0 {
+                                Button("立即跳过片头（跳到 \(fmt(introMark))）") {
+                                    coordinator.seek(time: TimeInterval(introMark))
+                                    skippedIntro = true
+                                    closePanel()
+                                }.foregroundStyle(.white)
+                            }
                             Button("片头（记当前帧）") {
                                 UserDefaults.standard.set(coordinator.currentTime, forKey: "skipIntro." + showKey)
                                 closePanel()
@@ -4708,18 +4742,26 @@ struct MerlinPlayerView: View {
     }
 
     private var infoPanel: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            infoRow("标题", title)
-            infoRow("内核", kernel == "auto" ? "自动" : kernel == "aether" ? "Aether" : kernel == "fsplayer" ? "FSPlayer" : kernel == "remux" ? "封装" : kernel == "avplayer" ? "系统原生" : (kernel.isEmpty ? "内核" : kernel))
-            if variantLabels.count > 1 {
-                infoRow("清晰度", variantLabels.indices.contains(currentVariant) ? variantLabels[currentVariant] : "-")
-            }
-            if !episodeNames.isEmpty {
-                infoRow("选集", "\(currentEpisode + 1) / \(episodeNames.count)")
-            }
-            infoRow("弹幕", danmakuInfoText)
-            infoRow("形态", isLive ? "直播" : "点播")
+        var rows: [PlaybackInfoRowData] = [PlaybackInfoRowData(name: "标题", value: title)]
+        if let v = coordinator.videoCodec { rows.append(.init(name: "视频编码", value: v)) }
+        if let v = PlaybackInfoFormat.resolution(coordinator.naturalSize) {
+            rows.append(.init(name: "分辨率", value: v))
         }
+        if let fps = coordinator.frameRate {
+            rows.append(.init(name: "帧率", value: String(format: "%.0f fps", fps)))
+        }
+        if let v = coordinator.audioCodec { rows.append(.init(name: "音频编码", value: v)) }
+        if let v = coordinator.audioFormatText { rows.append(.init(name: "音频格式", value: v)) }
+        if let v = PlaybackInfoFormat.bitrate(coordinator.videoBitrate) {
+            rows.append(.init(name: "码率", value: v))
+        }
+        if variantLabels.count > 1, variantLabels.indices.contains(currentVariant) {
+            rows.append(.init(name: "清晰度", value: variantLabels[currentVariant]))
+        }
+        if !episodeNames.isEmpty {
+            rows.append(.init(name: "选集", "\(currentEpisode + 1) / \(episodeNames.count)"))
+        }
+        return PlaybackInfoRows(rows: rows)
     }
 
     private func infoRow(_ name: String, _ value: String) -> some View {

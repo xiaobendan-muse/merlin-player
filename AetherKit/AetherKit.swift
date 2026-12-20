@@ -199,8 +199,7 @@ struct AetherTrialView: View {
     // 设置面板：竖屏底部弹屏（sheet 盖详情下半屏，照映匣）、横屏右侧栏
     @State private var showSettingsSheet = false
     @State private var settingsPage: String? = nil
-    @State private var sleepMinutes: Int? = nil
-    @State private var sleepTask: Task<Void, Never>? = nil
+    @State private var timerTick = 0
     @State private var scrubTime: Double? = nil
     @AppStorage("showShortcuts") private var showShortcuts = false
     @AppStorage("seekSeconds") private var seekSeconds = 10
@@ -487,7 +486,6 @@ struct AetherTrialView: View {
             scheduleHide()
         }
         .onDisappear {
-            sleepTask?.cancel(); sleepTask = nil
             resumeTask?.cancel(); resumeTask = nil
             networkMonitor.stop()
             hideTask?.cancel()
@@ -518,6 +516,18 @@ struct AetherTrialView: View {
         }
         .task(id: url.absoluteString + "|\(loadAttempt)") { await loadCurrent() }
         .task(id: url) { await pollLoop() }
+        .task {
+            while !Task.isCancelled {
+                checkSleepTimer()
+                NowPlayingBridge.post(title: title, pos: pos, dur: dur,
+                                      playing: playing, rate: rate)
+                timerTick += 1
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NowPlayingBridge.commandName)) { note in
+            handleRemoteCommand(note.userInfo)
+        }
         .onChange(of: scenePhase) { phase in
             // BUG-21：切后台/锁屏快照，回前台按意图续播原位置
             switch phase {
@@ -950,6 +960,7 @@ struct AetherTrialView: View {
     }
 
     private var settingsPanel: some View {
+        _ = timerTick
         let showKey = title.components(separatedBy: "·").first?
             .trimmingCharacters(in: .whitespaces) ?? title
         let skipSet = UserDefaults.standard.integer(forKey: "skipIntro." + showKey) > 0
@@ -968,7 +979,8 @@ struct AetherTrialView: View {
                 danmakuText: (onOpenDanmakuPanel != nil || onToggleDanmaku != nil)
                     ? (danmakuOn ? "开" : "关") : nil,
                 skipText: isLive ? nil : (skipSet ? "已设置" : "未设置"),
-                timerMinutes: sleepMinutes,
+                timerMode: SleepTimerStore.mode,
+                timerText: SleepTimerStore.text,
                 hasEpisodes: !episodeNames.isEmpty && !isLive,
                 episodeText: episodeNames.isEmpty ? "" : "\(currentEpisode + 1) / \(episodeNames.count)",
                 hasNext: onNext != nil && !isLive,
@@ -1016,22 +1028,42 @@ struct AetherTrialView: View {
         }
     }
 
-    @MainActor private func setSleepTimer(_ minutes: Int?) {
-        sleepTask?.cancel(); sleepTask = nil
-        sleepMinutes = minutes
-        guard let minutes else { return }
-        sleepTask = Task { @MainActor in
-            try? await Task.sleep(nanoseconds: UInt64(minutes) * 60 * 1_000_000_000)
-            if !Task.isCancelled {
-                wantsPlayback = false
-                resumeTask?.cancel()
-                engine?.pause()
-                playing = false
-                sleepMinutes = nil
-                NotificationCenter.default.post(
-                    name: Notification.Name("MerlinToast"),
-                    object: "定时关闭：已暂停播放")
-            }
+    @MainActor private func setSleepTimer(_ mode: Int) {
+        SleepTimerStore.set(mode)
+        timerTick += 1
+    }
+
+    @MainActor private func pauseForSleepTimer() {
+        wantsPlayback = false
+        resumeTask?.cancel()
+        engine?.pause()
+        playing = false
+    }
+
+    private func checkSleepTimer() {
+        let due = SleepTimerStore.expired
+            || (!isLive && SleepTimerStore.episodeShouldStop(pos: pos, dur: dur))
+        guard due, SleepTimerStore.mode != 0 else { return }
+        SleepTimerStore.clear()
+        pauseForSleepTimer()
+        NotificationCenter.default.post(
+            name: Notification.Name("MerlinToast"),
+            object: "定时关闭：已暂停播放")
+    }
+
+    private func handleRemoteCommand(_ info: [AnyHashable: Any]?) {
+        switch info?["command"] as? String {
+        case "play": wantsPlayback = true; engine?.play(); playing = true
+        case "pause": pauseForSleepTimer()
+        case "toggle":
+            if playing { pauseForSleepTimer() }
+            else { wantsPlayback = true; engine?.play(); playing = true }
+        case "forward": Task { await engine?.seek(to: pos + 15) }
+        case "backward": Task { await engine?.seek(to: max(0, pos - 15)) }
+        case "seek": Task { await engine?.seek(to: info?["value"] as? Double ?? 0) }
+        case "next": onNext?()
+        case "prev": onPrev?()
+        default: break
         }
     }
 
@@ -1107,6 +1139,15 @@ struct AetherTrialView: View {
                                 }
                             }
                         case "skip":
+                            let showKey = title.components(separatedBy: "·").first?
+                                .trimmingCharacters(in: .whitespaces) ?? title
+                            let introMark = UserDefaults.standard.integer(forKey: "skipIntro." + showKey)
+                            if introMark > 0 {
+                                Button("立即跳过片头（跳到 \(introMark / 60):\(String(format: "%02d", introMark % 60))）") {
+                                    Task { await engine?.seek(to: Double(introMark)) }
+                                    closePanel()
+                                }.foregroundStyle(.white)
+                            }
                             Button("片头（记当前帧）") { onMarkIntro?(pos); closePanel() }
                                 .foregroundStyle(.white)
                             Button("片尾（记当前帧）") { onMarkOutro?(max(dur - pos, 0)); closePanel() }
@@ -1124,16 +1165,7 @@ struct AetherTrialView: View {
                             Text("字号/搜索/导入在宿主弹幕面板；本页开关与宿主同状态。")
                                 .font(.caption).foregroundStyle(.white.opacity(0.6))
                         default: // info
-                            infoRow("标题", title)
-                            infoRow("内核", kernelLabel)
-                            if variantLabels.count > 1 {
-                                infoRow("清晰度", variantLabels.indices.contains(currentVariant) ? variantLabels[currentVariant] : "-")
-                            }
-                            if !episodeNames.isEmpty {
-                                infoRow("选集", "\(currentEpisode + 1) / \(episodeNames.count)")
-                            }
-                            infoRow("弹幕", danmakuOn ? "开（\(danmakuCount) 条）" : "关")
-            infoRow("形态", isLive ? "直播" : "点播")
+                            PlaybackInfoRows(rows: playbackInfoRows)
         }
     }
 
@@ -1275,6 +1307,32 @@ struct AetherTrialView: View {
             .background(selected ? AetherTheme.accent : Color.white.opacity(0.12),
                         in: RoundedRectangle(cornerRadius: AetherTheme.Radius.m))
         }
+    }
+
+    private var playbackInfoRows: [PlaybackInfoRowData] {
+        var rows: [PlaybackInfoRowData] = [.init(name: "标题", value: title)]
+        if let v = PlaybackInfoFormat.resolution(videoSize) {
+            rows.append(.init(name: "分辨率", value: v))
+        }
+        if let engine {
+            let activeAudio = audioMirrorSet ? audioMirror : engine.activeAudioTrackIndex
+            if let track = engine.audioTracks.first(where: { $0.id == activeAudio }) {
+                if !track.codec.isEmpty { rows.append(.init(name: "音频编码", value: track.codec)) }
+                if track.channels > 0 { rows.append(.init(name: "声道", value: "\(track.channels) 声道")) }
+                rows.append(.init(name: "音轨", value: trackLabel(track)))
+            }
+            let activeSub = subtitleMirrorSet ? subtitleMirror : engine.activeSubtitleTrackIndex
+            if let track = engine.subtitleTracks.first(where: { $0.id == activeSub }) {
+                rows.append(.init(name: "字幕轨", value: trackLabel(track)))
+            }
+        }
+        if variantLabels.count > 1, variantLabels.indices.contains(currentVariant) {
+            rows.append(.init(name: "清晰度", value: variantLabels[currentVariant]))
+        }
+        if !episodeNames.isEmpty {
+            rows.append(.init(name: "选集", value: "\(currentEpisode + 1) / \(episodeNames.count)"))
+        }
+        return rows
     }
 
     private func infoRow(_ name: String, _ value: String) -> some View {

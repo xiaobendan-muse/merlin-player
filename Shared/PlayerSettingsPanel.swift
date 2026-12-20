@@ -47,7 +47,8 @@ struct PlayerSettingsState {
     var subtitleText: String        // 字幕行状态：关 / 轨名
     var danmakuText: String?        // nil 不显示弹幕行
     var skipText: String?           // nil 不显示（直播）；未设置 / 已设置
-    var timerMinutes: Int?          // nil 未开
+    var timerMode: Int              // 0 关 / -1 播完本集 / >0 分钟（全局单例口径）
+    var timerText: String           // 定时瓷砖回显：定时关闭 / 剩 X 分 / 播完本集
     var hasEpisodes: Bool
     var episodeText: String
     var hasNext: Bool
@@ -58,7 +59,7 @@ struct PlayerSettingsState {
 struct PlayerSettingsActions {
     var setFillMode: (Int) -> Void
     var setAspectMode: (Int) -> Void
-    var setTimer: (Int?) -> Void
+    var setTimer: (Int) -> Void     // 0 关 / -1 播完本集 / >0 分钟
     // 宿主弹幕面板入口；nil 时弹幕行进本面板 danmaku 子页（开关）
     var openDanmaku: (() -> Void)? = nil
     var next: (() -> Void)? = nil
@@ -153,8 +154,8 @@ struct PlayerSettingsPanel<Subpage: View>: View {
                      selected: state.aspectMode != 0) {
                     actions.setAspectMode((state.aspectMode + 1) % 3)
                 }
-                tile(icon: "moon.fill", tint: .cyan, label: "定时关闭",
-                     selected: state.timerMinutes != nil) { go("timer") }
+                tile(icon: "moon.fill", tint: .cyan, label: state.timerText,
+                     selected: state.timerMode != 0) { go("timer") }
                 tile(icon: "info.circle.fill", tint: .blue, label: "视频信息",
                      selected: false) { go("info") }
                 if state.hasEpisodes {
@@ -265,20 +266,24 @@ struct PlayerSettingsPanel<Subpage: View>: View {
         switch page {
         case "timer":
             VStack(spacing: 0) {
-                checkRow("关闭", selected: state.timerMinutes == nil) {
-                    actions.setTimer(nil)
+                checkRow("关闭", selected: state.timerMode == 0) {
+                    actions.setTimer(0)
+                }
+                divider
+                checkRow("播完本集后暂停", selected: state.timerMode == -1) {
+                    actions.setTimer(-1)
                 }
                 ForEach([15, 30, 45, 60], id: \.self) { minutes in
                     divider
                     checkRow("\(minutes) 分钟后暂停",
-                             selected: state.timerMinutes == minutes) {
+                             selected: state.timerMode == minutes) {
                         actions.setTimer(minutes)
                     }
                 }
             }
             .background(Color.white.opacity(0.12),
                         in: RoundedRectangle(cornerRadius: 20))
-            Text("到时自动暂停播放；切集/切内核后定时失效，需重新设置。")
+            Text("到时自动暂停播放；跨集、跨内核都有效。当前：\(state.timerText)。")
                 .font(.caption).foregroundStyle(.white.opacity(0.55))
         case "aspect":
             VStack(spacing: 0) {
@@ -319,5 +324,110 @@ struct PlayerSettingsPanel<Subpage: View>: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+    }
+}
+
+// MARK: - 全局定时关闭（照映匣 SleepTimer 行为）
+// 本文件编进三个 target 各一份，单例靠 UserDefaults 存档位+截止时间共享：
+// 任一内核设的定时，切集/切内核后新视图每秒自查同一截止时间，到时暂停。
+// 档位：0 关 / -1 播完本集 / >0 分钟。
+enum SleepTimerStore {
+    private static let modeKey = "sleepTimer.mode"
+    private static let deadlineKey = "sleepTimer.deadline"
+    static var mode: Int { UserDefaults.standard.integer(forKey: modeKey) }
+    static func set(_ mode: Int) {
+        UserDefaults.standard.set(mode, forKey: modeKey)
+        if mode > 0 {
+            UserDefaults.standard.set(Date().timeIntervalSince1970 + Double(mode) * 60,
+                                      forKey: deadlineKey)
+        } else {
+            UserDefaults.standard.removeObject(forKey: deadlineKey)
+        }
+    }
+    static func clear() { set(0) }
+    static var remaining: TimeInterval? {
+        guard mode > 0 else { return nil }
+        let deadline = UserDefaults.standard.double(forKey: deadlineKey)
+        guard deadline > 0 else { return nil }
+        return deadline - Date().timeIntervalSince1970
+    }
+    static var expired: Bool { (remaining ?? 1) <= 0 }
+    // 播完本集：距结尾 3 秒内停（赶在自动下一集触发前），直播不适用
+    static func episodeShouldStop(pos: Double, dur: Double) -> Bool {
+        mode == -1 && dur > 60 && pos > 5 && pos >= dur - 3
+    }
+    static var text: String {
+        switch mode {
+        case -1: return "播完本集"
+        case 1...:
+            if let r = remaining, r > 0 {
+                return r >= 60 ? "剩 \(Int(ceil(r / 60))) 分" : "剩 \(Int(r)) 秒"
+            }
+            return "定时关闭"
+        default: return "定时关闭"
+        }
+    }
+}
+
+// MARK: - 播放信息真数据（四内核同貌）
+// 只放拿得到的真值，拿不到的行不生成、不编；删「内核自动/形态点播」废话项。
+struct PlaybackInfoRowData {
+    let name: String
+    let value: String
+}
+
+struct PlaybackInfoRows: View {
+    let rows: [PlaybackInfoRowData]
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if rows.isEmpty {
+                Text("暂无可读的播放信息").font(.subheadline)
+                    .foregroundStyle(.white.opacity(0.6))
+            }
+            ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+                HStack(alignment: .firstTextBaseline, spacing: 12) {
+                    Text(row.name).font(.subheadline).foregroundStyle(.white.opacity(0.65))
+                        .frame(width: 72, alignment: .leading)
+                    Text(row.value).font(.subheadline).foregroundStyle(.white)
+                    Spacer()
+                }
+                .padding(12)
+                .background(Color.white.opacity(0.12),
+                            in: RoundedRectangle(cornerRadius: 14))
+            }
+        }
+    }
+}
+
+enum PlaybackInfoFormat {
+    static func bitrate(_ bps: Double) -> String? {
+        guard bps > 0 else { return nil }
+        return bps >= 1_000_000
+            ? String(format: "%.1f Mbps", bps / 1_000_000)
+            : String(format: "%.0f Kbps", bps / 1_000)
+    }
+    static func speed(_ bytesPerSecond: Double) -> String? {
+        guard bytesPerSecond > 0 else { return nil }
+        return bytesPerSecond >= 1_048_576
+            ? String(format: "%.1f MB/s", bytesPerSecond / 1_048_576)
+            : String(format: "%.0f KB/s", bytesPerSecond / 1_024)
+    }
+    static func resolution(_ size: CGSize) -> String? {
+        guard size.width > 0, size.height > 0 else { return nil }
+        return "\(Int(size.width))×\(Int(size.height))"
+    }
+}
+
+// MARK: - 锁屏 Now Playing 桥（照映匣行为）
+// 各内核每秒上报状态（通知），主 App 统一写 MPNowPlayingInfoCenter 并注册
+// 远程命令，命令再以通知转发回当前内核视图执行。四内核同貌、切集自动更新。
+enum NowPlayingBridge {
+    static let updateName = Notification.Name("FengNowPlayingUpdate")
+    static let commandName = Notification.Name("FengNowPlayingCommand")
+    static func post(title: String, pos: Double, dur: Double, playing: Bool, rate: Float) {
+        NotificationCenter.default.post(name: updateName, object: nil, userInfo: [
+            "title": title, "pos": pos, "dur": dur,
+            "playing": playing, "rate": Double(rate),
+        ])
     }
 }
