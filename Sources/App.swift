@@ -1123,7 +1123,11 @@ struct DetailView: View {
                 // geo 随旋转实时更新；ignoresSafeArea 后 geo 即整屏，
                 // 内嵌小窗手动让出状态栏高度，全屏则整屏铺满。
                 GeometryReader { geo in
-                    let safeTop = geo.safeAreaInsets.top
+                    // 内嵌播放窗下移到状态栏下方（照映匣留状态栏区）
+                    let safeTop = max(geo.safeAreaInsets.top,
+                        UIApplication.shared.connectedScenes
+                            .compactMap { $0 as? UIWindowScene }
+                            .first?.windows.first?.safeAreaInsets.top ?? 0)
                     let playerHeight = playerFullscreen
                         ? geo.size.height
                         : geo.size.width * 9 / 16
@@ -2114,7 +2118,7 @@ struct PlayerPage: View {
                 }
             }
                 .animation(Theme.Motion.drawer, value: showDanmakuPanel)
-                .statusBarHidden(true)
+                .statusBarHidden(!inline)  // 内嵌显状态栏，只全屏隐藏
                 .task(id: resolved?.subtitles?.first?.url ?? "") {
                     guard let sub = resolved?.subtitles?.first,
                           let subURL = URL(string: sub.url), subURL.host != nil
