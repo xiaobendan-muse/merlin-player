@@ -698,3 +698,21 @@ struct HLSPlaylist {
     }
 }
 
+
+private final class ResumeOnce<T> {
+    private let lock = NSLock()
+    private var cont: CheckedContinuation<T, Error>?
+    init(_ cont: CheckedContinuation<T, Error>) { self.cont = cont }
+    @discardableResult
+    func resume(returning value: T) -> Bool {
+        lock.lock(); let c = cont; cont = nil; lock.unlock()
+        c?.resume(returning: value)
+        return c != nil
+    }
+    @discardableResult
+    func resume(throwing error: Error) -> Bool {
+        lock.lock(); let c = cont; cont = nil; lock.unlock()
+        c?.resume(throwing: error)
+        return c != nil
+    }
+}

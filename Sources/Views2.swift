@@ -58,6 +58,8 @@ struct RootView: View {
                 .tabItem { Label("点播源", systemImage: "externaldrive.fill") }
             MediaLibraryView()
                 .tabItem { Label("媒体库", systemImage: "square.grid.2x2.fill") }
+            GlobalSearchView(embedded: true)
+                .tabItem { Label("搜索", systemImage: "magnifyingglass") }
             SettingsView()
                 .tabItem { Label("设置", systemImage: "gearshape.fill") }
         }
@@ -205,7 +207,6 @@ struct TMDBHomeView: View {
     @State private var error: String?
     @State private var failedSections = 0
     @State private var loadGen = 0
-    @State private var showGlobalSearch = false
 
     var body: some View {
         NavigationStack {
@@ -301,23 +302,6 @@ struct TMDBHomeView: View {
                         Label("待看", systemImage: "bookmark.fill")
                     }
                 }
-            }
-            .safeAreaInset(edge: .bottom) {
-                Button { showGlobalSearch = true } label: {
-                    HStack(spacing: 8) {
-                        Image(systemName: "magnifyingglass")
-                        Text("搜索影片、剧集…").foregroundStyle(.secondary)
-                        Spacer()
-                    }
-                    .padding(.horizontal, 16).padding(.vertical, 12)
-                    .background(.regularMaterial, in: Capsule())
-                    .overlay(Capsule().strokeBorder(Color.primary.opacity(0.08)))
-                }
-                .buttonStyle(.plain)
-                .padding(.horizontal, 16).padding(.bottom, 8)
-            }
-            .fullScreenCover(isPresented: $showGlobalSearch) {
-                GlobalSearchView().fullScreenBack(floating: false)
             }
             .navigationDestination(for: TMDBItem.self) { item in
                 TMDBDetailView(item: item)
@@ -932,6 +916,16 @@ struct DetailResourceCard: View {
         for part in parts where !uniq.contains(part) { uniq.append(part) }
         return uniq.joined(separator: " · ")
     }
+    // 徽章分色（照 Marco）：分辨率蓝、动态范围紫、编码青、音轨橙
+    private func badgeColor(_ badge: String) -> Color {
+        switch badge {
+        case "4K", "1080P", "720P": return .blue
+        case "杜比视界", "杜比", "HDR10+", "HDR", "SDR": return .purple
+        case "HEVC", "AV1": return .teal
+        case "Atmos", "DD+", "DTS", "7.1", "5.1": return .orange
+        default: return Theme.accent
+        }
+    }
     private var isLongName: Bool {
         max(title.count, cleanSubtitle.count, cleanDetail.count) > 28
     }
@@ -951,8 +945,9 @@ struct DetailResourceCard: View {
                     ForEach(formatBadges, id: \.self) { badge in
                         Text(badge).font(.caption2.bold())
                             .padding(.horizontal, 6).padding(.vertical, 2)
-                            .background(Theme.accent.opacity(0.14), in: Capsule())
-                            .foregroundStyle(Theme.accent)
+                            .background(badgeColor(badge).opacity(0.16), in: Capsule())
+                            .overlay(Capsule().strokeBorder(badgeColor(badge).opacity(0.35), lineWidth: 0.5))
+                            .foregroundStyle(badgeColor(badge))
                             .fixedSize()
                     }
                     Spacer(minLength: 0)
@@ -5294,8 +5289,10 @@ struct AddCatView: View {
             .navigationTitle("猫源")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("关闭") { dismiss() }
+                if !embedded {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("关闭") { dismiss() }
+                    }
                 }
             }
             .fullScreenCover(isPresented: $showConfig) {
@@ -5328,6 +5325,7 @@ struct CatConfigWebView: UIViewRepresentable {
 
 // MARK: - 全局搜索（跨模块 + Emby）
 struct GlobalSearchView: View {
+    var embedded = false  // 搜索 tab 内嵌：无关闭钮
     @EnvironmentObject var store: ModuleStore
     @EnvironmentObject var embyStore: EmbyStore
     @Environment(\.dismiss) var dismiss
@@ -5501,7 +5499,7 @@ struct GlobalSearchView: View {
                     }.padding(16)
                 }
             }
-            .navigationTitle("全局搜索")
+            .navigationTitle(embedded ? "搜索" : "全局搜索")
             .navigationBarTitleDisplayMode(.inline)
             .navigationBarBackButtonHidden(true)
             .onAppear { searchFocused = true }
