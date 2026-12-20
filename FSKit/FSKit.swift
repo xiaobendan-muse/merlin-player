@@ -732,8 +732,7 @@ private struct FSPlayerTrialView: View {
         HStack(spacing: 10) {
             Text(dur > 0 ? "\(fmt(scrubTime ?? pos)) / \(fmt(dur))" : "--:-- / --:--")
                 .font(.footnote.monospacedDigit()).foregroundStyle(.white)
-                .padding(.horizontal, 10).padding(.vertical, 5)
-                .background(Color.black.opacity(0.22), in: Capsule())
+                .shadow(color: .black.opacity(0.8), radius: 2, y: 1)
             Spacer()
             if !isLive {
                 Button { pokeControls(); setSpeed(!showSpeed) } label: {
@@ -1028,18 +1027,26 @@ private struct FSPlayerTrialView: View {
 
 
     private func pill(_ text: String) -> some View {
-        Text(text).font(.footnote.bold()).foregroundStyle(.white).lineLimit(1).fixedSize()
-            .padding(.horizontal, 10).padding(.vertical, 5)
-            .frame(minHeight: 30)
-            .background(Color.black.opacity(0.22), in: Capsule())
-            .overlay(Capsule().stroke(.white.opacity(0.25), lineWidth: 0.5))
-            .contentShape(Rectangle())
+        // 图标无底小透明：倍速=仪表、选集=列表；非1倍速附小字
+        HStack(spacing: 2) {
+            Image(systemName: text == "选集"
+                  ? "list.bullet.rectangle"
+                  : "gauge.with.dots.needle.33percent")
+                .font(.subheadline)
+            if text != "选集" && text != "倍速" {
+                Text(text).font(.caption2.bold())
+            }
+        }
+        .foregroundStyle(.white)
+        .frame(minWidth: 32, minHeight: 32)
+        .shadow(color: .black.opacity(0.8), radius: 2, y: 1)
+        .contentShape(Rectangle())
     }
 
     private func glassButton(_ icon: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Image(systemName: icon).font(.footnote).foregroundStyle(.white)
-                .frame(width: 28, height: 28)
+            Image(systemName: icon).font(.subheadline).foregroundStyle(.white)
+                .frame(width: 32, height: 32)
                 .shadow(color: .black.opacity(0.8), radius: 2, y: 1)
                 .contentShape(Rectangle())
         }
