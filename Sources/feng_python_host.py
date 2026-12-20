@@ -99,6 +99,18 @@ def _http(method, url, headers=None, data=None, timeout=20, verify=True, **kw):
                      "verifycode", "verify_code", "verification",
                      "smscode", "sms_code", "accesskey", "access_key",
                      "privatekey", "private_key", "signature")
+            def _parts(name):
+                # 键名拆段：_-. 与 camelCase 切分，整段匹配防子串误伤
+                # author!=auth、barcode/encode!=code、monkey!=key、design!=sign
+                name = re.sub(r"([a-z])([A-Z])", r"\1_\2", str(name))
+                return [p for p in re.split(r"[^a-z0-9]+", name.lower()) if p]
+            def _key_hit(name, extra=()):
+                ps = _parts(name)
+                ms = set()
+                for m in marks + extra:
+                    ms.update(_parts(m))
+                return any(p in ms or any(p == a + b for a in ms
+                                          for b in ms) for p in ps)
             safe_headers = {
                 "user-agent", "accept", "accept-language", "accept-encoding",
                 "content-type", "content-length", "host", "connection",
@@ -126,18 +138,22 @@ def _http(method, url, headers=None, data=None, timeout=20, verify=True, **kw):
                             return True
                         rsegs = [x for x in urllib.parse.unquote(
                             rp.path or "").lower().split("/") if x]
-                        if any(any(m in x for m in marks)
-                               or len(x) >= 32 for x in rsegs):
+                        if any(_key_hit(x.split("=")[0])
+                               or (len(x) >= 32
+                                   and any(c.isdigit() for c in x)
+                                   and any(c.isalpha() for c in x))
+                               for x in rsegs):
                             return True
                 parts = urllib.parse.urlsplit(url)
                 if parts.username or parts.password:
                     return True
                 for raw_q in (parts.query, parts.fragment):
                     q = urllib.parse.parse_qsl(raw_q, keep_blank_values=True)
-                    if any(any(m in str(k).lower()
-                               for m in marks + ("key", "sign", "code"))
+                    if any(_key_hit(k, ("key", "sign", "code", "pass"))
                            or str(k).lower() in ("t", "sid", "jwt", "skey",
-                                                 "st", "authkey")
+                                                 "st", "authkey", "sig",
+                                                 "csrf", "xsrf", "ak", "sk",
+                                                 "phpsessid", "jsessionid")
                            for k, _v in q):
                         return True
                 # 路径内嵌 token：/token/<值>、/auth=值、JWT 形态段、
@@ -146,17 +162,20 @@ def _http(method, url, headers=None, data=None, timeout=20, verify=True, **kw):
                 segments = [s for s in path.split("/") if s]
                 for idx, seg in enumerate(segments):
                     key = seg.split("=", 1)[0].split(":", 1)[0]
-                    if key in marks or key in ("key", "sign", "code") \
-                            or any(m in key for m in marks):
+                    if _key_hit(key, ("key", "sign", "code", "pass")):
                         return True
                     if seg.count(".") == 2 and seg.startswith("eyj"):
                         return True  # JWT
-                    if len(seg) >= 32 and re.fullmatch(
-                            r"[a-z0-9_\-]+", seg) and any(
-                            c.isdigit() for c in seg) and any(
-                            c.isalpha() for c in seg):
+                    # 扩展名段剥扩展名再判：<token>.m3u8/.html 不漏
+                    base = seg.rsplit(".", 1)[0] if "." in seg \
+                        and len(seg.rsplit(".", 1)[1]) <= 5 else seg
+                    if len(base) >= 32 and re.fullmatch(
+                            r"[a-z0-9_+\-/=]+", base) and any(
+                            c.isdigit() for c in base) and any(
+                            c.isalpha() for c in base):
                         return True
-                    if idx > 0 and segments[idx - 1] in marks:
+                    if idx > 0 and _key_hit(segments[idx - 1],
+                                            ("key", "sign", "code", "pass")):
                         return True
             except Exception:
                 return True
@@ -166,7 +185,8 @@ def _http(method, url, headers=None, data=None, timeout=20, verify=True, **kw):
                 text = urllib.parse.unquote(
                     body.decode("utf-8", "ignore")).lower()
                 body_marks = marks + ("验证码", "校验码", "动态码",
-                                      "verify", "code")
+                                      "verify", "code", "pass", "key",
+                                      "sign")
                 if any(re.search(r"(?<![a-z0-9_])" + re.escape(m) +
                                  r"(?![a-z0-9_])", text)
                        if m.isascii() else m in text
@@ -181,9 +201,7 @@ def _http(method, url, headers=None, data=None, timeout=20, verify=True, **kw):
                 # 词边界被 _ 挡、camelCase 无边界，逐键抽名归一后查包含
                 for k in re.findall(
                         r'["\']?([a-z][a-z0-9_.\-]*)["\']?\s*[:=]', text):
-                    nk = re.sub(r"[_.\-]", "", k)
-                    if any(m.replace("_", "") in nk for m in body_marks
-                           if m.isascii()):
+                    if _key_hit(k, ("code", "pass", "key", "sign", "verify")):
                         return True
             return False
         if verify and url.lower().startswith("https:") and _is_ssl(first):

@@ -84,6 +84,11 @@ final class AetherPiPSession: NSObject, @preconcurrency AVPictureInPictureContro
             if !viewAlive {
                 pendingStart?.cancel(); pendingStart = nil
                 engine?.stop(); controller = nil; engine = nil; sourceID = nil
+                PlayerPrefs.releaseOrphanStartMute(source: "aether") { saved in
+                    if AVAudioSession.sharedInstance().outputVolume <= 0.01 {
+                        AetherSystemVolume.set((saved ?? 0) > 0.01 ? saved! : 0.5)
+                    }
+                }
             }
         }
     }

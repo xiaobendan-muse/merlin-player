@@ -331,7 +331,30 @@ final class ModuleStore: ObservableObject {
             }
             return summary
         } catch {
-            // 手动更新遇离线/DNS 不标红：只记尝试时间+推进 probeAt，
+            // 手动更新被取消（切页/任务取消）：不推进、不标红、不记错，
+            // 与探活 cancelled 口径一致（2号复核旁路残口）
+            if (error as? URLError)?.code == .cancelled
+                || error is CancellationError { throw error }
+            // 手动更新遇 DNS 与探活同口径：计数升级，满3才标红
+            if let code = (error as? URLError)?.code,
+               code == .cannotFindHost || code == .dnsLookupFailed {
+                if let i = subscriptions.firstIndex(where: { $0.id == sub.id }) {
+                    let n = (subscriptions[i].probeDNSFailCount ?? 0) + 1
+                    subscriptions[i].probeDNSFailCount = n
+                    subscriptions[i].probeAt = Date()
+                    subscriptions[i].lastAttemptAt = Date()
+                    if n >= 3 {
+                        subscriptions[i].probeOK = false
+                        subscriptions[i].probeError = "域名解析失败（连续 \(n) 次，订阅地址可能已失效）"
+                    } else {
+                        subscriptions[i].probeOK = nil
+                        subscriptions[i].probeError = "域名解析失败（连续 \(n) 次）"
+                    }
+                    saveSubscriptions()
+                }
+                throw error
+            }
+            // 手动更新遇离线不标红：只记尝试时间+推进 probeAt，
             // 不写 lastError/probe 异常（错误仍抛给 UI 当场提示）
             if Self.isOfflineOrDNSError(error) {
                 if let i = subscriptions.firstIndex(where: { $0.id == sub.id }) {

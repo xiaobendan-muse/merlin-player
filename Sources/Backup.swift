@@ -37,8 +37,11 @@ struct FengBackup: Codable {
         }
         if defaults["settings.tmdbKey"] != nil { lines.append("TMDB Key 与播放设置") }
         if defaults["emby.servers.v1"] != nil { lines.append("Emby 服务器（含 token）") }
-        if files["modules.json"] != nil {
+        if let modules = files["modules.json"] {
             lines.append("注意：含模块代码，恢复后模块即可运行，只恢复自己导出的备份")
+            if !modules.contains("\"ext\"") {
+                lines.append("注意：备份未含模块 ext 配置（默认剥离防凭据外泄），恢复后需在网盘配置中心/模块配置里重填")
+            }
         }
         lines.append("导出于 \(exportedAt.formatted(date: .abbreviated, time: .shortened))")
         return lines
@@ -126,15 +129,26 @@ enum BackupService {
                          "cookie", "credential", "apikey", "api_key",
                          "accesskey", "access_key", "signature", "sign"]
             for seg in path.lowercased().split(separator: "/").map(String.init) {
+                // marks 整段/整键匹配：/design/、/author/ 不再误杀
                 let key = seg.split(separator: "=").first.map(String.init) ?? seg
-                if marks.contains(where: { key.contains($0) }) { return true }
-                if seg.count >= 32,
-                   seg.range(of: "^[0-9a-f]{32,}$", options: .regularExpression) != nil
-                    || seg.range(of: "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                if marks.contains(key) || marks.contains(seg) { return true }
+                // 扩展名段：<32hex>.json / <token>.m3u8 剥扩展名再判
+                var base = seg
+                if let dot = seg.lastIndex(of: "."),
+                   seg.distance(from: dot, to: seg.endIndex) <= 6 {
+                    base = String(seg[..<dot])
+                }
+                if base.count >= 32,
+                   base.range(of: "^[0-9a-f]{32,}$", options: .regularExpression) != nil
+                    || base.range(of: "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
                                  options: .regularExpression) != nil
-                    || (seg.range(of: "^[a-z0-9_\\-]+$", options: .regularExpression) != nil
-                        && seg.contains(where: \.isNumber)
-                        && seg.contains(where: \.isLetter)) {
+                    || (base.range(of: "^[a-z0-9_+\\-/=]+$", options: .regularExpression) != nil
+                        && base.contains(where: \.isNumber)
+                        && base.contains(where: \.isLetter)) {
+                    return true
+                }
+                // JWT 段（eyJ…两点）整段删
+                if seg.hasPrefix("eyj"), seg.filter({ $0 == "." }).count == 2 {
                     return true
                 }
             }
@@ -143,8 +157,8 @@ enum BackupService {
         func clean(_ value: Any) -> Any {
             if var dict = value as? [String: Any] {
                 for key in Array(dict.keys) {
-                    if key == "ext" { dict.removeValue(forKey: key); continue }
-                    if ["url", "subscriptionURL", "sourceURL", "icon"].contains(key) {
+                    if key.lowercased() == "ext" { dict.removeValue(forKey: key); continue }
+                    if ["url", "subscriptionurl", "sourceurl", "icon"].contains(key.lowercased()) {
                         guard let raw = dict[key] as? String,
                               var c = URLComponents(string: raw),
                               !pathHasToken(c.path) else {

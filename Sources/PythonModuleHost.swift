@@ -272,7 +272,13 @@ final class PythonModuleHost {
         }
         if segments.first == "play" {
             let tail = segments.dropFirst().joined(separator: "/")
-            var q = "do=py&type=play&path=" + tail
+            // tail 原样拼 query 会被 &/#/?/空格拆参，逐段百分号编码保 / 分隔
+            let encTail = tail.split(separator: "/", omittingEmptySubsequences: false)
+                .map { $0.addingPercentEncoding(
+                    withAllowedCharacters: .alphanumerics
+                        .union(CharacterSet(charactersIn: "-._~"))) ?? String($0) }
+                .joined(separator: "/")
+            var q = "do=py&type=play&path=" + encTail
             if !rawQuery.isEmpty { q += "&" + rawQuery }
             return try await PythonProxyServer.shared.register(
                 module: module, proxyURL: "proxy://" + q)
@@ -290,8 +296,10 @@ final class PythonModuleHost {
     }
 
     private func rewriteProxyURLs(_ json: String) async throws -> String {
-        guard json.contains("proxy://") || json.contains("127.0.0.1")
-                || json.contains("localhost"),
+        let lowJSON = json.lowercased()
+        guard lowJSON.contains("proxy://") || lowJSON.contains("127.0.0.1")
+                || lowJSON.contains("localhost") || lowJSON.contains("::1")
+                || lowJSON.contains("0.0.0.0"),
               var obj = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any]
         else { return json }
         if let url = obj["url"] as? String,
