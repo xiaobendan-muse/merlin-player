@@ -320,6 +320,12 @@ final class NativePlayerCoordinator: NSObject, ObservableObject, AVPictureInPict
             if speed != downloadSpeed { downloadSpeed = speed }
         }
         applyPendingStartAt()
+        // 降档切原生后自动续播兜底：意图在播、已ready、却暂停且无待定位
+        // （seek完成回调丢失等）时补play；用户主动暂停wantsPlayback=false不误播
+        if wantsPlayback, pendingStartAt <= 5, item.status == .readyToPlay,
+           player.timeControlStatus == .paused, errorText == nil {
+            play()
+        }
         // PiP/退页后视图 task 已取消，进度由 coordinator 自己落盘（每约 5 秒）
         if updateTick % 10 == 0, !isLivePlayback, !progressKey.isEmpty,
            currentTime > 5,
