@@ -462,9 +462,7 @@ struct AetherTrialView: View {
                                 failed = false
                                 loadAttempt += 1
                             },
-                            onPiP: pipReady
-                                ? { AetherPiPSession.shared.controller?.startPictureInPicture() }
-                                : nil,
+                            onPiP: { AetherPiPSession.shared.controller?.startPictureInPicture() },
                             onFavorite: onToggleFavorite,
                             onScreenshot: { captureScreenshot() },
                             onSpeed: { setSpeed(!showSpeed) },
@@ -650,6 +648,8 @@ struct AetherTrialView: View {
                 if !sawPlaying {
                     let e = Int(Date().timeIntervalSince(loadStart))
                     if e != loadElapsed { loadElapsed = e }
+                    // 快速降档预算：15 秒无首帧自动降档，不干等
+                    if e > 15 && wantsPlayback && !failed { fallbackToRemux(); return }
                 }
                 if let engine, loadingURL == url {
                     // BUG-21 小窗进出：页内关小窗系统可能顺手暂停，按意图续播
@@ -818,8 +818,7 @@ struct AetherTrialView: View {
                 } label: {
                     Text("弹").font(.headline.bold()).foregroundStyle(.white)
                         .frame(width: 30, height: 30)
-                        .background(Color.black.opacity(0.10), in: Circle())
-                        .overlay(Circle().stroke(.white.opacity(0.12), lineWidth: 0.5))
+                        .shadow(color: .black.opacity(0.8), radius: 2, y: 1)
                         .contentShape(Rectangle())
                 }
                 .accessibilityLabel("弹幕")
@@ -828,8 +827,6 @@ struct AetherTrialView: View {
             Button { pokeControls(); openSettings() } label: {
                 Image(systemName: "gearshape").font(.headline.bold()).foregroundStyle(.white)
                     .frame(width: 30, height: 30)
-                    .background(Color.black.opacity(0.10), in: Circle())
-                    .overlay(Circle().stroke(.white.opacity(0.12), lineWidth: 0.5))
                     .contentShape(Rectangle())
             }
             .accessibilityLabel("设置")
@@ -907,7 +904,7 @@ struct AetherTrialView: View {
                 Image(systemName: playing ? "pause.fill" : "play.fill")
                     .font(.title2).foregroundStyle(.white)
                     .frame(width: 34, height: 34)
-                    .background(Color.black.opacity(0.10), in: Circle())
+                    .shadow(color: .black.opacity(0.8), radius: 2, y: 1)
                     .contentShape(Rectangle())
             }
             .accessibilityLabel(playing ? "暂停" : "播放")
@@ -1499,8 +1496,7 @@ struct AetherTrialView: View {
         Button(action: action) {
             Image(systemName: icon).font(.footnote).foregroundStyle(.white)
                 .frame(width: 28, height: 28)
-                .background(Color.black.opacity(0.10), in: Circle())
-                .overlay(Circle().stroke(.white.opacity(0.10), lineWidth: 0.5))
+                .shadow(color: .black.opacity(0.8), radius: 2, y: 1)
                 .contentShape(Rectangle())
         }
     }

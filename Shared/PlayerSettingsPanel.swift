@@ -249,7 +249,7 @@ struct PlayerSettingsPanel<Subpage: View>: View {
                 Image(systemName: icon)
                     .font(.title3).foregroundStyle(tint)
                     .frame(width: 30)
-                Text(title).font(.body).foregroundStyle(.white)
+                Text(Self.dedupTitle(title)).font(.body).foregroundStyle(.white)
                 Spacer()
                 Text(value).font(.body).foregroundStyle(.white.opacity(0.55))
                     .lineLimit(1)
@@ -628,6 +628,14 @@ struct FullscreenPlayerChrome<AirPlay: View, Progress: View>: View {
     @ViewBuilder var airPlay: () -> AirPlay
     @ViewBuilder var progress: () -> Progress
     @State private var locked = false
+    // 标题去重：片名·集名相同只显一个（泥面人·泥面人 → 泥面人）
+    static func dedupTitle(_ t: String) -> String {
+        let parts = t.components(separatedBy: " · ").map {
+            $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        var seen: [String] = []
+        for x in parts where !seen.contains(x) { seen.append(x) }
+        return seen.isEmpty ? t : seen.joined(separator: " · ")
+    }
 
     var body: some View {
         ZStack {
@@ -657,7 +665,7 @@ struct FullscreenPlayerChrome<AirPlay: View, Progress: View>: View {
     private var topRow: some View {
         GeometryReader { geo in
         ZStack {
-            Text(title)
+            Text(Self.dedupTitle(title))
                 .font(.subheadline).foregroundStyle(.white)
                 .lineLimit(1).truncationMode(.middle)
                 .shadow(color: .black.opacity(0.8), radius: 2, y: 1)
@@ -715,8 +723,9 @@ struct FullscreenPlayerChrome<AirPlay: View, Progress: View>: View {
     private var bottomRow: some View {
         ZStack {
             HStack(spacing: 34) {
-                if let onPrev, !isLive {
-                    iconButton("backward.end.fill", label: "上一集", action: onPrev)
+                if !isLive {
+                    iconButton("backward.end.fill", label: "上一集",
+                               action: onPrev ?? {}).opacity(onPrev == nil ? 0.35 : 1)
                 }
                 Button { onInteract(); onPlayPause() } label: {
                     Image(systemName: playing ? "pause.fill" : "play.fill")
@@ -726,8 +735,9 @@ struct FullscreenPlayerChrome<AirPlay: View, Progress: View>: View {
                         .contentShape(Rectangle())
                 }
                 .accessibilityLabel(playing ? "暂停" : "播放")
-                if let onNext, !isLive {
-                    iconButton("forward.end.fill", label: "下一集", action: onNext)
+                if !isLive {
+                    iconButton("forward.end.fill", label: "下一集",
+                               action: onNext ?? {}).opacity(onNext == nil ? 0.35 : 1)
                 }
             }
             HStack {

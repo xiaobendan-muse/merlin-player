@@ -62,8 +62,7 @@ struct RexOverlay: View {
                     onClose: { onClose() },
                     onRotate: { onFullscreen() },
                     onRefresh: { coordinator.retryPlayback() },
-                    onPiP: coordinator.pipSupported
-                        ? { coordinator.startPictureInPicture() } : nil,
+                    onPiP: { coordinator.startPictureInPicture() },
                     onFavorite: onFavorite,
                     onScreenshot: {
                         PlayerScreenshot.save(
@@ -135,8 +134,7 @@ struct RexOverlay: View {
                 Button { onInteract(); onPanel("danmaku") } label: {
                     Text("弹").font(.headline.bold()).foregroundStyle(.white)
                         .frame(width: 30, height: 30)
-                        .background(Color.black.opacity(0.10), in: Circle())
-                        .overlay(Circle().stroke(.white.opacity(0.12), lineWidth: 0.5))
+                        .shadow(color: .black.opacity(0.8), radius: 2, y: 1)
                         .contentShape(Rectangle())
                 }
                 .accessibilityLabel("弹幕")
@@ -145,8 +143,7 @@ struct RexOverlay: View {
                 Button { onInteract(); onPanel("settings") } label: {
                     Image(systemName: "gearshape").font(.headline.bold()).foregroundStyle(.white)
                         .frame(width: 30, height: 30)
-                        .background(Color.black.opacity(0.10), in: Circle())
-                        .overlay(Circle().stroke(.white.opacity(0.12), lineWidth: 0.5))
+                        .shadow(color: .black.opacity(0.8), radius: 2, y: 1)
                         .contentShape(Rectangle())
                 }
                 .accessibilityLabel("设置")
@@ -232,7 +229,7 @@ struct RexOverlay: View {
                 Image(systemName: coordinator.isPaused ? "play.fill" : "pause.fill")
                     .font(.title2).foregroundStyle(.white)
                     .frame(width: 34, height: 34)
-                    .background(Color.black.opacity(0.10), in: Circle())
+                    .shadow(color: .black.opacity(0.8), radius: 2, y: 1)
                     .contentShape(Rectangle())
             }
             .accessibilityLabel(coordinator.isPaused ? "播放" : "暂停")
@@ -410,8 +407,7 @@ struct RexOverlay: View {
         Button(action: action) {
             Image(systemName: icon).font(.footnote).foregroundStyle(.white)
                 .frame(width: 28, height: 28)
-                .background(Color.black.opacity(0.10), in: Circle())
-                .overlay(Circle().stroke(.white.opacity(0.10), lineWidth: 0.5))
+                .shadow(color: .black.opacity(0.8), radius: 2, y: 1)
                 .contentShape(Rectangle())
         }
     }

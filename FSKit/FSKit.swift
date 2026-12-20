@@ -448,7 +448,7 @@ private struct FSPlayerTrialView: View {
                     onClose: { close() },
                     onRotate: { onFullscreen() },
                     onRefresh: { retryFromCurrent() },
-                    onPiP: pipSupported ? { startPiP() } : nil,
+                    onPiP: { if pipSupported { startPiP() } else { onKernel("avplayer") } },
                     onFavorite: onToggleFavorite,
                     onScreenshot: { captureScreenshot() },
                     onSpeed: { setSpeed(!showSpeed) },
@@ -546,8 +546,7 @@ private struct FSPlayerTrialView: View {
                 } label: {
                     Image(systemName: "airplayvideo").font(.headline.bold()).foregroundStyle(.white)
                         .frame(width: 30, height: 30)
-                        .background(Color.black.opacity(0.10), in: Circle())
-                        .overlay(Circle().stroke(.white.opacity(0.12), lineWidth: 0.5))
+                        .shadow(color: .black.opacity(0.8), radius: 2, y: 1)
                         .contentShape(Rectangle())
                 }
                 .accessibilityLabel("AirPlay 投屏（切原生）")
@@ -558,8 +557,6 @@ private struct FSPlayerTrialView: View {
                     } label: {
                         Text("弹").font(.subheadline.bold()).foregroundStyle(.white)
                             .frame(width: 30, height: 30)
-                            .background(Color.black.opacity(0.10), in: Circle())
-                            .overlay(Circle().stroke(.white.opacity(0.12), lineWidth: 0.5))
                             .contentShape(Rectangle())
                     }
                     .accessibilityLabel("弹幕")
@@ -568,8 +565,7 @@ private struct FSPlayerTrialView: View {
                 Button { pokeControls(); openSettings() } label: {
                     Image(systemName: "gearshape").font(.headline.bold()).foregroundStyle(.white)
                         .frame(width: 30, height: 30)
-                        .background(Color.black.opacity(0.10), in: Circle())
-                        .overlay(Circle().stroke(.white.opacity(0.12), lineWidth: 0.5))
+                        .shadow(color: .black.opacity(0.8), radius: 2, y: 1)
                         .contentShape(Rectangle())
                 }
                 .accessibilityLabel("设置")
@@ -644,7 +640,7 @@ private struct FSPlayerTrialView: View {
                 Image(systemName: playing ? "pause.fill" : "play.fill")
                     .font(.title2).foregroundStyle(.white)
                     .frame(width: 34, height: 34)
-                    .background(Color.black.opacity(0.10), in: Circle())
+                    .shadow(color: .black.opacity(0.8), radius: 2, y: 1)
                     .contentShape(Rectangle())
             }
             .accessibilityLabel(playing ? "暂停" : "播放")
@@ -1012,8 +1008,7 @@ private struct FSPlayerTrialView: View {
         Button(action: action) {
             Image(systemName: icon).font(.footnote).foregroundStyle(.white)
                 .frame(width: 28, height: 28)
-                .background(Color.black.opacity(0.10), in: Circle())
-                .overlay(Circle().stroke(.white.opacity(0.10), lineWidth: 0.5))
+                .shadow(color: .black.opacity(0.8), radius: 2, y: 1)
                 .contentShape(Rectangle())
         }
     }
@@ -1498,8 +1493,8 @@ private struct FSPlayerTrialView: View {
             }
             // 看门狗：首帧 30 秒零进展 / 起播后进度冻结（点播 15 秒、直播 8 秒）自动回退
             if wantsPlayback && !scrubbing {
-                if !sawPlaying && loadElapsed > 30 {
-                    autoFail("FSPlayer 30 秒无首帧，可重试或切内核")
+                if !sawPlaying && loadElapsed > 15 {
+                    autoFail("FSPlayer 15 秒无首帧，自动降档")
                     return
                 }
                 if sawPlaying {
