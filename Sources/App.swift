@@ -2256,7 +2256,6 @@ struct PlayerPage: View {
                                       fallbackLabel: resolved?.audio != nil
                                           ? "切重封装合流播放" : "切 Aether 播放",
                                       failedKernels: failedKernelList,
-                                      resumeAt: liveResumeAt,
                                       onErrorFallback: {
                                           kernelManuallySet = true
                                           StallMemory.clear(line: stallLine, ifBadKernel: resolved?.audio != nil ? "remux" : "aether")
@@ -2267,6 +2266,7 @@ struct PlayerPage: View {
                                               kernel = "aether"
                                           }
                                       },
+                                      resumeAt: liveResumeAt,
                                       onFullscreenTap: { showFullscreen.toggle() }, inline: inline)
                         .ignoresSafeArea(edges: inline ? [] : .all)
                         .id("fs" + url.absoluteString + kernel + episode.id)
