@@ -228,9 +228,10 @@ final class PythonModuleHost {
         let items = URLComponents(url: u, resolvingAgainstBaseURL: false)?
             .queryItems ?? []
         if u.path.contains("proxy") {
-            let q = items.map {
-                "\($0.name)=\( $0.value?.addingPercentEncoding(
-                    withAllowedCharacters: .urlQueryAllowed) ?? "")"
+            let q = items.map { item -> String in
+                let v = item.value?.addingPercentEncoding(
+                    withAllowedCharacters: .urlQueryAllowed) ?? ""
+                return item.name + "=" + v
             }.joined(separator: "&")
             return try await PythonProxyServer.shared.register(
                 module: module, proxyURL: "proxy://do=py&" + q)
