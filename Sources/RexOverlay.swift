@@ -342,6 +342,13 @@ struct RexOverlay: View {
                     pill(coordinator.rate == 1 ? "倍速" : String(format: "%.2gx", coordinator.rate))
                 }
             }
+            if hasEpisodes && !isLive {
+                Button { onInteract(); onPanel("episodes") } label: { pill("选集") }
+            }
+            glassButton("pip.enter") { onInteract(); coordinator.startPictureInPicture() }
+                .accessibilityLabel("画中画")
+            glassButton("ellipsis") { onInteract(); onPanel("settings") }
+                .accessibilityLabel("更多")
             glassButton("arrow.up.left.and.arrow.down.right") { onInteract(); onFullscreen() }
                 .accessibilityLabel("全屏")
         }

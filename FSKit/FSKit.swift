@@ -725,6 +725,13 @@ private struct FSPlayerTrialView: View {
                     pill(rate == 1 ? "倍速" : String(format: "%.2gx", rate))
                 }
             }
+            if !episodeNames.isEmpty && !isLive {
+                Button { pokeControls(); openPanel("episodes") } label: { pill("选集") }
+            }
+            glassButton("pip.enter") { pokeControls(); if pipSupported { startPiP() } else { onKernel("avplayer") } }
+                .accessibilityLabel("画中画")
+            glassButton("ellipsis") { pokeControls(); openSettings() }
+                .accessibilityLabel("更多")
             glassButton("arrow.up.left.and.arrow.down.right") { pokeControls(); onFullscreen() }
                 .accessibilityLabel("全屏")
         }
