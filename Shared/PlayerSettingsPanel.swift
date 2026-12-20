@@ -183,7 +183,6 @@ enum PlayerPrefs {
     // PiP 退场补释放：视图退场时 PiP 活跃跳过 release，didStop/teardown
     // 时若无新视图 claim（owner 仍旧、alive 残留），恢复系统音量防永久无声。
     // restore 由调用方做（各内核 SystemVolume 不同）；被新页 claim 则不动。
-    private static var orphanRetryOwner: String?
     static func releaseOrphanStartMute(source: String,
                                        restore: @escaping @MainActor (Float?) -> Void) {
         let ud = UserDefaults.standard
@@ -194,18 +193,22 @@ enum PlayerPrefs {
         // age 守卫挡回必须延迟重试（退页马上关小窗 age 恒≤5 秒，旧版
         // 挡回无人重试=永久无声）；重试核 owner，新页 claim 后不误放
         guard age > 6 else {
-            guard orphanRetryOwner != owner else { return }
-            orphanRetryOwner = owner
+            guard ud.string(forKey: "muteSession.orphanRetry") != owner else { return }
+            ud.set(owner, forKey: "muteSession.orphanRetry")
             DispatchQueue.main.asyncAfter(
                 deadline: .now() + max(1, 7 - age)) {
-                if orphanRetryOwner == owner { orphanRetryOwner = nil }
+                if UserDefaults.standard.string(forKey: "muteSession.orphanRetry") == owner {
+                    UserDefaults.standard.removeObject(forKey: "muteSession.orphanRetry")
+                }
                 guard UserDefaults.standard.string(forKey: muteOwnerKey)
                         == owner else { return }
                 releaseOrphanStartMute(source: source, restore: restore)
             }
             return
         }
-        if orphanRetryOwner == owner { orphanRetryOwner = nil }
+        if UserDefaults.standard.string(forKey: "muteSession.orphanRetry") == owner {
+                    UserDefaults.standard.removeObject(forKey: "muteSession.orphanRetry")
+                }
         let saved = ud.object(forKey: muteSavedKey) as? Double != nil
             ? Float(ud.double(forKey: muteSavedKey)) : nil
         ud.removeObject(forKey: muteOwnerKey)
