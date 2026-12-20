@@ -230,7 +230,7 @@ private struct FSPlayerTrialView: View {
                 Color.black
                 surfaceLayer(width: geo.size.width, height: geo.size.height)
                 if failed { errorLayer }
-                else if !sawPlaying && pos == 0 { loadingLayer }
+                else if !sawPlaying { loadingLayer }
                 if let seekHintText { seekHintLayer(seekHintText) }
                 if infoOverlayOn {
                     PlaybackInfoOverlay(lines: infoOverlayLines)
@@ -403,6 +403,8 @@ private struct FSPlayerTrialView: View {
     }
 
     private var loadingLayer: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
         VStack(spacing: 10) {
             ProgressView().tint(.white)
             Text(isLive ? "直播加载中" : "连接源站 · 缓冲中…")
@@ -412,6 +414,7 @@ private struct FSPlayerTrialView: View {
                     .font(.footnote).foregroundStyle(.orange)
                     .multilineTextAlignment(.center).padding(.horizontal, 32)
             }
+        }
         }
         .allowsHitTesting(false)
         .transition(.opacity)
@@ -595,7 +598,7 @@ private struct FSPlayerTrialView: View {
 
     private var progressBarWithTimes: some View {
         HStack(spacing: 10) {
-            Text(fmt(scrubTime ?? pos))
+            Text(dur > 0 ? fmt(scrubTime ?? pos) : "--:--")
                 .font(.footnote.monospacedDigit()).foregroundStyle(.white)
                 .shadow(color: .black.opacity(0.8), radius: 2, y: 1)
             progressBar
@@ -706,7 +709,7 @@ private struct FSPlayerTrialView: View {
     // 底栏照映匣：左时间胶囊、右倍速+全屏；其余进顶栏更多菜单
     private var bottomBar: some View {
         HStack(spacing: 10) {
-            Text("\(fmt(scrubTime ?? pos)) / \(fmt(dur))")
+            Text(dur > 0 ? "\(fmt(scrubTime ?? pos)) / \(fmt(dur))" : "--:-- / --:--")
                 .font(.footnote.monospacedDigit()).foregroundStyle(.white)
                 .padding(.horizontal, 10).padding(.vertical, 5)
                 .background(.ultraThinMaterial, in: Capsule())

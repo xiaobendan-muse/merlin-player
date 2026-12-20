@@ -386,7 +386,7 @@ struct AetherTrialView: View {
                 }
                 }
                 .zIndex(2)
-            } else if !sawPlaying && pos == 0 {
+            } else if !sawPlaying {
                 if isLive {
                     // 直播模糊加载：海报未下传到本层，用模糊 material 占位不黑屏等首帧
                     ZStack {
@@ -402,7 +402,9 @@ struct AetherTrialView: View {
                     .allowsHitTesting(false)
                     .transition(.opacity)
                 } else {
-                    // 点播阶段文案：连接/缓冲可见，>15 秒出诊断（控制层叉始终可点退出）
+                    // 点播阶段文案：首帧前黑幕盖住红帧/黑帧闪，续播位也不露
+                    ZStack {
+                        Color.black.ignoresSafeArea()
                     VStack(spacing: 10) {
                         ProgressView().tint(.white)
                         Text("连接源站 · 缓冲中…").font(.footnote).foregroundStyle(.white.opacity(0.9))
@@ -411,6 +413,7 @@ struct AetherTrialView: View {
                                 .font(.footnote).foregroundStyle(.orange)
                                 .multilineTextAlignment(.center).padding(.horizontal, 32)
                         }
+                    }
                     }
                     .allowsHitTesting(false)
                     .transition(.opacity)
@@ -853,7 +856,7 @@ struct AetherTrialView: View {
 
     private var progressBarWithTimes: some View {
         HStack(spacing: 10) {
-            Text(fmt(scrubTime ?? pos))
+            Text(dur > 0 ? fmt(scrubTime ?? pos) : "--:--")
                 .font(.footnote.monospacedDigit()).foregroundStyle(.white)
                 .shadow(color: .black.opacity(0.8), radius: 2, y: 1)
             progressBar
@@ -973,7 +976,7 @@ struct AetherTrialView: View {
     // 底栏照映匣：左时间胶囊、右倍速+全屏；其余进顶栏更多菜单
     private var bottomBar: some View {
         HStack(spacing: 10) {
-            Text("\(fmt(scrubTime ?? pos)) / \(fmt(dur))")
+            Text(dur > 0 ? "\(fmt(scrubTime ?? pos)) / \(fmt(dur))" : "--:-- / --:--")
                 .font(.footnote.monospacedDigit()).foregroundStyle(.white)
                 .padding(.horizontal, 10).padding(.vertical, 5)
                 .background(.ultraThinMaterial, in: Capsule())
