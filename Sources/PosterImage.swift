@@ -60,9 +60,36 @@ struct PosterImage: View {
         }
         return UIImage(cgImage: cg)
     }
+    // 磁盘缓存：封面落 Caches/posters，重进秒出不重拉
+    private static var diskDir: URL {
+        let d = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("posters")
+        try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
+        return d
+    }
+    private static func diskFile(_ key: String) -> URL {
+        var h: UInt64 = 1469598103934665603
+        for b in key.utf8 { h = (h ^ UInt64(b)) &* 1099511628211 }
+        return diskDir.appendingPathComponent(String(h, radix: 16))
+    }
+    /// 预取一批封面（并发拉，不串行）：列表出数据后调用
+    static func prefetch(_ urls: [String?]) {
+        for u in urls.prefix(60) {
+            guard let u, let parsed = parse(u) else { continue }
+            Task(priority: .utility) {
+                _ = await fetchImage(key: "|" + "|" + u, url: parsed.url, headers: parsed.headers)
+            }
+        }
+    }
     static func fetchImage(key: String, url: URL,
                            headers: [String: String]) async -> UIImage? {
         if let cached = imageCache.object(forKey: key as NSString) { return cached }
+        if let data = try? Data(contentsOf: diskFile(key)),
+           let img = decodeDownsampled(data) {
+            imageCache.setObject(img, forKey: key as NSString,
+                                 cost: Int(img.size.width * img.size.height * 4))
+            return img
+        }
         stateLock.lock()
         if let failedAt = negativeCache[key],
            Date().timeIntervalSince(failedAt) < 60 {
@@ -106,6 +133,7 @@ struct PosterImage: View {
                    (resp as? HTTPURLResponse).map({ $0.statusCode < 400 }) ?? true,
                    let img = decodeDownsampled(data) {
                     image = img
+                    try? data.write(to: Self.diskFile(key), options: .atomic)
                     break
                 }
             }

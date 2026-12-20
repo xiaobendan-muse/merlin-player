@@ -761,6 +761,9 @@ struct ModuleHomeView: View {
             }
         }
         .animation(Theme.Motion.base, value: items.count)
+        .onChange(of: items.map(\.id)) { _ in
+            PosterImage.prefetch(items.map { $0.poster })
+        }
         .navigationTitle(module.name)
         .navigationBarTitleDisplayMode(.inline)
         .modifier(SearchableGate(enabled: module.capabilities == nil
