@@ -1954,9 +1954,66 @@ struct PlayerPage: View {
 
     // 内核播放区：小窗与全屏同一份实例，探测/弹幕都在区内，不黑屏全屏等
     // 全屏钮统一切换 showFullscreen：进全屏原地扩满+按方向旋转，退全屏缩回小窗
-    private func kernelPlayerContent(inline: Bool) -> some View {
+    private func kernelPlayerContent(inline: Bool) -> AnyView {
+        AnyView(
             ZStack {
                 if inline { Color.black } else { Color.black.ignoresSafeArea() }
+                kernelBranch(inline: inline)
+                subtitleOverlay
+                // 弹幕宿主层：三内核共用一份渲染+面板，切内核不丢不重下
+                if currentURL != nil {
+                    DanmakuOverlay(controller: danmaku, currentTime: aetherTime, isPlaying: danmakuPlaying)
+                        .ignoresSafeArea(edges: inline ? [] : .all)
+                }
+                if showDanmakuPanel {
+                    DanmakuPanel(controller: danmaku) { showDanmakuPanel = false }
+                }
+            }
+                .animation(Theme.Motion.drawer, value: showDanmakuPanel)
+                .statusBarHidden(true)
+                .task(id: resolved?.subtitles?.first?.url ?? "") {
+                    guard let sub = resolved?.subtitles?.first,
+                          let subURL = URL(string: sub.url), subURL.host != nil
+                    else { subtitleCues = []; return }
+                    guard subtitleCueKey != sub.url else { return }
+                    subtitleCueKey = sub.url
+                    var req = URLRequest(url: subURL)
+                    req.timeoutInterval = 10
+                    (sub.headers ?? [:]).forEach { req.setValue($0.value, forHTTPHeaderField: $0.key) }
+                    guard let (data, _) = try? await URLSession.shared.data(for: req),
+                          data.count <= 4 * 1024 * 1024,
+                          let text = String(data: data, encoding: .utf8)
+                              ?? String(data: data, encoding: .isoLatin1) else { return }
+                    guard subtitleCueKey == sub.url else { return }
+                    subtitleCues = DirectPlayerPage.parseSubtitleCues(text)
+                }
+                .task(id: danmakuTaskID) {
+                    // resolved 到位才 prepare：自带源与自动匹配一次定案，不先搜后被自带覆盖。
+                    // 集号优先集名解析，解析不到用集序（废弃标题末数字组猜集）
+                    guard resolved != nil else { return }
+                    let epNum = DanmakuTitle.episodeNumber(in: episode.name)
+                        ?? ((source.episodes.firstIndex { $0.id == episode.id } ?? 0) + 1)
+                    danmaku.prepare(title: detail.title, episodeIndex: epNum - 1,
+                                    isLive: isLiveStream, providedURL: resolved?.danmaku,
+                                    identity: progressKey)
+                }
+                .task(id: (currentURL?.absoluteString ?? "") + (autoRouteEligible ? "|probe" : "")) {
+                    guard !isLiveStream, resolved?.audio == nil, autoRouteEligible, let url = currentURL else { return }
+                    let r = await StreamProbe.probe(url: url, headers: currentHeaders, isLive: isLiveStream)
+                    // 期间切集/切档或用户已点「跳过探测直接播」：结果作废，不中途换内核
+                    guard currentURL == url, probeDoneURL != url.absoluteString else { return }
+                    if let size = r.videoSize {
+                        OrientationResolver.autoRotateIfEnabled(videoSize: size, isLive: isLiveStream)
+                    }
+                    if r.useRemux { autoFSURL = url.absoluteString }
+                    probeDoneURL = url.absoluteString
+                }
+        )
+    }
+
+    // 内核分支单独成函数：整段塞 ZStack 时编译器 type-check 超时（CI 实证）
+    @ViewBuilder
+    private func kernelBranch(inline: Bool) -> some View {
                 if let url = currentURL {
                     if probePending {
                         PlayerLoadingView(stage: "探测流形态…", timeout: 8,
@@ -2236,6 +2293,9 @@ struct PlayerPage: View {
                                       onCancel: { closePlayerPage() },
                                       onRetry: { Task { await resolve() } })
                 }
+    }
+
+    @ViewBuilder private var subtitleOverlay: some View {
                 // 外挂字幕 overlay：原生/重封装无外挂接口，宿主按时钟渲染，切内核不丢
                 if (useRemux || kernel == "avplayer"),
                    let cue = subtitleCues.first(where: { aetherTime >= $0.start && aetherTime <= $0.end }) {
@@ -2251,54 +2311,6 @@ struct PlayerPage: View {
                     }
                     .allowsHitTesting(false)
                 }
-                // 弹幕宿主层：三内核共用一份渲染+面板，切内核不丢不重下
-                if currentURL != nil {
-                    DanmakuOverlay(controller: danmaku, currentTime: aetherTime, isPlaying: danmakuPlaying)
-                        .ignoresSafeArea(edges: inline ? [] : .all)
-                }
-                if showDanmakuPanel {
-                    DanmakuPanel(controller: danmaku) { showDanmakuPanel = false }
-                }
-            }
-            .animation(Theme.Motion.drawer, value: showDanmakuPanel)
-            .statusBarHidden(true)
-            .task(id: resolved?.subtitles?.first?.url ?? "") {
-                guard let sub = resolved?.subtitles?.first,
-                      let subURL = URL(string: sub.url), subURL.host != nil
-                else { subtitleCues = []; return }
-                guard subtitleCueKey != sub.url else { return }
-                subtitleCueKey = sub.url
-                var req = URLRequest(url: subURL)
-                req.timeoutInterval = 10
-                (sub.headers ?? [:]).forEach { req.setValue($0.value, forHTTPHeaderField: $0.key) }
-                guard let (data, _) = try? await URLSession.shared.data(for: req),
-                      data.count <= 4 * 1024 * 1024,
-                      let text = String(data: data, encoding: .utf8)
-                          ?? String(data: data, encoding: .isoLatin1) else { return }
-                guard subtitleCueKey == sub.url else { return }
-                subtitleCues = DirectPlayerPage.parseSubtitleCues(text)
-            }
-            .task(id: danmakuTaskID) {
-                // resolved 到位才 prepare：自带源与自动匹配一次定案，不先搜后被自带覆盖。
-                // 集号优先集名解析，解析不到用集序（废弃标题末数字组猜集）
-                guard resolved != nil else { return }
-                let epNum = DanmakuTitle.episodeNumber(in: episode.name)
-                    ?? ((source.episodes.firstIndex { $0.id == episode.id } ?? 0) + 1)
-                danmaku.prepare(title: detail.title, episodeIndex: epNum - 1,
-                                isLive: isLiveStream, providedURL: resolved?.danmaku,
-                                identity: progressKey)
-            }
-            .task(id: (currentURL?.absoluteString ?? "") + (autoRouteEligible ? "|probe" : "")) {
-                guard !isLiveStream, resolved?.audio == nil, autoRouteEligible, let url = currentURL else { return }
-                let r = await StreamProbe.probe(url: url, headers: currentHeaders, isLive: isLiveStream)
-                // 期间切集/切档或用户已点「跳过探测直接播」：结果作废，不中途换内核
-                guard currentURL == url, probeDoneURL != url.absoluteString else { return }
-                if let size = r.videoSize {
-                    OrientationResolver.autoRotateIfEnabled(videoSize: size, isLive: isLiveStream)
-                }
-                if r.useRemux { autoFSURL = url.absoluteString }
-                probeDoneURL = url.absoluteString
-            }
     }
 
     private var prevEpisodeAction: (() -> Void)? {
