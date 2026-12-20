@@ -177,6 +177,8 @@ targets:
         NSAppTransportSecurity:
           # 用户源大量 http 直链，任意加载是功能必需；本地网络单独声明
           NSAllowsArbitraryLoads: true
+          NSAllowsArbitraryLoadsInWebContent: true
+          NSAllowsArbitraryLoadsForMedia: true
           NSAllowsLocalNetworking: true
         UIBackgroundModes:
           - audio

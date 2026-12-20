@@ -70,6 +70,9 @@ jobs:
           test -f "$APP/python/lib/python3.13/encodings/__init__.py"
           test -d "$APP/python_packages/requests"
           test -f "$APP/feng_python_host.py"
+          /usr/libexec/PlistBuddy -c "Print :NSAppTransportSecurity:NSAllowsArbitraryLoads" "$APP/Info.plist" | grep -qx true
+          /usr/libexec/PlistBuddy -c "Print :NSAppTransportSecurity:NSAllowsArbitraryLoadsInWebContent" "$APP/Info.plist" | grep -qx true
+          /usr/libexec/PlistBuddy -c "Print :NSAppTransportSecurity:NSAllowsArbitraryLoadsForMedia" "$APP/Info.plist" | grep -qx true
           echo "APP=$APP"
           chmod -R u+w "$APP"
           # F-04 瘦身：删 Headers/Modules/旧签名残留并 strip 全部框架
