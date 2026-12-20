@@ -201,6 +201,7 @@ struct AetherTrialView: View {
     @State private var settingsPage: String? = nil
     @State private var timerTick = 0
     @AppStorage("player.infoOverlay") private var infoOverlayOn = false
+    @State private var probeInfo: StreamProbeInfo?
     @State private var scrubTime: Double? = nil
     @AppStorage("seekSeconds") private var seekSeconds = 10
     // 手势设置（播放设置「手势」区，四内核同键）
@@ -427,6 +428,11 @@ struct AetherTrialView: View {
             }
             if infoOverlayOn {
                 PlaybackInfoOverlay(lines: infoOverlayLines)
+                    .task(id: url) {
+                        if probeInfo == nil {
+                            probeInfo = await StreamProbe.probe(url: url, headers: headers)
+                        }
+                    }
                     .padding(.leading, 12).padding(.top, 10)
                     .frame(maxWidth: .infinity, maxHeight: .infinity,
                            alignment: .topLeading)
@@ -1336,20 +1342,30 @@ struct AetherTrialView: View {
     // 视频信息 overlay（照映匣）：引擎只暴露分辨率与音轨 codec/声道，
     // 帧率/码率/下载拿不到就不显示那一行/那一项，不编
     private var infoOverlayLines: [(icon: String, text: String)] {
+        // 照映匣三行：编码·分辨率·帧率 / 音频·采样·声道 / 码率·下载
+        // 引擎只给分辨率与音轨 codec/声道，其余旁路探流补（StreamProbe）
         var lines: [(icon: String, text: String)] = []
-        if let v = PlaybackInfoFormat.resolution(videoSize) {
-            lines.append((icon: "film", text: v))
-        }
+        if let v = PlaybackInfoFormat.join([
+            PlaybackInfoFormat.codecDisplay(probeInfo?.videoCodec),
+            PlaybackInfoFormat.resolution(videoSize),
+            probeInfo?.frameRate.map { String(format: "%.0f fps", $0) },
+        ]) { lines.append((icon: "film", text: v)) }
         if let engine {
             let activeAudio = audioMirrorSet ? audioMirror : engine.activeAudioTrackIndex
             if let track = engine.audioTracks.first(where: { $0.id == activeAudio }),
                let v = PlaybackInfoFormat.join([
                    PlaybackInfoFormat.codecDisplay(track.codec),
+                   probeInfo?.audioSampleRate.map { String(format: "%.1f kHz", $0 / 1000) },
                    PlaybackInfoFormat.channels(track.channels),
                ]) {
                 lines.append((icon: "waveform", text: v))
             }
         }
+        if let probeInfo,
+           let v = PlaybackInfoFormat.join([
+               PlaybackInfoFormat.bitrate(probeInfo.bitrate).map { "码率 \($0)" },
+               PlaybackInfoFormat.speed(probeInfo.downloadSpeed).map { "下载 \($0)" },
+           ]) { lines.append((icon: "gauge.with.dots.needle.33percent", text: v)) }
         return lines
     }
 

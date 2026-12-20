@@ -24,9 +24,24 @@ enum DrpyAdapter {
 
     /// 把 drpy 代码包成 Hamo 模块代码。id/name 由订阅条目给。
     static func wrap(code: String, id: String, name: String, ext: String = "") -> String {
-        // 只替换首个 export default（正文字符串里出现的不动）
+        // 只替换真正的 export default：文件头注释里常写「export default」字样，
+        // 替换首个会换掉注释、真导出残留致 SyntaxError（多多/虎斑等 9 个更新失败根因）。
+        // 取行首（去空白后）以 export default 开头的最后一个，兜底取最后一个出现处。
         var body = code
-        if let range = body.range(of: "export default") {
+        var target: Range<String.Index>?
+        var searchFrom = body.startIndex
+        while let r = body.range(of: "export default", range: searchFrom..<body.endIndex) {
+            let lineStart = body[..<r.lowerBound].lastIndex(of: "\n")
+                .map { body.index(after: $0) } ?? body.startIndex
+            if body[lineStart..<r.lowerBound].trimmingCharacters(in: .whitespaces).isEmpty {
+                target = r
+            }
+            searchFrom = r.upperBound
+        }
+        if target == nil {
+            target = body.range(of: "export default", options: .backwards)
+        }
+        if let range = target {
             body.replaceSubrange(range, with: "const __drpyExports =")
         }
         // 版本用代码哈希：订阅更新后能看出变化（旧版写死 1.0.0 永远同版）

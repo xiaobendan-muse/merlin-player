@@ -1,4 +1,5 @@
 import SwiftUI
+import AVFoundation
 
 // 播放设置面板（照映匣形态）：竖屏底部弹屏、横屏右侧栏，共用同一份内容。
 // 本文件同时编进 MerlinPlayer / AetherKit / FSKit 三个 target，三内核同貌；
@@ -449,5 +450,148 @@ enum NowPlayingBridge {
             "title": title, "pos": pos, "dur": dur,
             "playing": playing, "rate": Double(rate),
         ])
+    }
+}
+
+// MARK: - 旁路探流（视频信息补齐）
+// Aether 引擎不暴露 codec/fps/码率/下载速度：起播后旁路探一次——
+// HLS 清单解析 CODECS/BANDWIDTH/FRAME-RATE，AVAsset 读轨道格式，
+// 分片 Range 拉取计时估下载速度。拿不到的字段留空不编。
+struct StreamProbeInfo {
+    var videoCodec: String?
+    var frameRate: Double?
+    var audioSampleRate: Double?
+    var bitrate: Double = 0
+    var downloadSpeed: Double = 0
+}
+
+enum StreamProbe {
+    static func probe(url: URL, headers: [String: String]) async -> StreamProbeInfo {
+        var info = StreamProbeInfo()
+        // 1) 拉首段字节计时（清单或直链头），顺带解析 HLS
+        if let (data, speed) = await fetch(url, headers: headers, rangeBytes: 262_144) {
+            info.downloadSpeed = speed
+            if let text = String(data: data, encoding: .utf8),
+               text.contains("#EXTM3U") {
+                await parsePlaylist(text, base: url, headers: headers, info: &info)
+            }
+        }
+        // 2) AVAsset 轨道格式补 codec/fps/采样率/码率
+        let asset = AVURLAsset(url: url, options: headers.isEmpty ? nil
+            : ["AVURLAssetHTTPHeaderFieldsKey": headers])
+        if let tracks = try? await asset.load(.tracks) {
+            for track in tracks {
+                let descs = (try? await track.load(.formatDescriptions)) ?? []
+                guard let desc = descs.first else { continue }
+                let fourcc = CMFormatDescriptionGetMediaSubType(desc)
+                let codec = String(bytes: [UInt8((fourcc >> 24) & 0xff),
+                                           UInt8((fourcc >> 16) & 0xff),
+                                           UInt8((fourcc >> 8) & 0xff),
+                                           UInt8(fourcc & 0xff)], encoding: .ascii)?
+                    .trimmingCharacters(in: .whitespaces)
+                if track.mediaType == .video {
+                    if info.videoCodec == nil { info.videoCodec = codec }
+                    if info.frameRate == nil,
+                       let fps = try? await track.load(.nominalFrameRate), fps > 0 {
+                        info.frameRate = Double(fps)
+                    }
+                    if info.bitrate <= 0,
+                       let rate = try? await track.load(.estimatedDataRate), rate > 0 {
+                        info.bitrate = Double(rate)
+                    }
+                } else if track.mediaType == .audio {
+                    if let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(desc)?.pointee,
+                       asbd.mSampleRate > 0 {
+                        info.audioSampleRate = asbd.mSampleRate
+                    }
+                    if info.bitrate <= 0,
+                       let rate = try? await track.load(.estimatedDataRate), rate > 0 {
+                        info.bitrate = Double(rate)
+                    }
+                }
+            }
+        }
+        return info
+    }
+
+    private static func fetch(_ url: URL, headers: [String: String],
+                              rangeBytes: Int) async -> (Data, Double)? {
+        var req = URLRequest(url: url, timeoutInterval: 8)
+        for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) }
+        req.setValue("bytes=0-\(rangeBytes - 1)", forHTTPHeaderField: "Range")
+        let start = Date()
+        guard let (data, _) = try? await URLSession.shared.data(for: req),
+              !data.isEmpty else { return nil }
+        let elapsed = max(Date().timeIntervalSince(start), 0.001)
+        return (data, Double(data.count) / elapsed)
+    }
+
+    private static func parsePlaylist(_ text: String, base: URL,
+                                      headers: [String: String],
+                                      info: inout StreamProbeInfo) async {
+        // master：取最高 BANDWIDTH 档的 CODECS/FRAME-RATE，跟进子清单
+        var bestBandwidth = 0.0
+        var variantURL: URL?
+        let lines = text.components(separatedBy: .newlines)
+        for (i, line) in lines.enumerated() where line.hasPrefix("#EXT-X-STREAM-INF") {
+            let bw = attr(line, "BANDWIDTH").flatMap(Double.init) ?? 0
+            if bw >= bestBandwidth {
+                bestBandwidth = bw
+                if info.bitrate <= 0, bw > 0 { info.bitrate = bw }
+                if let codecs = attr(line, "CODECS") {
+                    let parts = codecs.split(separator: ",").map(String.init)
+                    if let v = parts.first(where: {
+                        $0.hasPrefix("avc") || $0.hasPrefix("hvc") || $0.hasPrefix("hev")
+                            || $0.hasPrefix("vp") || $0.hasPrefix("av01")
+                    }) {
+                        info.videoCodec = String(v.prefix(4))
+                    }
+                }
+                if let fr = attr(line, "FRAME-RATE").flatMap(Double.init), fr > 0 {
+                    info.frameRate = fr
+                }
+                if i + 1 < lines.count {
+                    variantURL = URL(string: lines[i + 1].trimmingCharacters(in: .whitespaces),
+                                     relativeTo: base)?.absoluteURL
+                }
+            }
+        }
+        // media 清单（或子清单）：首分片 Range 计时测速，大小/时长估码率
+        var mediaText = text
+        var mediaBase = base
+        if let variantURL,
+           let (data, _) = await fetch(variantURL, headers: headers, rangeBytes: 262_144),
+           let sub = String(data: data, encoding: .utf8), sub.contains("#EXTM3U") {
+            mediaText = sub
+            mediaBase = variantURL
+        }
+        var segDuration = 0.0
+        var segURL: URL?
+        for line in mediaText.components(separatedBy: .newlines) {
+            if line.hasPrefix("#EXTINF:") {
+                segDuration = Double(line.dropFirst(8).split(separator: ",").first ?? "") ?? 0
+            } else if !line.isEmpty, !line.hasPrefix("#"), segURL == nil {
+                segURL = URL(string: line.trimmingCharacters(in: .whitespaces),
+                             relativeTo: mediaBase)?.absoluteURL
+                break
+            }
+        }
+        if let segURL,
+           let (data, speed) = await fetch(segURL, headers: headers, rangeBytes: 1_048_576) {
+            if speed > 0 { info.downloadSpeed = speed }
+            // 拉满 1MiB 时分片更大，码率只作下限不采用；完整分片才估
+            if data.count < 1_048_576, segDuration > 0, info.bitrate <= 0 {
+                info.bitrate = Double(data.count) * 8 / segDuration
+            }
+        }
+    }
+
+    private static func attr(_ line: String, _ key: String) -> String? {
+        guard let r = line.range(of: key + "=") else { return nil }
+        let rest = line[r.upperBound...]
+        if rest.hasPrefix("\"") {
+            return rest.dropFirst().split(separator: "\"").first.map(String.init)
+        }
+        return rest.split(separator: ",").first.map(String.init)
     }
 }

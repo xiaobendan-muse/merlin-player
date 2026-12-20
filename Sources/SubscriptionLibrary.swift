@@ -426,14 +426,12 @@ struct SubscriptionDetailView: View {
                 }
             }
             .frame(height: 8)
-            HStack(spacing: 14) {
-                Label("正常 \(ok)", systemImage: "circle.fill")
-                    .foregroundStyle(Color.green)
-                Label("异常 \(bad)", systemImage: "circle.fill")
-                    .foregroundStyle(Theme.live)
-                Label("未验 \(unverified)", systemImage: "circle.fill")
-                    .foregroundStyle(.secondary)
-                Spacer()
+            HStack(spacing: 10) {
+                // 三态计数一行小字不换行，全部检测钮横排胶囊不被挤压
+                Text("● 正常 \(ok)").foregroundStyle(Color.green)
+                Text("● 异常 \(bad)").foregroundStyle(Theme.live)
+                Text("● 未验 \(unverified)").foregroundStyle(.secondary)
+                Spacer(minLength: 8)
                 Button {
                     detectAll(modules)
                 } label: {
@@ -448,12 +446,14 @@ struct SubscriptionDetailView: View {
                 }
                 .font(.subheadline.bold())
                 .foregroundStyle(.primary)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
                 .padding(.horizontal, 14).padding(.vertical, 7)
                 .background(Theme.surfaceMuted, in: Capsule())
                 .disabled(detecting || modules.isEmpty)
             }
-            .font(.subheadline)
-            .labelStyle(.titleAndIcon)
+            .font(.footnote)
+            .lineLimit(1)
         }
         .padding(16)
         .background(Theme.card, in: RoundedRectangle(cornerRadius: Theme.Radius.xl))
