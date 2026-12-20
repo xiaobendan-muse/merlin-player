@@ -921,7 +921,7 @@ struct DetailResourceCard: View {
                 of: "(?i)(?<![A-Za-z0-9])" + badge + "(?![A-Za-z])",
                 with: "", options: .regularExpression)
         }
-        return out.replacingOccurrences(of: "\s{2,}", with: " ",
+        return out.replacingOccurrences(of: #"\s{2,}"#, with: " ",
                                         options: .regularExpression)
             .trimmingCharacters(in: .whitespaces)
     }
