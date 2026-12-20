@@ -743,7 +743,10 @@ def _home(spider, payload):
                            "filters": _filters(filters_map.get(cid)) or None})
     items, _ = _items(result)
     if not items and hasattr(spider, "homeVideoContent"):
-        items, _ = _items(spider.homeVideoContent() or {})
+        try:
+            items, _ = _items(spider.homeVideoContent() or {})
+        except Exception:
+            items = []
     return {"categories": categories, "items": items}
 
 

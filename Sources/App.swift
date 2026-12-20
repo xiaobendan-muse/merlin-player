@@ -1031,7 +1031,10 @@ struct ModuleHomeView: View {
             // 无分类的模块 home 即全部，协议无分页入口，hasMore=false 明说边界
             hasMore = !items.isEmpty && selected != nil
             if items.isEmpty, selected != nil, homeSections.isEmpty {
-                // home 只给分类不给条目：落首分类第一页，分页由 loadCategory 接管
+                // 无推荐条目：优先落名为推荐/首页的分类，没有才首分类
+                if let rec = categories.first(where: {
+                    $0.name.contains("推荐") || $0.name == "首页"
+                }) { selected = rec; selectedChild = nil }
                 loading = false
                 await loadCategory(reset: true)
                 return
