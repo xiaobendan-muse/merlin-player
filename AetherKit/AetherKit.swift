@@ -408,6 +408,20 @@ struct AetherTrialView: View {
                     VStack(spacing: 10) {
                         ProgressView().tint(.white)
                         Text("连接源站 · 缓冲中…").font(.footnote).foregroundStyle(.white.opacity(0.9))
+                        // 照映匣加载信息：网速/需要速度/已接收(估算)/连接服务器
+                        VStack(spacing: 3) {
+                            if let sp = probeInfo?.downloadSpeed, sp > 0 {
+                                Text("网速 \(String(format: "%.1f", sp / 1_000_000)) MB/s")
+                            }
+                            if let br = probeInfo?.bitrate, br > 0 {
+                                Text("需要速度 \(String(format: "%.1f", br / 8 / 1_000_000)) MB/s")
+                            }
+                            if let sp = probeInfo?.downloadSpeed, sp > 0 {
+                                Text("已接收约 \(String(format: "%.1f", sp * Double(loadElapsed) / 1_000_000)) MB")
+                            }
+                            if let host = url.host { Text("连接服务器 \(host)") }
+                        }
+                        .font(.caption.monospacedDigit()).foregroundStyle(.white.opacity(0.65))
                         if loadElapsed > 15 {
                             Text("已等待 \(loadElapsed) 秒仍无首帧：源站慢或流形态异常，可切重封装或关闭")
                                 .font(.footnote).foregroundStyle(.orange)

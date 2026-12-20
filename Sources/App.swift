@@ -1082,6 +1082,8 @@ struct DetailView: View {
     @State private var matchResults: [(JSModule, [Item])] = []
     @State private var matchLoading = false
     @State private var matchDone = false
+    @State private var doubanFetched: Double? = nil
+    @State private var seasonFilter: Int? = nil  // nil=全部
 
     var body: some View {
         ZStack {
@@ -1125,7 +1127,7 @@ struct DetailView: View {
                                         }
                                         DetailRatingRow(primaryLabel: "站方评分",
                                                         primaryValue: detail.rating,
-                                                        doubanValue: detail.doubanRating)
+                                                        doubanValue: detail.doubanRating ?? doubanFetched)
                                         episodesSection(detail)
                                         castSection(detail)
                                         genreSection(detail)
@@ -1180,8 +1182,47 @@ struct DetailView: View {
         .toolbar(.hidden, for: .navigationBar)
         .edgeSwipeBack()
         .task { if detail == nil { await load() } }
+        .task(id: detail?.title) {
+            // 豆瓣评分+匹配条目：源没给豆瓣分时按标题查豆瓣建议接口
+            guard let d = detail, d.doubanRating == nil, doubanFetched == nil else { return }
+            var comps = URLComponents(string: "https://movie.douban.com/j/subject_suggest")!
+            comps.queryItems = [URLQueryItem(name: "q", value: d.title)]
+            var req = URLRequest(url: comps.url!)
+            req.setValue("https://movie.douban.com/", forHTTPHeaderField: "Referer")
+            req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15",
+                         forHTTPHeaderField: "User-Agent")
+            struct Sug: Decodable { var title: String?; var year: String? }
+            // suggest 无评分，再用 search_subjects 按标题匹配拿 rate
+            var c2 = URLComponents(string: "https://movie.douban.com/j/search_subjects")!
+            c2.queryItems = [URLQueryItem(name: "type", value: "tv"),
+                             URLQueryItem(name: "tag", value: d.title),
+                             URLQueryItem(name: "page_limit", value: "20"),
+                             URLQueryItem(name: "page_start", value: "0")]
+            var r2 = URLRequest(url: c2.url!)
+            r2.setValue("https://movie.douban.com/explore", forHTTPHeaderField: "Referer")
+            r2.setValue(req.value(forHTTPHeaderField: "User-Agent") ?? "", forHTTPHeaderField: "User-Agent")
+            struct Resp: Decodable { struct Sub: Decodable { var title: String?; var rate: String? }
+                var subjects: [Sub]? }
+            if let (data, _) = try? await URLSession.shared.data(for: r2),
+               let resp = try? JSONDecoder().decode(Resp.self, from: data),
+               let hit = resp.subjects?.first(where: { $0.title == d.title })
+                    ?? resp.subjects?.first,
+               let rate = hit.rate.flatMap(Double.init), rate > 0 {
+                doubanFetched = rate
+            }
+            _ = req
+        }
     }
 
+    static func seasonNumber(in name: String) -> Int? {
+        if let r = name.range(of: #"(?i)S(\d{1,2})"#, options: .regularExpression) {
+            return Int(name[r].dropFirst())
+        }
+        if let r = name.range(of: #"第(\d{1,2})季"#, options: .regularExpression) {
+            return Int(name[r].dropFirst().dropLast())
+        }
+        return nil
+    }
     private func isAutoPlay(_ d: DetailResult) -> Bool {
         (forceInlinePlay || UserDefaults.standard.bool(forKey: "settings.autoPlayOnDetail"))
             && d.sources.indices.contains(sourceIndex)
@@ -1406,6 +1447,27 @@ struct DetailView: View {
                         .font(.subheadline)
                 }
             }
+            // 选季/全部入口：集名带季号(S02/第2季)才出季 chips，全部为默认
+            let seasons = Set(d.sources.flatMap { $0.episodes }.compactMap {
+                Self.seasonNumber(in: $0.name) }).sorted()
+            if seasons.count > 1 {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        Button("全部") { seasonFilter = nil }
+                            .font(.subheadline.weight(seasonFilter == nil ? .bold : .regular))
+                            .padding(.horizontal, 14).padding(.vertical, 7)
+                            .background(seasonFilter == nil ? AnyShapeStyle(Theme.accent) : AnyShapeStyle(Theme.card), in: Capsule())
+                            .foregroundStyle(seasonFilter == nil ? .white : .primary)
+                        ForEach(seasons, id: \.self) { sn in
+                            Button("第\(sn)季") { seasonFilter = sn }
+                                .font(.subheadline.weight(seasonFilter == sn ? .bold : .regular))
+                                .padding(.horizontal, 14).padding(.vertical, 7)
+                                .background(seasonFilter == sn ? AnyShapeStyle(Theme.accent) : AnyShapeStyle(Theme.card), in: Capsule())
+                                .foregroundStyle(seasonFilter == sn ? .white : .primary)
+                        }
+                    }
+                }
+            }
             if d.sources.count > 1 {
                 sourceChips(d)
             }
@@ -1413,7 +1475,11 @@ struct DetailView: View {
                 ScrollViewReader { proxy in
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 12) {
-                        ForEach(episodeReversed ? Array((0..<epCount).reversed()) : Array(0..<epCount), id: \.self) { i in
+                        ForEach((episodeReversed ? Array((0..<epCount).reversed()) : Array(0..<epCount)).filter { i in
+                            guard let sf = seasonFilter else { return true }
+                            let n = d.sources.first { $0.episodes.indices.contains(i) }?.episodes[i].name ?? ""
+                            return Self.seasonNumber(in: n) == sf
+                        }, id: \.self) { i in
                             let name = d.sources.first { $0.episodes.indices.contains(i) }?.episodes[i].name ?? "第\(i + 1)集"
                             Button {
                                 // 点选集直接在详情窗换集播（旧版只换选中态、窗里还是旧集）
@@ -1457,6 +1523,12 @@ struct DetailView: View {
                                             .stroke(i == episodeIndex ? Theme.accent : .clear, lineWidth: 3))
                                     Text(name).font(.subheadline.weight(.medium)).lineLimit(1)
                                         .foregroundStyle(i == episodeIndex ? Theme.accent : .primary)
+                                    if let dur = d.sources.lazy.compactMap({
+                                        $0.episodes.indices.contains(i) ? $0.episodes[i].duration : nil
+                                    }).first, dur > 0 {
+                                        Text(dur > 600 ? "\(Int(dur / 60)) 分钟" : "\(Int(dur)) 分钟")
+                                            .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                    }
                                 }
                                 .frame(width: 168, alignment: .leading)
                             }

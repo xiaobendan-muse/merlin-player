@@ -370,12 +370,14 @@ struct DetailResult: Codable {
         var name: String
         var ref: JSONValue?
         var still: String?
-        enum CodingKeys: String, CodingKey { case id, name, ref, still, still_path, poster, thumbnail, previewPoster, image }
+        var duration: Double?
+        enum CodingKeys: String, CodingKey { case id, name, ref, still, still_path, poster, thumbnail, previewPoster, image, duration, runtime }
         init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             name = c.flexString(.name) ?? ""
             id = c.flexString(.id) ?? name
             ref = try? c.decodeIfPresent(JSONValue.self, forKey: .ref) ?? nil
+            duration = [c.flexString(.duration), c.flexString(.runtime)].compactMap { $0.flatMap(Double.init) }.first
             still = [c.flexString(.still), c.flexString(.still_path), c.flexString(.poster),
                      c.flexString(.thumbnail), c.flexString(.previewPoster), c.flexString(.image)]
                 .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }

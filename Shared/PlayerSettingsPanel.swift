@@ -249,7 +249,7 @@ struct PlayerSettingsPanel<Subpage: View>: View {
                 Image(systemName: icon)
                     .font(.title3).foregroundStyle(tint)
                     .frame(width: 30)
-                Text(Self.dedupTitle(title)).font(.body).foregroundStyle(.white)
+                Text(title).font(.body).foregroundStyle(.white)
                 Spacer()
                 Text(value).font(.body).foregroundStyle(.white.opacity(0.55))
                     .lineLimit(1)
