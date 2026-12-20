@@ -4147,7 +4147,7 @@ struct MerlinPlayerView: View {
         }
         .onAppear {
             scheduleHide()
-            coordinator.rate = Float({
+            coordinator.rate = Float({ () -> Double in
                 if let legacy = UserDefaults.standard.object(forKey: "aether.rate") as? Double {
                     UserDefaults.standard.set(legacy, forKey: SettingsKey.defaultRate)
                     UserDefaults.standard.removeObject(forKey: "aether.rate")
