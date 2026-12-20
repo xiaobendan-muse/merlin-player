@@ -1070,6 +1070,8 @@ struct DetailView: View {
     @State private var episodeReversed = false
     @State private var forceInlinePlay = false
     @State private var detailGen = 0
+    // 内嵌播放器全屏态：宿主只扩外框，播放器同一实例不重建（进出全屏不重连不归0）
+    @State private var playerFullscreen = false
 
     var body: some View {
         ZStack {
@@ -1084,10 +1086,12 @@ struct DetailView: View {
                 // 播放器 overlay 固定 frame(height: playerHeight)；状态栏条由黑底
                 // background ignoresSafeArea(.top) 填，播放器本体在安全区内贴状态栏下。
                 // 控件显隐只在播放器内部 overlay，不参与外层布局，画面不跳。
-                let playerHeight = UIScreen.main.bounds.width * 9 / 16
+                let playerHeight = playerFullscreen
+                    ? UIScreen.main.bounds.height
+                    : UIScreen.main.bounds.width * 9 / 16
                 ZStack(alignment: .top) {
                     VStack(spacing: 0) {
-                        if isAutoPlay(detail) {
+                        if isAutoPlay(detail) && !playerFullscreen {
                             Color.clear.frame(height: playerHeight)
                         }
                         ScrollView {
@@ -1120,7 +1124,8 @@ struct DetailView: View {
                     }
                     if isAutoPlay(detail) {
                         header(detail)
-                            // 贴边全宽：显式屏宽，不吃父级留白/安全区横向 inset
+                            // 贴边全宽：显式屏宽，不吃父级留白/安全区横向 inset；
+                            // 全屏时外框扩满整屏（横屏 bounds 已是横向尺寸）
                             .frame(width: UIScreen.main.bounds.width, height: playerHeight)
                             .frame(maxWidth: .infinity, alignment: .top)
                     }
@@ -1130,7 +1135,8 @@ struct DetailView: View {
                         Color.black.frame(height: playerHeight).ignoresSafeArea(edges: .top)
                     }
                 }
-                .ignoresSafeArea(edges: isAutoPlay(detail) ? [] : .top)
+                .ignoresSafeArea(edges: playerFullscreen ? .all
+                                     : (isAutoPlay(detail) ? [] : .top))
                 .overlay(alignment: .topLeading) {
                     if !isAutoPlay(detail) {
                         FloatingBackButton { dismissDetail() }
@@ -1169,10 +1175,13 @@ struct DetailView: View {
                 PlayerPage(module: module, detail: d,
                            source: d.sources[sourceIndex],
                            episode: d.sources[sourceIndex].episodes[episodeIndex],
-                           sourceItem: item, inlineEmbedded: true)
+                           sourceItem: item, inlineEmbedded: true,
+                           onFullscreenChange: { playerFullscreen = $0 })
                     // 切线路/集重建播放器（episode 是 @State 初值，不重建不换流）
                     .id("\(sourceIndex)|\(episodeIndex)")
-                    .frame(height: UIScreen.main.bounds.width * 9 / 16)
+                    .frame(height: playerFullscreen
+                               ? UIScreen.main.bounds.height
+                               : UIScreen.main.bounds.width * 9 / 16)
                     .clipped()
                     .background(Color.black)
             )
@@ -1677,13 +1686,17 @@ struct PlayerPage: View {
     @State var source: DetailResult.Source
     @State var episode: DetailResult.Episode
     var sourceItem: Item? = nil
+    // 全屏态上报宿主（详情页）：同一播放器原地扩满，宿主只改外框高度不重建
+    var onFullscreenChange: ((Bool) -> Void)? = nil
     init(module: JSModule, detail: DetailResult, source: DetailResult.Source,
-         episode: DetailResult.Episode, sourceItem: Item? = nil, inlineEmbedded: Bool = false) {
+         episode: DetailResult.Episode, sourceItem: Item? = nil, inlineEmbedded: Bool = false,
+         onFullscreenChange: ((Bool) -> Void)? = nil) {
         self.module = module; self.detail = detail
         self.externalSource = source; self.externalEpisode = episode
         _source = State(initialValue: source)
         _episode = State(initialValue: episode)
         self.sourceItem = sourceItem; self.inlineEmbedded = inlineEmbedded
+        self.onFullscreenChange = onFullscreenChange
     }
     // 内嵌小窗模式（详情顶部自动播放）：不自动全屏，点全屏钮才全屏
     var inlineEmbedded = false
@@ -1730,6 +1743,11 @@ struct PlayerPage: View {
     private var isLandscape: Bool { verticalSizeClass == .compact }
     // 弹幕时钟三内核共用；状态/匹配/面板收宿主 controller 一份
     @State private var aetherTime: Double = 0
+    // aetherTime 属于哪一集：切集后旧集实时进度不得串进新集续播位
+    @State private var aetherTimeKey = ""
+    private var liveResumeAt: Double {
+        (!isLiveStream && aetherTimeKey == progressKey && aetherTime > 5) ? aetherTime : 0
+    }
     @State private var danmakuPlaying = true
     @StateObject private var danmaku = DanmakuController()
     @State private var showDanmakuPanel = false
@@ -1795,8 +1813,9 @@ struct PlayerPage: View {
         let defaults = UserDefaults.standard
         let saved = (defaults.object(forKey: SettingsKey.rememberProgress) as? Bool ?? true)
             ? Double((defaults.dictionary(forKey: SettingsKey.progress) as? [String: Int] ?? [:])[progressKey] ?? 0) : 0
-        // 只按本剧标记跳片头，不用全局默认秒数（用户定版）；续播位置更靠后时以续播为准
-        return max(saved, Double(defaults.integer(forKey: "skipIntro." + detail.title)))
+        // 只按本剧标记跳片头，不用全局默认秒数（用户定版）；续播位置更靠后时以续播为准。
+        // 实时进度优先于落盘值（落盘约5秒一写）：万一视图重建也续回当前秒，不归0
+        return max(saved, liveResumeAt, Double(defaults.integer(forKey: "skipIntro." + detail.title)))
     }
 
     var body: some View { AnyView(playerPageContent) }
@@ -1806,32 +1825,17 @@ struct PlayerPage: View {
         ZStack(alignment: .top) {
             if inlineEmbedded { Color.black } else { Color.black.ignoresSafeArea() }
             VStack(spacing: 0) {
-                // 小窗播放（映匣形态）：全屏只由全屏钮触发，退全屏回小窗
-                if !showFullscreen {
-                    // 全屏钮用播放器自带的，不再外层叠一个重复钮
-                    kernelPlayerContent(inline: true)
-                        // 固定 16:9 显式尺寸：aspectRatio fit 会随安全区/控件显隐的
-                        // proposed size 变化重算，画面大小跳
-                        .frame(width: geo.size.width,
-                               height: isLandscape ? geo.size.height : geo.size.width * 9 / 16)
-                        .clipped()
-                } else {
-                    ZStack {
-                        Color.black
-                        if loading { ProgressView().tint(.white).controlSize(.large) }
-                        else if let error {
-                            VStack(spacing: 10) {
-                                Image(systemName: "play.slash").font(.largeTitle).foregroundStyle(.orange)
-                                Text(error).font(.footnote).foregroundStyle(.white.opacity(0.8))
-                                    .multilineTextAlignment(.center).padding(.horizontal)
-                                Button("重试") { Task { await resolve() } }
-                            }
-                        }
-                    }
+                // 单实例播放器：小窗与全屏是同一份视图原地扩满/缩回，只改 frame 与方向。
+                // 旧版全屏走 fullScreenCover 新建第二份播放器，进出全屏必重连源站、
+                // 进度先归0再缓冲续回（真机录屏 0:39→0:00→缓冲→0:39）。
+                kernelPlayerContent(inline: !showFullscreen)
+                    // 固定显式尺寸：aspectRatio fit 会随安全区/控件显隐的
+                    // proposed size 变化重算，画面大小跳
                     .frame(width: geo.size.width,
-                           height: isLandscape ? geo.size.height : geo.size.width * 9 / 16)
-                }
-                if !isLandscape {
+                           height: (showFullscreen || isLandscape)
+                               ? geo.size.height : geo.size.width * 9 / 16)
+                    .clipped()
+                if !isLandscape && !showFullscreen {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
                         if let variants = resolved?.variants, variants.count > 1 {
@@ -1881,7 +1885,8 @@ struct PlayerPage: View {
             }
             // 内嵌小窗高度锁 16:9，不再被 GeometryReader 撑满详情页上半截留白；
             // 加载/报错时只留加载页自带叉钮，外层不再叠一个返回钮重复
-            .frame(height: inlineEmbedded && !isLandscape ? geo.size.width * 9 / 16 : nil)
+            .frame(height: inlineEmbedded && !showFullscreen && !isLandscape
+                       ? geo.size.width * 9 / 16 : nil)
         }
         .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
@@ -1919,26 +1924,36 @@ struct PlayerPage: View {
             if !showFullscreen { OrientationResolver.exitPlayer() }
         }
         .onChange(of: showFullscreen) { shown in
-            // 退全屏回小窗竖屏继续播（映匣形态），不退出页面；
-            // 全屏层内才允许按全屏方向自动旋转，小窗绝不自动横屏
+            // 退全屏回小窗竖屏继续播（映匣形态），不退出页面、不重建播放器；
+            // 全屏态才允许按全屏方向自动旋转，小窗绝不自动横屏
+            onFullscreenChange?(shown)
             OrientationResolver.inlineMode = !shown
             OrientationResolver.setFullscreenCover(shown)
             if !shown { OrientationResolver.exitPlayer() }
         }
-        .fullScreenCover(isPresented: $showFullscreen) {
-            kernelPlayerContent(inline: false)
+        .onDisappear {
+            // 离开详情时若还挂着全屏态，宿主外框与方向一起复位，防回来是全屏框/横屏
+            if showFullscreen {
+                onFullscreenChange?(false)
+                OrientationResolver.setFullscreenCover(false)
+                OrientationResolver.exitPlayer()
+            }
         }
         }
     ) }
 
-    // 内核返回钮：全屏层退回小窗，小窗退页面（详情内嵌则退详情），不叠外层返回钮
+    // 内核返回钮：全屏退回小窗，小窗退页面（详情内嵌则退详情），不叠外层返回钮
     private func closePlayerPage() {
-        OrientationResolver.exitPlayer()
-        if showFullscreen { showFullscreen = false } else { dismissPage() }
+        if showFullscreen {
+            showFullscreen = false
+        } else {
+            OrientationResolver.exitPlayer()
+            dismissPage()
+        }
     }
 
-    // 内核播放区：内嵌小窗与全屏共用一份，探测/弹幕都在区内，不黑屏全屏等
-    // inline=true 详情小窗：全屏钮开全屏层不旋转；全屏层内全屏钮旋转方向
+    // 内核播放区：小窗与全屏同一份实例，探测/弹幕都在区内，不黑屏全屏等
+    // 全屏钮统一切换 showFullscreen：进全屏原地扩满+按方向旋转，退全屏缩回小窗
     private func kernelPlayerContent(inline: Bool) -> some View {
             ZStack {
                 if inline { Color.black } else { Color.black.ignoresSafeArea() }
@@ -1955,7 +1970,7 @@ struct PlayerPage: View {
                                         title: "\(detail.title) · \(episode.name)",
                                         danmakuInfoText: danmakuInfoText,
                                         onOpenDanmakuPanel: { showDanmakuPanel = true },
-                                        onTime: { aetherTime = $0 },
+                                        onTime: { [key = progressKey] t in aetherTime = t; aetherTimeKey = key },
                                         onPlayingChange: { danmakuPlaying = $0 },
                                         autoRouted: fsFailedURL == url.absoluteString, isLive: isLiveStream,
                                         fallbackLabel: resolved?.audio != nil
@@ -1990,14 +2005,14 @@ struct PlayerPage: View {
                                         currentVariant: currentVariant,
                                         onSelectVariant: { idx in selectVariant(idx) },
                                         onNext: nextEpisodeAction, onPrev: prevEpisodeAction,
-                                        onFullscreenTap: inline ? { showFullscreen = true } : nil, inline: inline)
+                                        onFullscreenTap: { showFullscreen.toggle() }, inline: inline)
                             .ignoresSafeArea(edges: inline ? [] : .all)
                             .id("remux" + url.absoluteString + episode.id)
                     } else if useFS {
                         makeFSPlayerTrialView(
                             url: url, headers: currentHeaders,
                             onClose: { closePlayerPage() },
-                            onFullscreen: { if inline { showFullscreen = true } else { OrientationResolver.toggleFullscreen() } },
+                            onFullscreen: { showFullscreen.toggle() },
                             title: "\(detail.title) · \(episode.name)",
                             episodeNames: source.episodes.map { $0.name },
                             currentEpisode: source.episodes.firstIndex { $0.id == episode.id } ?? 0,
@@ -2025,6 +2040,7 @@ struct PlayerPage: View {
                                 kernel = k
                             },
                             onTime: { [key = progressKey, live = isLiveStream] t in
+                                aetherTimeKey = key
                                 if abs(t - aetherTime) >= 1 {
                                     aetherTime = t
                                     if !live && t > 5 && (UserDefaults.standard.object(forKey: SettingsKey.rememberProgress) as? Bool ?? true) {
@@ -2066,7 +2082,7 @@ struct PlayerPage: View {
                     } else if (kernel == "aether" || kernel == "auto") && resolved?.audio == nil {
                         makeAetherTrialView(url: url, headers: currentHeaders,
                                             onClose: { closePlayerPage() },
-                                            onFullscreen: { if inline { showFullscreen = true } else { OrientationResolver.toggleFullscreen() } },
+                                            onFullscreen: { showFullscreen.toggle() },
                                             title: "\(detail.title) · \(episode.name)",
                                             episodeNames: source.episodes.map { $0.name },
                                             currentEpisode: source.episodes.firstIndex { $0.id == episode.id } ?? 0,
@@ -2107,6 +2123,7 @@ struct PlayerPage: View {
                                                 kernel = fsFailedURL == url.absoluteString ? "remux" : "fsplayer"
                                             },
                                             onTime: { [key = progressKey, live = isLiveStream] t in
+                                                aetherTimeKey = key
                                                 if abs(t - aetherTime) >= 1 {
                                                     aetherTime = t
                                                     // 直播不记进度；点播按设置节流落盘（key 按值捕获，切集不串写）
@@ -2144,7 +2161,7 @@ struct PlayerPage: View {
                                       title: "\(detail.title) · \(episode.name)",
                                       danmakuInfoText: danmakuInfoText,
                                       onOpenDanmakuPanel: { showDanmakuPanel = true },
-                                      onTime: { aetherTime = $0 },
+                                      onTime: { [key = progressKey] t in aetherTime = t; aetherTimeKey = key },
                                         onPlayingChange: { danmakuPlaying = $0 },
                                       kernel: Binding(get: { kernel }, set: {
                                           kernelManuallySet = true
@@ -2182,6 +2199,7 @@ struct PlayerPage: View {
                                       fallbackLabel: resolved?.audio != nil
                                           ? "切重封装合流播放" : "切 Aether 播放",
                                       failedKernels: failedKernelList,
+                                      resumeAt: liveResumeAt,
                                       onErrorFallback: {
                                           kernelManuallySet = true
                                           StallMemory.clear(line: stallLine, ifBadKernel: resolved?.audio != nil ? "remux" : "aether")
@@ -2192,7 +2210,7 @@ struct PlayerPage: View {
                                               kernel = "aether"
                                           }
                                       },
-                                      onFullscreenTap: inline ? { showFullscreen = true } : nil, inline: inline)
+                                      onFullscreenTap: { showFullscreen.toggle() }, inline: inline)
                         .ignoresSafeArea(edges: inline ? [] : .all)
                         .id("fs" + url.absoluteString + kernel + episode.id)
                     }
