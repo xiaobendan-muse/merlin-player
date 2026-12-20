@@ -732,11 +732,17 @@ enum DriveGroup {
             if grouped[m]?[s] == nil { subOrder[m, default: []].append(s) }
             grouped[m, default: [:]][s, default: []].append(item)
         }
-        return majorOrder.map { m in
+        // 大组按盘序（首选置顶+拖拽序），非网盘组保持首现相对序排后
+        let sortedMajors = majorOrder.enumerated().sorted {
+            let ra = NetdiskLinePrefs.driveRank(lineName: $0.element)
+            let rb = NetdiskLinePrefs.driveRank(lineName: $1.element)
+            return ra != rb ? ra < rb : $0.offset < $1.offset
+        }.map(\.element)
+        return sortedMajors.map { m in
             (major: m, subs: (subOrder[m] ?? []).map { s in
                 (sub: s, entries: (grouped[m]?[s] ?? []).enumerated().sorted {
-                    let ra = QualityBucket.rank(bucket($0.element))
-                    let rb = QualityBucket.rank(bucket($1.element))
+                    let ra = NetdiskLinePrefs.qualityRank(text: bucket($0.element) + " " + line($0.element))
+                    let rb = NetdiskLinePrefs.qualityRank(text: bucket($1.element) + " " + line($1.element))
                     if ra != rb { return ra < rb }
                     let fa = formatRank($0.element), fb = formatRank($1.element)
                     if fa != fb { return fa < fb }
@@ -1346,7 +1352,7 @@ struct TMDBDetailView: View {
     private var firstPlayable: (JSModule, DetailResult.Source, DetailResult.Episode, DetailResult, Item)? {
         if episodesLoading { return nil }
         // 同集多清晰度全量候选，播放行默认最高画质变体（线路名+集名分桶，画质优先）
-        var best: (rank: Int, format: Int, size: Double, value: (JSModule, DetailResult.Source, DetailResult.Episode, DetailResult, Item))?
+        var best: (drive: Int, rank: Int, format: Int, size: Double, value: (JSModule, DetailResult.Source, DetailResult.Episode, DetailResult, Item))?
         for match in matches {
             for source in match.1.sources {
                 let eps: [DetailResult.Episode]
@@ -1358,13 +1364,15 @@ struct TMDBDetailView: View {
                     eps = source.episodes   // 电影多版本全量候选选最高画质
                 }
                 for ep in eps {
-                    let rank = QualityBucket.rank(QualityBucket.bucket(source.name + " " + ep.name))
+                    let drive = NetdiskLinePrefs.driveRank(lineName: source.name)
+                    let rank = NetdiskLinePrefs.qualityRank(text: source.name + " " + ep.name)
                     let format = QualityBucket.formatRank(source.name + " " + ep.name)
                     let size = QualityBucket.parseSize(ep.name)
-                    if best == nil || rank < best!.rank
-                        || (rank == best!.rank && format < best!.format)
-                        || (rank == best!.rank && format == best!.format && size > best!.size) {
-                        best = (rank, format, size, (match.0, source, ep, match.1, match.2))
+                    if best == nil || drive < best!.drive
+                        || (drive == best!.drive && rank < best!.rank)
+                        || (drive == best!.drive && rank == best!.rank && format < best!.format)
+                        || (drive == best!.drive && rank == best!.rank && format == best!.format && size > best!.size) {
+                        best = (drive, rank, format, size, (match.0, source, ep, match.1, match.2))
                     }
                 }
             }
@@ -1449,12 +1457,17 @@ struct TMDBDetailView: View {
                     HStack(spacing: 8) {
                         ForEach(["全部"] + presentBuckets, id: \.self) { b in
                             Button { qualityFilter = b } label: {
-                                Text(b)
-                                    .font(.subheadline.weight(qualityFilter == b ? .bold : .regular))
-                                    .padding(.horizontal, 14).padding(.vertical, 7)
-                                    .background(qualityFilter == b ? Color.black : Theme.card,
-                                                in: Capsule())
-                                    .foregroundStyle(qualityFilter == b ? .white : .primary)
+                                HStack(spacing: 4) {
+                                    if qualityFilter == b {
+                                        Image(systemName: "checkmark").font(.caption.bold())
+                                    }
+                                    Text(b)
+                                }
+                                .font(.subheadline.weight(qualityFilter == b ? .bold : .regular))
+                                .padding(.horizontal, 14).padding(.vertical, 7)
+                                .background(qualityFilter == b ? Theme.selectedBg : Theme.card,
+                                            in: Capsule())
+                                .foregroundStyle(qualityFilter == b ? Theme.selectedFg : .primary)
                             }
                             .buttonStyle(PressableButtonStyle())
                         }

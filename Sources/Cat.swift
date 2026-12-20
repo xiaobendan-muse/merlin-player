@@ -1085,16 +1085,18 @@ struct CatDetailView: View {
     // 播放行默认目标：全量候选里选画质最高（同画质先比格式再比大小）的一个，
     // 猫源不归池不留三，资源区全量展示（范围更正：归池留三只模块 Hamo/TMDB）
     private func bestPlayHit(choice: CatEpisodeChoice) -> (Int, (String, String, String))? {
-        var best: (rank: Int, format: Int, size: Double, hit: (Int, (String, String, String)))?
+        var best: (drive: Int, rank: Int, format: Int, size: Double, hit: (Int, (String, String, String)))?
         for (i, g) in groups.enumerated() {
             for ep in matchedEpisodes(in: g, choice: choice) {
-                let rank = QualityBucket.rank(QualityBucket.bucket(g.0 + " " + ep.0))
+                let drive = NetdiskLinePrefs.driveRank(lineName: g.0)
+                let rank = NetdiskLinePrefs.qualityRank(text: g.0 + " " + ep.0)
                 let format = QualityBucket.formatRank(g.0 + " " + ep.0)
                 let size = QualityBucket.parseSize(ep.0)
-                if best == nil || rank < best!.rank
-                    || (rank == best!.rank && format < best!.format)
-                    || (rank == best!.rank && format == best!.format && size > best!.size) {
-                    best = (rank, format, size, (i, ep))
+                if best == nil || drive < best!.drive
+                    || (drive == best!.drive && rank < best!.rank)
+                    || (drive == best!.drive && rank == best!.rank && format < best!.format)
+                    || (drive == best!.drive && rank == best!.rank && format == best!.format && size > best!.size) {
+                    best = (drive, rank, format, size, (i, ep))
                 }
             }
         }

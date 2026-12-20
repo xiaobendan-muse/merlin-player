@@ -139,8 +139,11 @@ struct RexOverlay: View {
     private var topBar: some View {
         GeometryReader { geo in
             HStack(spacing: 10) {
-                glassButton("chevron.left") { onClose() }
-                    .accessibilityLabel("关闭")
+                // 内嵌详情已有悬浮返回钮常显，这里再放一个会双箭头重叠，只留悬浮那个
+                if !inline {
+                    glassButton("chevron.left") { onClose() }
+                        .accessibilityLabel("关闭")
+                }
                 Spacer()
                 if isLive {
                     Text("LIVE").font(.caption.bold()).foregroundStyle(.white).lineLimit(1).fixedSize()

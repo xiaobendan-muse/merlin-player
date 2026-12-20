@@ -17,6 +17,9 @@ enum Theme {
     static let separator = Color(UIColor { $0.userInterfaceStyle == .dark
         ? UIColor.white.withAlphaComponent(0.12)
         : UIColor.black.withAlphaComponent(0.08) })
+    // 选中态：浅色黑底白字、深色白底黑字
+    static let selectedBg = Color(UIColor { $0.userInterfaceStyle == .dark ? .white : .black })
+    static let selectedFg = Color(UIColor { $0.userInterfaceStyle == .dark ? .black : .white })
     static let accent = Color(red: 0.45, green: 0.35, blue: 0.95)
     static let accentSoft = Color(red: 0.45, green: 0.35, blue: 0.95).opacity(0.12)
     static let live = Color(red: 1, green: 0.23, blue: 0.19)
@@ -279,6 +282,7 @@ struct PlayerLoadingView: View {
     var timeout: Double = 10
     var onCancel: (() -> Void)? = nil
     var onRetry: (() -> Void)? = nil
+    var hideClose = false   // 内嵌详情已有悬浮返回，解析阶段藏自带叉防双钮重叠
     var extraActionLabel: String? = nil
     var onExtraAction: (() -> Void)? = nil
     @State private var started = Date()
@@ -288,7 +292,7 @@ struct PlayerLoadingView: View {
             Color.black.ignoresSafeArea()
             VStack(spacing: 0) {
                 HStack(spacing: 12) {
-                    if let onCancel {
+                    if let onCancel, !hideClose {
                         Button { onCancel() } label: {
                             Image(systemName: "xmark").font(.headline)
                                 .frame(width: 44, height: 44)
@@ -1412,7 +1416,7 @@ struct DetailView: View {
         .buttonStyle(PressableButtonStyle())
     }
 
-    // 线路胶囊 chip：选中黑底，替代重复名列表的第一眼选择
+    // 线路胶囊 chip：选中浅黑底白字/深白底黑字+勾，替代重复名列表
     private func sourceChips(_ d: DetailResult) -> some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
@@ -1420,12 +1424,17 @@ struct DetailView: View {
                     Button {
                         sourceIndex = idx
                     } label: {
-                        Text(source.name.isEmpty ? "线路\(idx + 1)" : source.name)
-                            .font(.subheadline.weight(idx == sourceIndex ? .bold : .regular))
-                            .padding(.horizontal, 14).padding(.vertical, 8)
-                            .background(idx == sourceIndex ? Color.black : Theme.card,
-                                        in: Capsule())
-                            .foregroundStyle(idx == sourceIndex ? .white : .primary)
+                        HStack(spacing: 4) {
+                            if idx == sourceIndex {
+                                Image(systemName: "checkmark").font(.caption.bold())
+                            }
+                            Text(source.name.isEmpty ? "线路\(idx + 1)" : source.name)
+                        }
+                        .font(.subheadline.weight(idx == sourceIndex ? .bold : .regular))
+                        .padding(.horizontal, 14).padding(.vertical, 8)
+                        .background(idx == sourceIndex ? Theme.selectedBg : Theme.card,
+                                    in: Capsule())
+                        .foregroundStyle(idx == sourceIndex ? Theme.selectedFg : .primary)
                     }
                     .buttonStyle(PressableButtonStyle())
                 }
@@ -2125,14 +2134,15 @@ struct PlayerPage: View {
     // 全屏钮统一切换 showFullscreen：进全屏原地扩满+按方向旋转，退全屏缩回小窗
     private func kernelPlayerContent(inline: Bool) -> AnyView {
         AnyView(
-            ZStack {
-                Color.black.ignoresSafeArea()
+            // 诊断：内嵌底部对齐，画面贴黑边下沿、顶部缺口=偏移量
+            ZStack(alignment: inline ? .bottom : .center) {
+                Color.black.ignoresSafeArea(edges: inline ? [] : .all)
                 kernelBranch(inline: inline)
                 subtitleOverlay
                 // 弹幕宿主层：三内核共用一份渲染+面板，切内核不丢不重下
                 if currentURL != nil {
                     DanmakuOverlay(controller: danmaku, currentTime: aetherTime, isPlaying: danmakuPlaying)
-                        .ignoresSafeArea(edges: .all)
+                        .ignoresSafeArea(edges: inline ? [] : .all)
                 }
                 if showDanmakuPanel {
                     DanmakuPanel(controller: danmaku) { showDanmakuPanel = false }
@@ -2188,6 +2198,7 @@ struct PlayerPage: View {
                     if probePending {
                         PlayerLoadingView(stage: "探测流形态…", timeout: 8,
                                           onCancel: { closePlayerPage() },
+                                          hideClose: inline,
                                           extraActionLabel: "跳过探测直接播",
                                           onExtraAction: { probeDoneURL = url.absoluteString })
                     } else if useRemux {
@@ -2234,7 +2245,7 @@ struct PlayerPage: View {
                                         onNext: nextEpisodeAction, onPrev: prevEpisodeAction,
                                         onFullscreenTap: { showFullscreen.toggle() }, inline: inline,
                                         isFavorite: isFavorite, onToggleFavorite: { toggleFavorite() })
-                            .ignoresSafeArea(edges: .all)
+                            .ignoresSafeArea(edges: inline ? [] : .all)
                             .id("remux" + url.absoluteString + episode.id)
                     } else if useFS {
                         makeFSPlayerTrialView(
@@ -2305,7 +2316,7 @@ struct PlayerPage: View {
                             }, inline: inline,
                             isFavorite: isFavorite, onToggleFavorite: { toggleFavorite() },
                             decryptKey: resolved?.decryptKey)
-                            .ignoresSafeArea(edges: .all)
+                            .ignoresSafeArea(edges: inline ? [] : .all)
                             .id("fsplayer" + url.absoluteString + episode.id)
                             .onAppear { NativePiPSession.shared.takeover(except: nil) }
                             .playerOrientation(isLive: isLiveStream)
@@ -2382,7 +2393,7 @@ struct PlayerPage: View {
                                             skipOutro: isLiveStream ? 0 : Double(UserDefaults.standard.integer(forKey: "skipOutro." + detail.title)),
                                             failedKernels: failedKernelList, inline: inline,
                                             isFavorite: isFavorite, onToggleFavorite: { toggleFavorite() })
-                            .ignoresSafeArea(edges: .all)
+                            .ignoresSafeArea(edges: inline ? [] : .all)
                             .id("aether" + url.absoluteString + kernel + episode.id)
                             // Aether 页接管：停旧 Native 小窗，防跨内核双播
                             .onAppear { NativePiPSession.shared.takeover(except: nil) }
@@ -2443,7 +2454,7 @@ struct PlayerPage: View {
                                       resumeAt: liveResumeAt,
                                       onFullscreenTap: { showFullscreen.toggle() }, inline: inline,
                                       isFavorite: isFavorite, onToggleFavorite: { toggleFavorite() })
-                        .ignoresSafeArea(edges: .all)
+                        .ignoresSafeArea(edges: inline ? [] : .all)
                         .id("fs" + url.absoluteString + kernel + episode.id)
                     }
                 } else if let error {
@@ -2466,7 +2477,8 @@ struct PlayerPage: View {
                     // 解析不等转场：进全屏立即显阶段，>10 秒出诊断+重试（BUG-22）
                     PlayerLoadingView(stage: "解析地址…", timeout: 10,
                                       onCancel: { closePlayerPage() },
-                                      onRetry: { Task { await resolve() } })
+                                      onRetry: { Task { await resolve() } },
+                                      hideClose: inlineEmbedded && !showFullscreen)
                 }
     }
 
