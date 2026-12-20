@@ -33,7 +33,6 @@ enum SettingsKey {
     static let autoRotate = "settings.autoRotate"
     static let bufferSeconds = "settings.bufferSeconds"
     static let defaultKernel = "settings.defaultKernel"
-    static let remuxMaxBitrate = "settings.remuxMaxBitrate" // Mbps，0=不限
     static let autoPiP = "settings.autoPiP"
     static let fullscreenDirection = "settings.fullscreenDirection" // auto/landscape/portrait
     static let longPressRate = "settings.longPressRate"
@@ -2431,7 +2430,6 @@ struct PlaybackSettingsView: View {
     @AppStorage("seekSeconds") private var seekSeconds = 10
     @AppStorage("controlHide") private var controlHide = 5
     @AppStorage(SettingsKey.defaultKernel) private var defaultKernel = "auto"
-    @AppStorage(SettingsKey.remuxMaxBitrate) private var remuxMaxBitrate = 0.0
     @AppStorage(SettingsKey.fullscreenDirection) private var fullscreenDirection = "auto"
     @AppStorage(SettingsKey.longPressRate) private var longPressRate = 2.0
     @AppStorage(SettingsKey.doubleTapLeft) private var doubleTapLeft = "seekBack"
@@ -2556,24 +2554,15 @@ struct PlaybackSettingsView: View {
                     Toggle("显示网速 / 视频信息", isOn: $showVideoInfo)
                 }
             }
-            if show("内核 aether fsplayer 原生 封装 重封装 码率 高级") {
+            if show("内核 aether fsplayer 原生 高级") {
                 Section("内核（高级）") {
                     Picker("默认内核", selection: $defaultKernel) {
                         Text("自动").tag("auto")
                         Text("Aether").tag("aether")
                         Text("FSPlayer").tag("fsplayer")
                         Text("系统原生").tag("avplayer")
-                        Text("封装").tag("remux")
                     }
                     Text("作用于模块起始播放；模块自报内核、分离音轨与卡顿记忆仍可覆盖，播放失败自动降档不变。")
-                        .font(.caption2).foregroundStyle(.secondary)
-                    Picker("重封装码率上限", selection: $remuxMaxBitrate) {
-                        Text("不限").tag(0.0)
-                        Text("≤4 Mbps").tag(4.0)
-                        Text("≤10 Mbps").tag(10.0)
-                        Text("≤25 Mbps").tag(25.0)
-                    }
-                    Text("只作用于重封装选档：取不超上限的最高档，全超则取最低档。")
                         .font(.caption2).foregroundStyle(.secondary)
                 }
             }
@@ -2691,7 +2680,6 @@ struct SettingsView: View {
                     }
                     Section("鸣谢") {
                         creditRow("AetherEngine", "播放内核", "github.com/superuser404notfound/AetherEngine")
-                        creditRow("RemuxKit", "自编译重封装（拆流换 fMP4 硬解）", nil)
                         creditRow("Hamo", "JS 模块协议参考（apiVersion 3）", nil)
                         creditRow("TMDB", "影视元数据", "themoviedb.org")
                         creditRow("Emby", "媒体服务器接口", "emby.media")
@@ -3556,11 +3544,9 @@ struct DirectPlayerPage: View {
     var failedKernelList: [String] {
         var list: [String] = []
         if fsFailedURL == activeURL { list.append("fsplayer") }
-        if remuxFailedURL == activeURL { list.append("remux") }
         if nativeFallbackURL == activeURL { list.append("avplayer") }
         return list
     }
-    @State private var remuxFailedURL: String? = nil
     @State private var probeDoneURL: String? = nil
     // AV 直连失败自动降 Aether 只降一次（按 URL 记，防环）
     @State private var nativeFallbackURL: String? = nil
@@ -3599,9 +3585,6 @@ struct DirectPlayerPage: View {
     }
     private var autoRouteEligible: Bool {
         kernel == "auto" || (kernel == nil && (effectiveStartKernel == "aether" || effectiveStartKernel == "auto"))
-    }
-    private var useRemux: Bool {
-        (kernel ?? effectiveStartKernel) == "remux"
     }
     private var useFS: Bool {
         (kernel ?? effectiveStartKernel) == "fsplayer"
@@ -3670,40 +3653,6 @@ struct DirectPlayerPage: View {
                                       onCancel: { closeDirectPlayer() },
                                       extraActionLabel: "跳过探测直接播",
                                       onExtraAction: { probeDoneURL = activeURL })
-                } else if useRemux {
-                    RemuxPlayerView(url: url, headers: effectiveHeaders, title: activeTitle,
-                                    danmakuInfoText: danmakuInfoText,
-                                    danmakuOn: danmaku.isOn,
-                                    onToggleDanmaku: { danmaku.isOn = $0 },
-                                    onOpenDanmakuPanel: { showDanmakuPanel = true },
-                                    onTime: { t in aetherTime = t; if t > 1, historyRecordedEp != curEp { recordHistory(ep: curEp) } }, onPlayingChange: { danmakuPlaying = $0 },
-                                    autoRouted: fsFailedURL == activeURL, isLive: isLive,
-                                    failedKernels: failedKernelList,
-                                    onClose: { closeDirectPlayer() },
-                                    onKernelChange: { k in
-                                        StallMemory.clear(line: stallLine, ifBadKernel: k)
-                                        if k == "fsplayer" { fsFailedURL = nil }
-                                        if k == "remux" { remuxFailedURL = nil }
-                                        kernel = k
-                                    },
-                                    onFallback: {
-                                        remuxFailedURL = activeURL
-                                        StallMemory.record(line: stallLine, badKernel: "remux")
-                                        // 自动链 Aether→FS→重封装→AV：FS 已失败过不再回 Aether 互踢
-                                        kernel = fsFailedURL == activeURL ? "avplayer" : "aether"
-                                    },
-                                    progressKey: (progressKey.isEmpty ? "direct|\(title)|\(urlString)" : progressKey) + "|\(curEp)",
-                                    episodeNames: episodeTitles, currentEpisode: curEp,
-                                    onSelectEpisode: episodeTitles.isEmpty ? nil : { idx in selectEpisode(idx) },
-                                    variantLabels: activeVariantLabels,
-                                    currentVariant: variantIndex ?? startVariant,
-                                    onSelectVariant: activeVariantURLs.count > 1 ? { idx in selectVariant(idx) } : nil,
-                                    onNext: (curEp + 1 < episodeTitles.count) ? { selectEpisode(curEp + 1) } : nil,
-                                    onPrev: prevEpisodeAction,
-                                    onFullscreenTap: { toggleDirectFullscreen() }, inline: inlineWindow,
-                                    isFavorite: isFavorite, onToggleFavorite: { toggleFavorite() })
-                        .id(activeURL + "|remux|\(curEp)")
-                        .ignoresSafeArea(edges: inlineWindow ? [] : .all)
                 } else if useFS {
                     makeFSPlayerTrialView(
                         url: url, headers: effectiveHeaders,
@@ -3725,7 +3674,6 @@ struct DirectPlayerPage: View {
                         onKernel: { k in
                             StallMemory.clear(line: stallLine, ifBadKernel: k)
                             if k == "fsplayer" { fsFailedURL = nil }
-                            if k == "remux" { remuxFailedURL = nil }
                             kernel = k
                         },
                         onTime: { t in
@@ -3761,7 +3709,7 @@ struct DirectPlayerPage: View {
                             // FS 失败自动降重封装；重封装也失败过则降 Aether，链有界不互踢
                             fsFailedURL = activeURL
                             StallMemory.record(line: stallLine, badKernel: "fsplayer")
-                            kernel = remuxFailedURL == activeURL ? "aether" : "remux"
+                            kernel = "avplayer"
                         }, inline: inlineWindow,
                         isFavorite: isFavorite, onToggleFavorite: { toggleFavorite() })
                         .id(activeURL + "|fsplayer|\(curEp)")
@@ -3785,17 +3733,16 @@ struct DirectPlayerPage: View {
                         onOpenDanmakuPanel: { showDanmakuPanel = true },
                         externalSubtitles: activeSubtitles,
                         onKernel: { k in
-                            if k == "remux" || k == "fsplayer" {
+                            if k == "fsplayer" {
                                 StallMemory.record(line: stallLine, badKernel: "aether")
                                 if k == "fsplayer" { fsFailedURL = nil }
-                                if k == "remux" { remuxFailedURL = nil }
                             } else { StallMemory.clear(line: stallLine, ifBadKernel: k) }
                             kernel = k
                         },
                         onAutoFailure: {
                             // Aether 黑屏/失败自动切 FS；FS 已失败过的 URL 改降重封装防环
                             StallMemory.record(line: stallLine, badKernel: "aether")
-                            kernel = fsFailedURL == activeURL ? "remux" : "fsplayer"
+                            kernel = fsFailedURL == activeURL ? "avplayer" : "fsplayer"
                         },
                         onTime: { t in
                             if abs(t - aetherTime) >= 1 {
@@ -3842,7 +3789,7 @@ struct DirectPlayerPage: View {
                                      nativeFallbackURL = activeURL
                                      StallMemory.record(line: stallLine, badKernel: "avplayer")
                                      // 链尾 AV 也失败且 FS/重封装都失败过：停错误页手动选，不回 Aether 互踢
-                                     if !(fsFailedURL == activeURL && remuxFailedURL == activeURL) {
+                                     if fsFailedURL != activeURL {
                                          kernel = "aether"
                                      }
                                  },
@@ -3882,7 +3829,7 @@ struct DirectPlayerPage: View {
             }
             // 外挂字幕 overlay：原生/重封装无外挂字幕接口，宿主层按时钟渲染 SRT/VTT，
             // 切内核不丢（Aether/FS 自带渲染时不叠加）
-            if (useRemux || (!useFS && (kernel ?? effectiveStartKernel) == "avplayer")),
+            if (!useFS && (kernel ?? effectiveStartKernel) == "avplayer"),
                let cue = subtitleCues.first(where: { let t = aetherTime - UserDefaults.standard.double(forKey: "subtitle.delay"); return t >= $0.start && t <= $0.end }) {
                 VStack {
                     Spacer()
@@ -4004,7 +3951,7 @@ struct DirectPlayerPage: View {
             if let size = r.videoSize {
                 OrientationResolver.autoRotateIfEnabled(videoSize: size, isLive: isLive)
             }
-            if r.useRemux && aetherTime < 2 { autoFSURL = target }
+            if r.weirdStream && aetherTime < 2 { autoFSURL = target }
             probeDoneURL = target
         }
     }
@@ -4267,7 +4214,6 @@ struct MerlinPlayerView: View {
     var onPrev: (() -> Void)? = nil
     var isLive = false
     // 重封装真实时长/产出完成态：EVENT 清单时长是产出量，不能拿它判播完/清进度
-    var remuxState: (() -> (duration: Double, finished: Bool))? = nil
     // 显性提示（如分离音轨未合流无声），不许静默
     var notice: String? = nil
     // 错误页主出口文案+动作由宿主按实际回退路由下传，不许写死「切 Aether」：
@@ -4614,7 +4560,7 @@ struct MerlinPlayerView: View {
             coordinator.load(url: url, headers: headers, startAt: startAt,
                              bufferSeconds: UserDefaults.standard.object(forKey: SettingsKey.bufferSeconds) as? Double ?? 60,
                              isLive: isLive,
-                             knownDuration: remuxState?().duration ?? 0)
+                             knownDuration: 0)
             skipTask?.cancel()
             skipTask = Task {
                 while !Task.isCancelled {
@@ -4627,14 +4573,7 @@ struct MerlinPlayerView: View {
                         if ProgressGate.shouldWrite(key: progressKey, t: cur) { dict[progressKey] = cur }
                         UserDefaults.standard.set(dict, forKey: SettingsKey.progress)
                     }
-                    let remux = remuxState?()
-                    // demuxer 时长晚到/重建后变化：同步给 coordinator 刷总时长显示
-                    if let remuxDuration = remux?.duration, remuxDuration > 0,
-                       coordinator.knownDuration != remuxDuration {
-                        coordinator.knownDuration = remuxDuration
-                    }
-                    let remuxUnfinished = remux != nil && !(remux?.finished ?? true)
-                    let effectiveTotal = max(total, Int(remux?.duration ?? 0))
+                    let effectiveTotal = total
                     // 只按本剧标记自动跳，不用全局默认秒数（用户定版）
                     let showKey = title.components(separatedBy: "·").first?.trimmingCharacters(in: .whitespaces) ?? title
                     let skipIntro = UserDefaults.standard.integer(forKey: "skipIntro." + showKey)
@@ -4647,7 +4586,7 @@ struct MerlinPlayerView: View {
                         coordinator.seek(time: TimeInterval(skipIntro))
                     }
                     if skipOutro > 0 && !skippedOutro && effectiveTotal > 0
-                        && !remuxUnfinished && cur >= effectiveTotal - skipOutro {
+                        && cur >= effectiveTotal - skipOutro {
                         skippedOutro = true
                         coordinator.seek(time: TimeInterval(effectiveTotal))
                     }
@@ -4676,7 +4615,7 @@ struct MerlinPlayerView: View {
                         stallSeconds = 0
                         lastStallCheckTime = cur
                     }
-                    if sawMidPlayback && !autoNextFired && !remuxUnfinished
+                    if sawMidPlayback && !autoNextFired
                         && (UserDefaults.standard.object(forKey: "settings.autoNextEpisode") as? Bool ?? true)
                         && effectiveTotal > 10 && cur >= effectiveTotal - 1,
                        let onNext {
@@ -4715,8 +4654,7 @@ struct MerlinPlayerView: View {
                UserDefaults.standard.object(forKey: SettingsKey.rememberProgress) as? Bool ?? true {
                 var dict = UserDefaults.standard.dictionary(forKey: SettingsKey.progress) as? [String: Int] ?? [:]
                 let cur = coordinator.currentTime, total = coordinator.totalTime
-                let remuxDone = remuxState.map { $0().finished } ?? true
-                if remuxDone && total > 0 && cur >= total - 10 { dict.removeValue(forKey: progressKey) }
+                if total > 0 && cur >= total - 10 { dict.removeValue(forKey: progressKey) }
                 else if cur > 5 { if ProgressGate.shouldWrite(key: progressKey, t: cur) { dict[progressKey] = cur } }
                 UserDefaults.standard.set(dict, forKey: SettingsKey.progress)
             }
@@ -4776,7 +4714,7 @@ struct MerlinPlayerView: View {
             .trimmingCharacters(in: .whitespaces) ?? title
         let skipSet = UserDefaults.standard.integer(forKey: "skipIntro." + showKey) > 0
             || UserDefaults.standard.integer(forKey: "skipOutro." + showKey) > 0
-        let kernelName = kernel == "auto" ? "自动" : kernel == "remux" ? "封装" : "系统原生"
+        let kernelName = kernel == "auto" ? "自动" : "系统原生"
         let variantName = variantLabels.count > 1 && variantLabels.indices.contains(currentVariant)
             ? variantLabels[currentVariant] : nil
         return PlayerSettingsPanel(
@@ -4972,7 +4910,7 @@ struct MerlinPlayerView: View {
                                 }
                             }
                         case "kernel":
-                            ForEach([("auto", "自动"), ("aether", "Aether"), ("fsplayer", "FSPlayer"), ("avplayer", "系统原生"), ("remux", "封装")], id: \.0) { value, label in
+                            ForEach([("auto", "自动"), ("aether", "Aether"), ("fsplayer", "FSPlayer"), ("avplayer", "系统原生")], id: \.0) { value, label in
                                 Button {
                                     closePanel()
                                     kernel = value
@@ -5014,11 +4952,11 @@ struct MerlinPlayerView: View {
                                 closePanel()
                             }.foregroundStyle(.white)
         case "audio":
-            TracksPanel(coordinator: coordinator, isRemux: kernel == "remux", section: "audio")
+            TracksPanel(coordinator: coordinator, section: "audio")
         case "subtitle":
-            TracksPanel(coordinator: coordinator, isRemux: kernel == "remux", section: "subtitle")
+            TracksPanel(coordinator: coordinator, section: "subtitle")
         default: // tracks
-            TracksPanel(coordinator: coordinator, isRemux: kernel == "remux")
+            TracksPanel(coordinator: coordinator, )
         }
     }
 
@@ -5078,7 +5016,6 @@ struct TracksPanel: View {
     @ObservedObject var coordinator: NativePlayerCoordinator
     // FEAT-06/07 重封装边界：MRDemuxer 只取第一条过门音频、不映射字幕流，
     // 本地清单只有单音轨无字幕轨，面板明说不假装可选（多轨请切 Aether）。
-    var isRemux: Bool = false
     var section: String = "all"  // all / audio / subtitle（全屏音轨字幕分钮）
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -5117,11 +5054,6 @@ struct TracksPanel: View {
                              selected: coordinator.selectedOption(.audible)?.isEqual(option) == true)
                 }
             }
-            }
-            if isRemux {
-                Text("重封装只合流第一条音轨、不带字幕；多音轨/字幕请切 Aether 内核。")
-                    .font(.caption).foregroundStyle(.white.opacity(0.6))
-                    .padding(.top, 8)
             }
             // 选中态刷新靠 coordinator.select 里的 objectWillChange,不用透明 Text 撑
         }

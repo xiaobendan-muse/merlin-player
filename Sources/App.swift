@@ -2020,7 +2020,6 @@ struct PlayerPage: View {
         var list: [String] = []
         let cur = currentURL?.absoluteString
         if fsFailedURL == cur { list.append("fsplayer") }
-        if remuxFailedURL == cur { list.append("remux") }
         if nativeFallbackURL == cur { list.append("avplayer") }
         return list
     }
@@ -2029,7 +2028,6 @@ struct PlayerPage: View {
     @State private var nativeFallbackURL: String? = nil
     // 重封装失败回退状态位（按 URL 记）：压过分离音轨强制重封装条件，
     // 否则失败只改 kernel、useRemux 仍 true，停在 spinner 假出口。手动再选重封装时清除重试
-    @State private var remuxFailedURL: String? = nil
     @State private var resolveGen = 0
     @State private var showFullscreen = false
     @State private var currentVariant = 0
@@ -2092,19 +2090,7 @@ struct PlayerPage: View {
         // CENC 加密流只有 FS 带 decryption_key 能解，自动路由直达 FS
         (kernel == "fsplayer" || probeRoutedFS
          || (resolved?.decryptKey?.isEmpty == false && !kernelManuallySet))
-            && resolved?.audio == nil
-    }
-    private var useRemux: Bool {
-        // 重封装已失败回退的 URL 不再进重封装（压过下面分离音轨强制条件）
-        if remuxFailedURL != nil && remuxFailedURL == currentURL?.absoluteString { return false }
-        // 分离音轨只能靠重封装合流（Aether/原生都无 split 接口）：除手动 AVPlayer（显性无声提示）
-        // 外一律强制重封装，手动选 Aether/自动也不落无声假出口，菜单 pill 显实际路由「重封装」
-        // 直播守卫（片A P0）：分离音轨强制/预探自动路由不进重封装（贴边缘冻结）；
-        // kernel=="remux" 是用户手动选，保留。直播分离音轨落 Aether/AV 并有无声 notice
-        // 分离音轨 FS 也无合流接口：强制重封装压过 FS（手动 AV 除外显性无声）
-        // 用户默认封装遇直播不进重封装（手动切的保留）；分离音轨直播同守卫
-        return (kernel == "remux" && (kernelManuallySet || !isLiveStream))
-            || (!isLiveStream && resolved?.audio != nil && kernel != "avplayer")
+            
     }
     private var probePending: Bool {
         // 探测与起播并行：默认直达内核，探测后台跑，怪流且未起播才切 FS
@@ -2328,7 +2314,7 @@ struct PlayerPage: View {
                     if let size = r.videoSize {
                         OrientationResolver.autoRotateIfEnabled(videoSize: size, isLive: isLiveStream)
                     }
-                    if r.useRemux && aetherTime < 2 { autoFSURL = url.absoluteString }
+                    if r.weirdStream && aetherTime < 2 { autoFSURL = url.absoluteString }
                     probeDoneURL = url.absoluteString
                 }
         )
@@ -2344,54 +2330,6 @@ struct PlayerPage: View {
                                           hideClose: inline,
                                           extraActionLabel: "跳过探测直接播",
                                           onExtraAction: { probeDoneURL = url.absoluteString })
-                    } else if useRemux {
-                        RemuxPlayerView(url: url, headers: currentHeaders,
-                                        audioURL: resolved?.audio.flatMap { URL(string: $0.url) },
-                                        audioHeaders: resolved?.audio?.headers ?? [:],
-                                        title: "\(detail.title) · \(episode.name)",
-                                        danmakuInfoText: danmakuInfoText,
-                                        danmakuOn: danmaku.isOn,
-                                        onToggleDanmaku: { danmaku.isOn = $0 },
-                                        onOpenDanmakuPanel: { showDanmakuPanel = true },
-                                        onTime: { [key = progressKey] t in aetherTime = t; aetherTimeKey = key },
-                                        onPlayingChange: { danmakuPlaying = $0 },
-                                        autoRouted: fsFailedURL == url.absoluteString, isLive: isLiveStream,
-                                        fallbackLabel: resolved?.audio != nil
-                                            ? "无声播放（分离音轨未合流）" : "切 Aether 播放",
-                                        failedKernels: failedKernelList,
-                                        onClose: { closePlayerPage() },
-                                        onKernelChange: { k in
-                                            kernelManuallySet = true
-                                            StallMemory.clear(line: stallLine, ifBadKernel: k)
-                                            if k == "remux" { remuxFailedURL = nil }
-                                            kernel = k
-                                        },
-                                        onFallback: {
-                                            // 记失败状态位压过分离音轨强制重封装；分离音轨降 AV 无声
-                                            // （显性 notice），其余降 Aether。不记位会停 spinner 假出口
-                                            remuxFailedURL = url.absoluteString
-                                            StallMemory.record(line: stallLine, badKernel: "remux")
-                                            kernelManuallySet = true
-                                            // 自动链 Aether→FS→重封装→AV：FS 已失败过不再回 Aether 互踢
-                                            kernel = (resolved?.audio != nil || fsFailedURL == url.absoluteString)
-                                                ? "avplayer" : "aether"
-                                        },
-                                        progressKey: progressKey,
-                                        episodeNames: source.episodes.map { $0.name },
-                                        currentEpisode: source.episodes.firstIndex { $0.id == episode.id } ?? 0,
-                                        onSelectEpisode: { idx in
-                                            guard source.episodes.indices.contains(idx) else { return }
-                                            episode = source.episodes[idx]
-                                            Task { await resolve() }
-                                        },
-                                        variantLabels: (resolved?.variants ?? []).map { $0.label },
-                                        currentVariant: currentVariant,
-                                        onSelectVariant: { idx in selectVariant(idx) },
-                                        onNext: nextEpisodeAction, onPrev: prevEpisodeAction,
-                                        onFullscreenTap: { showFullscreen.toggle() }, inline: inline,
-                                        isFavorite: isFavorite, onToggleFavorite: { toggleFavorite() })
-                            .ignoresSafeArea(edges: inline ? [] : .all)
-                            .id("remux" + url.absoluteString + episode.id)
                     } else if useFS {
                         makeFSPlayerTrialView(
                             url: url, headers: currentHeaders,
@@ -2419,7 +2357,6 @@ struct PlayerPage: View {
                             onKernel: { k in
                                 kernelManuallySet = true
                                 StallMemory.clear(line: stallLine, ifBadKernel: k)
-                                if k == "remux" { remuxFailedURL = nil }
                                 if k == "fsplayer" { fsFailedURL = nil }
                                 kernel = k
                             },
@@ -2457,7 +2394,7 @@ struct PlayerPage: View {
                                 fsFailedURL = url.absoluteString
                                 StallMemory.record(line: stallLine, badKernel: "fsplayer")
                                 kernelManuallySet = true
-                                kernel = remuxFailedURL == url.absoluteString ? "aether" : "remux"
+                                kernel = "avplayer"
                             }, inline: inline,
                             isFavorite: isFavorite, onToggleFavorite: { toggleFavorite() },
                             decryptKey: resolved?.decryptKey)
@@ -2465,7 +2402,7 @@ struct PlayerPage: View {
                             .id("fsplayer" + url.absoluteString + episode.id)
                             .onAppear { NativePiPSession.shared.takeover(except: nil) }
                             .playerOrientation(isLive: isLiveStream)
-                    } else if (kernel == "aether" || kernel == "auto") && resolved?.audio == nil {
+                    } else if kernel == "aether" || kernel == "auto" {
                         makeAetherTrialView(url: url, headers: currentHeaders,
                                             onClose: { closePlayerPage() },
                                             onFullscreen: { showFullscreen.toggle() },
@@ -2493,9 +2430,8 @@ struct PlayerPage: View {
                                             onKernel: { k in
                                                 kernelManuallySet = true
                                                 // 手动切离 Aether 记坏内核下次跳过；切回清记忆可选回
-                                                if k == "remux" || k == "fsplayer" {
+                                                if k == "fsplayer" {
                                                     StallMemory.record(line: stallLine, badKernel: "aether")
-                                                    if k == "remux" { remuxFailedURL = nil }
                                                     if k == "fsplayer" { fsFailedURL = nil }
                                                 } else {
                                                     StallMemory.clear(line: stallLine, ifBadKernel: k)
@@ -2506,7 +2442,7 @@ struct PlayerPage: View {
                                                 // Aether 黑屏/失败自动切 FS；FS 已失败过的 URL 改降重封装防环
                                                 StallMemory.record(line: stallLine, badKernel: "aether")
                                                 kernelManuallySet = true
-                                                kernel = fsFailedURL == url.absoluteString ? "remux" : "fsplayer"
+                                                kernel = fsFailedURL == url.absoluteString ? "avplayer" : "fsplayer"
                                             },
                                             onTime: { [key = progressKey, live = isLiveStream] t in
                                                 aetherTimeKey = key
@@ -2555,7 +2491,6 @@ struct PlayerPage: View {
                                       kernel: Binding(get: { kernel }, set: {
                                           kernelManuallySet = true
                                           StallMemory.clear(line: stallLine, ifBadKernel: $0)
-                                          if $0 == "remux" { remuxFailedURL = nil }
                                           kernel = $0
                                       }),
                                       progressKey: progressKey,
@@ -2566,7 +2501,7 @@ struct PlayerPage: View {
                                           StallMemory.record(line: stallLine, badKernel: "avplayer")
                                           kernelManuallySet = true
                                           // 直播自动降档不进重封装（手动错误页出口保留）
-                                          kernel = (!isLiveStream && resolved?.audio != nil) ? "remux" : "aether"
+                                          kernel = "aether"
                                       },
                                       episodeNames: source.episodes.map { $0.name },
                                       currentEpisode: source.episodes.firstIndex { $0.id == episode.id } ?? 0,
@@ -2579,24 +2514,17 @@ struct PlayerPage: View {
                                       currentVariant: currentVariant,
                                       onSelectVariant: { idx in selectVariant(idx) },
                                       onNext: nextEpisodeAction, onPrev: prevEpisodeAction, isLive: isLiveStream,
-                                      notice: (resolved?.audio != nil && (kernel == "avplayer" || isLiveStream
-                                          || remuxFailedURL == currentURL?.absoluteString))
-                                          ? "分离音轨未合流（无声）· 切重封装可合流" : nil,
+                                      notice: resolved?.audio != nil
+                                          ? "分离音轨未合流，可能无声" : nil,
                                       // 错误页手动出口与自动降档同路：分离音轨切重封装合流
                                       // （切 Aether 会被强制路由顶回重封装，是假出口），其余切 Aether；
                                       // 手动点击不走 nativeFallbackURL 一次守卫，自动降过也能再选
-                                      fallbackLabel: resolved?.audio != nil
-                                          ? "切重封装合流播放" : "切 Aether 播放",
+                                      fallbackLabel: "切 Aether 播放",
                                       failedKernels: failedKernelList,
                                       onErrorFallback: {
                                           kernelManuallySet = true
-                                          StallMemory.clear(line: stallLine, ifBadKernel: resolved?.audio != nil ? "remux" : "aether")
-                                          if resolved?.audio != nil {
-                                              remuxFailedURL = nil
-                                              kernel = "remux"
-                                          } else {
-                                              kernel = "aether"
-                                          }
+                                          StallMemory.clear(line: stallLine, ifBadKernel: "aether")
+                                          kernel = "aether"
                                       },
                                       resumeAt: liveResumeAt,
                                       onFullscreenTap: { showFullscreen.toggle() }, inline: inline,
@@ -2631,7 +2559,7 @@ struct PlayerPage: View {
 
     @ViewBuilder private var subtitleOverlay: some View {
                 // 外挂字幕 overlay：原生/重封装无外挂接口，宿主按时钟渲染，切内核不丢
-                if (useRemux || kernel == "avplayer"),
+                if kernel == "avplayer",
                    let cue = subtitleCues.first(where: { let t = aetherTime - UserDefaults.standard.double(forKey: "subtitle.delay"); return t >= $0.start && t <= $0.end }) {
                     VStack {
                         Spacer()
@@ -2772,7 +2700,8 @@ struct PlayerPage: View {
                     kernel = "aether"
                 } else if k == "avplayer" || k == "system" || k == "native" { kernel = "avplayer" }
                 else if k == "mpv" { kernel = "fsplayer" }
-                else if k == "aether" || k == "remux" || k == "auto" || k == "fsplayer" { kernel = k }
+                else if k == "aether" || k == "auto" || k == "fsplayer" { kernel = k }
+                else if k == "remux" { kernel = "auto" }
                 else if k == "ffmpeg" {
                     // 看剧AI海外线（wikjdd.cn）模块钉 ffmpeg：Aether 黑屏有声、重封装卡，
                     // FSPlayer 真机已验可播（2026-12-19），直达 FS 不再预探/降档绕圈。

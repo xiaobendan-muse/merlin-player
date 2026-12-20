@@ -36,11 +36,6 @@ jobs:
           find Vendor/python_packages -name "__pycache__" -type d -prune -exec rm -rf {} + 2>/dev/null || true
           du -sh Vendor/Python.xcframework Vendor/python_packages
           ls Vendor/python_packages | head -20
-      - name: Build remux libs
-        run: |
-          bash ffmpeg-build/build-ffmpeg-ios.sh
-          ls -lh ffmpeg-work/out-ios/lib
-          test -f ffmpeg-work/out-ios/include/libavformat/avformat.h
       - name: Install XcodeGen
         run: brew install xcodegen
       - name: Generate project
@@ -65,7 +60,6 @@ jobs:
           chmod -R u+w "$APP"
           for fw in "$APP"/Frameworks/*.framework; do chmod 755 "$fw/$(basename "$fw" .framework)"; done
           ls "$APP/Frameworks" | grep Aether
-          ls "$APP/Frameworks" | grep RemuxKit
           ls "$APP/Frameworks" | grep -x Python.framework
           test -f "$APP/python/lib/python3.13/encodings/__init__.py"
           test -d "$APP/python_packages/requests"

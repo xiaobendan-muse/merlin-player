@@ -35,7 +35,7 @@ enum StallMemory {
         let bad = Set(badKernels(line: line))
         guard !bad.isEmpty else { return nil }
         // 替代顺序：FS（怪封装强）→ Aether → 原生 → 重封装，跳过全部坏内核
-        for candidate in ["fsplayer", "aether", "avplayer", "remux"]
+        for candidate in ["fsplayer", "aether", "avplayer"]
         where !bad.contains(candidate) {
             return candidate
         }
@@ -43,7 +43,7 @@ enum StallMemory {
     }
 
     static func record(line: String, badKernel kernel: String) {
-        guard ["aether", "remux", "avplayer", "fsplayer"].contains(kernel), !line.isEmpty else { return }
+        guard ["aether", "avplayer", "fsplayer"].contains(kernel), !line.isEmpty else { return }
         let d = UserDefaults.standard
         var dict = d.dictionary(forKey: key) as? [String: String] ?? [:]
         var times = d.dictionary(forKey: timeKey) as? [String: Double] ?? [:]

@@ -169,26 +169,9 @@ struct RexOverlay: View {
     }
 
     @ViewBuilder private var airPlayButton: some View {
-        if kernel == "remux" {
-            // 重封装本地流投不了：点 AirPlay 切原生（分离音轨切原生无声，toast 明说）
-            Button {
-                onInteract()
-                NotificationCenter.default.post(
-                    name: Notification.Name("MerlinToast"),
-                    object: "重封装本地流不能投屏，已切系统原生，再点 AirPlay 选电视")
-                kernel = "avplayer"
-            } label: {
-                Image(systemName: "airplayvideo").font(.system(size: 19)).foregroundStyle(.white)
-                    .frame(width: 36, height: 36)
-                    .shadow(color: .black.opacity(0.8), radius: 2, y: 1)
-                    .contentShape(Rectangle())
-            }
-            .accessibilityLabel("AirPlay 投屏（切原生）")
-        } else {
-            AirPlayRouteButton()
-                .frame(width: 36, height: 36)
-                .accessibilityLabel("AirPlay 投屏")
-        }
+        AirPlayRouteButton()
+            .frame(width: 36, height: 36)
+            .accessibilityLabel("AirPlay 投屏")
     }
 
     // 全屏左下一行真数据：编码 高度p 帧率 码率，拿不到的项不编
@@ -442,7 +425,7 @@ struct KernelSwitchRow: View {
             Text("切换内核").font(.caption).foregroundStyle(.white.opacity(0.7))
             HStack(spacing: 8) {
                 ForEach([("aether", "Aether"), ("fsplayer", "FSPlayer"),
-                         ("avplayer", "系统原生"), ("remux", "封装")], id: \.0) { value, label in
+                         ("avplayer", "系统原生")], id: \.0) { value, label in
                     let isCurrent = value == current
                     let triedFailed = failedKernels.contains(value) || isCurrent
                     Button {

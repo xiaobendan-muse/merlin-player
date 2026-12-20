@@ -43,40 +43,6 @@ targets:
         CODE_SIGNING_ALLOWED: NO
         CODE_SIGNING_REQUIRED: NO
         GENERATE_INFOPLIST_FILE: YES
-  RemuxKit:
-    type: framework
-    platform: iOS
-    sources:
-      - path: RemuxKit/MRDemuxer.c
-      - path: RemuxKit/MRDemuxer.h
-        headerVisibility: public
-      - path: RemuxKit/RemuxKit.h
-        headerVisibility: public
-    dependencies:
-      - framework: VideoToolbox.framework
-      - framework: AudioToolbox.framework
-      - framework: CoreMedia.framework
-      - framework: CoreVideo.framework
-      - framework: CoreFoundation.framework
-    settings:
-      base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.feng.remuxkit
-        CLANG_C_LANGUAGE_STANDARD: gnu17
-        CODE_SIGNING_ALLOWED: NO
-        CODE_SIGNING_REQUIRED: NO
-        GENERATE_INFOPLIST_FILE: YES
-        DEFINES_MODULE: YES
-        HEADER_SEARCH_PATHS: $(SRCROOT)/ffmpeg-work/out-ios/include
-        LIBRARY_SEARCH_PATHS: $(SRCROOT)/ffmpeg-work/out-ios/lib
-        OTHER_LDFLAGS:
-          - -lavformat
-          - -lavcodec
-          - -lswresample
-          - -lswscale
-          - -lavutil
-          - -lz
-          - -liconv
-          - -Wl,-exported_symbols_list,$(SRCROOT)/RemuxKit/exports.txt
   MerlinPlayer:
     type: application
     platform: iOS
@@ -142,9 +108,6 @@ targets:
       - target: AetherKit
         embed: true
         codeSign: true
-      - target: RemuxKit
-        embed: true
-        codeSign: true
       - target: FSKit
         embed: true
         codeSign: true
@@ -186,8 +149,8 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.feng.player
-        MARKETING_VERSION: "0.3.94"
-        CURRENT_PROJECT_VERSION: "94"
+        MARKETING_VERSION: "0.3.95"
+        CURRENT_PROJECT_VERSION: "95"
         SWIFT_VERSION: "5.0"
         SWIFT_OBJC_BRIDGING_HEADER: Sources/BridgingHeader.h
         ENABLE_BITCODE: NO

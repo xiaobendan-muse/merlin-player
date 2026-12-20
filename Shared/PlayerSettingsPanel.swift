@@ -197,7 +197,7 @@ struct PlayerSettingsPanel<Subpage: View>: View {
         }
     }
 
-    // MARK: - 根页：网格 + 行（选集/下一集/画中画/画面行与瓷砖重复已撤，比例靠瓷砖循环）
+    // MARK: - 根页：网格 + 行（选集/下一集/画中画已撤；画面行恢复作比例子页入口，与瓷砖同步）
 
     private var rootContent: some View {
         VStack(alignment: .leading, spacing: 18) {
@@ -226,6 +226,9 @@ struct PlayerSettingsPanel<Subpage: View>: View {
                 }
             }
             VStack(spacing: 0) {
+                row(icon: "photo.fill", tint: .blue, title: "画面",
+                    value: PictureMode.fillTitles[state.fillMode]) { go("aspect") }
+                divider
                 row(icon: "play.tv.fill", tint: .purple, title: "片源与画质",
                     value: state.sourceText) { go("source") }
                 divider

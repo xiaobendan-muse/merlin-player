@@ -814,3 +814,8 @@ def __feng_call(payload_json):
     except Exception:
         return json.dumps({"ok": False, "error": traceback.format_exc(limit=8)},
                           ensure_ascii=False)
+    finally:
+        # 调用结束即清注入 env，不留串源窗口（下次调用再按本源注入）
+        for _k in _injected_env_keys:
+            os.environ.pop(_k, None)
+        _injected_env_keys = []
