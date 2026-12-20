@@ -146,6 +146,7 @@ enum DanmakuSearch {
     private static func getJSON(_ urlString: String, timeout: TimeInterval) async -> [String: Any]? {
         guard let url = URL(string: urlString) else { return nil }
         var req = URLRequest(url: url)
+        if urlString.contains("127.0.0.1:9988") { CatNode.authorize(&req) }
         req.timeoutInterval = timeout
         guard let (data, resp) = try? await URLSession.shared.data(for: req),
         (resp as? HTTPURLResponse)?.statusCode == 200,

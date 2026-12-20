@@ -830,12 +830,46 @@ final class JSModuleHost {
         return req
     }
 
+    // 模块请求放行自签/过期/域名不符证书（站方证书常抽风，黄果镜像即是；
+    // 只放模块 $http/req/download，不动 App 自身请求）
+    private final class ModuleTLSDelegate: NSObject, URLSessionDelegate {
+        func urlSession(_ session: URLSession,
+                        didReceive challenge: URLAuthenticationChallenge,
+                        completionHandler: @escaping (URLSession.AuthChallengeDisposition,
+                                                      URLCredential?) -> Void) {
+            if challenge.protectionSpace.authenticationMethod
+                == NSURLAuthenticationMethodServerTrust,
+               let trust = challenge.protectionSpace.serverTrust {
+                completionHandler(.useCredential, URLCredential(trust: trust))
+            } else {
+                completionHandler(.performDefaultHandling, nil)
+            }
+        }
+    }
+    private static let tlsDelegate = ModuleTLSDelegate()
+    private static func chineseNetError(_ err: Error) -> String {
+        let e = err as NSError
+        switch e.code {
+        case NSURLErrorServerCertificateUntrusted, NSURLErrorServerCertificateHasBadDate,
+             NSURLErrorServerCertificateHasUnknownRoot, NSURLErrorServerCertificateNotYetValid,
+             NSURLErrorSecureConnectionFailed:
+            return "站方证书异常（已放行仍连不上）"
+        case NSURLErrorTimedOut: return "请求超时"
+        case NSURLErrorCannotFindHost, NSURLErrorDNSLookupFailed: return "域名解析失败"
+        case NSURLErrorCannotConnectToHost: return "连不上站方服务器"
+        case NSURLErrorNetworkConnectionLost: return "连接中断"
+        case NSURLErrorNotConnectedToInternet: return "无网络连接"
+        default: return err.localizedDescription
+        }
+    }
+
     private static let sharedHTTPSession: URLSession = {
         let config = URLSessionConfiguration.default
         config.httpShouldSetCookies = true
         config.httpCookieStorage = HTTPCookieStorage.shared
         config.httpCookieAcceptPolicy = .always
-        return URLSession(configuration: config)
+        return URLSession(configuration: config, delegate: tlsDelegate,
+                          delegateQueue: nil)
     }()
 
     private static func http(_ o: [String: Any], completion: @escaping (String?, Any?) -> Void) {
@@ -851,7 +885,7 @@ final class JSModuleHost {
         let session = Self.sharedHTTPSession
         session.dataTask(with: req) { data, resp, err in
             if let err {
-                completion(err.localizedDescription, nil); return
+                completion(Self.chineseNetError(err), nil); return
             }
             let http = resp as? HTTPURLResponse
             let status = http?.statusCode ?? 0
@@ -924,12 +958,13 @@ final class JSModuleHost {
         config.httpShouldSetCookies = false
         config.timeoutIntervalForRequest = req.timeoutInterval
         config.timeoutIntervalForResource = 15 * 60
-        let session = URLSession(configuration: config)
+        let session = URLSession(configuration: config, delegate: Self.tlsDelegate,
+                                 delegateQueue: nil)
         session.downloadTask(with: req) { tmpURL, resp, err in
             defer { session.finishTasksAndInvalidate() }
             if let err {
                 if let tmpURL { try? FileManager.default.removeItem(at: tmpURL) }
-                completion(err.localizedDescription, nil); return
+                completion(Self.chineseNetError(err), nil); return
             }
             let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
             guard status == 200, let tmpURL else {
@@ -997,6 +1032,23 @@ final class JSModuleHost {
             if (d >= 0) out += String.fromCharCode(((c & 3) << 6) | d);
           }
           return out;
+        };
+      }
+      // 映匣 drpy 常用全局：base64Encode/Decode（UTF-8 串），AVDB 等靠它
+      if (typeof globalThis.base64Encode !== 'function') {
+        globalThis.base64Encode = function(s) {
+          var bytes = new TextEncoder().encode(String(s));
+          var bin = '';
+          for (var i = 0; i < bytes.length; i += 8192) {
+            bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 8192));
+          }
+          return btoa(bin);
+        };
+        globalThis.base64Decode = function(s) {
+          var bin = atob(String(s).replace(/\s/g, ''));
+          var bytes = new Uint8Array(bin.length);
+          for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+          return new TextDecoder().decode(bytes);
         };
       }
       if (typeof globalThis.TextEncoder !== 'function') {

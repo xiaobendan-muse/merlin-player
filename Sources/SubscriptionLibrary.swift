@@ -426,8 +426,8 @@ struct SubscriptionDetailView: View {
                 }
             }
             .frame(height: 8)
-            HStack(spacing: 10) {
-                // 三态计数一行小字不换行，全部检测钮横排胶囊不被挤压
+            HStack(spacing: 8) {
+                // 三态计数与全部检测小胶囊同排一行（照映匣图），字号缩小保一行
                 Text("● 正常 \(ok)").foregroundStyle(Color.green)
                 Text("● 异常 \(bad)").foregroundStyle(Theme.live)
                 Text("● 未验 \(unverified)").foregroundStyle(.secondary)
@@ -444,15 +444,15 @@ struct SubscriptionDetailView: View {
                         Label("全部检测", systemImage: "stethoscope")
                     }
                 }
-                .font(.subheadline.bold())
+                .font(.caption.bold())
                 .foregroundStyle(.primary)
                 .lineLimit(1)
                 .fixedSize(horizontal: true, vertical: false)
-                .padding(.horizontal, 14).padding(.vertical, 7)
+                .padding(.horizontal, 10).padding(.vertical, 5)
                 .background(Theme.surfaceMuted, in: Capsule())
                 .disabled(detecting || modules.isEmpty)
             }
-            .font(.footnote)
+            .font(.caption)
             .lineLimit(1)
         }
         .padding(16)

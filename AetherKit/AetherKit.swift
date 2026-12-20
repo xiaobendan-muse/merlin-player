@@ -201,7 +201,7 @@ struct AetherTrialView: View {
     @State private var settingsPage: String? = nil
     @State private var timerTick = 0
     @AppStorage("player.infoOverlay") private var infoOverlayOn = false
-    @State private var probeInfo: StreamProbeInfo?
+    @State private var probeInfo: InfoStreamProbeInfo?
     @State private var scrubTime: Double? = nil
     @AppStorage("seekSeconds") private var seekSeconds = 10
     // 手势设置（播放设置「手势」区，四内核同键）
@@ -430,7 +430,7 @@ struct AetherTrialView: View {
                 PlaybackInfoOverlay(lines: infoOverlayLines)
                     .task(id: url) {
                         if probeInfo == nil {
-                            probeInfo = await StreamProbe.probe(url: url, headers: headers)
+                            probeInfo = await InfoStreamProbe.probe(url: url, headers: headers)
                         }
                     }
                     .padding(.leading, 12).padding(.top, 10)

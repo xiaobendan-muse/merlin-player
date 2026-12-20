@@ -457,7 +457,7 @@ enum NowPlayingBridge {
 // Aether 引擎不暴露 codec/fps/码率/下载速度：起播后旁路探一次——
 // HLS 清单解析 CODECS/BANDWIDTH/FRAME-RATE，AVAsset 读轨道格式，
 // 分片 Range 拉取计时估下载速度。拿不到的字段留空不编。
-struct StreamProbeInfo {
+struct InfoStreamProbeInfo {
     var videoCodec: String?
     var frameRate: Double?
     var audioSampleRate: Double?
@@ -465,9 +465,9 @@ struct StreamProbeInfo {
     var downloadSpeed: Double = 0
 }
 
-enum StreamProbe {
-    static func probe(url: URL, headers: [String: String]) async -> StreamProbeInfo {
-        var info = StreamProbeInfo()
+enum InfoStreamProbe {
+    static func probe(url: URL, headers: [String: String]) async -> InfoStreamProbeInfo {
+        var info = InfoStreamProbeInfo()
         // 1) 拉首段字节计时（清单或直链头），顺带解析 HLS
         if let (data, speed) = await fetch(url, headers: headers, rangeBytes: 262_144) {
             info.downloadSpeed = speed
@@ -528,7 +528,7 @@ enum StreamProbe {
 
     private static func parsePlaylist(_ text: String, base: URL,
                                       headers: [String: String],
-                                      info: inout StreamProbeInfo) async {
+                                      info: inout InfoStreamProbeInfo) async {
         // master：取最高 BANDWIDTH 档的 CODECS/FRAME-RATE，跟进子清单
         var bestBandwidth = 0.0
         var variantURL: URL?

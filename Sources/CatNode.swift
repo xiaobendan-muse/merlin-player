@@ -25,6 +25,14 @@ final class CatNode: ObservableObject {
     static let md5URL = "https://raw.githubusercontent.com/fiihxrt/cat/refs/heads/main/index.js.md5"
     static let jsURL = "https://raw.githubusercontent.com/fiihxrt/cat/refs/heads/main/index.js"
     static let base = "http://127.0.0.1:9988"
+    // F-02：每启动轮换随机令牌，核心路由（非 GET、/config、/website、/spider）
+    // 须带 X-Cat-Token 头或 _ct 查询参数；服务只绑 127.0.0.1 并校验 Host。
+    static var token: String {
+        UserDefaults.standard.string(forKey: "cat.token") ?? ""
+    }
+    static func authorize(_ req: inout URLRequest) {
+        if !token.isEmpty { req.setValue(token, forHTTPHeaderField: "X-Cat-Token") }
+    }
 
     private var dataDir: URL {
         let d = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -144,6 +152,8 @@ final class CatNode: ObservableObject {
             return
         }
         started = true
+        UserDefaults.standard.set(UUID().uuidString + UUID().uuidString,
+                                  forKey: "cat.token")
         generation += 1
         let gen = generation
         startMsgServer()
@@ -159,8 +169,40 @@ final class CatNode: ObservableObject {
         var catBootAt = 0;
         var catRestartTimer = null;
         var catGiveUpUntil = 0;
+        var catToken = \(jsString(UserDefaults.standard.string(forKey: "cat.token") ?? ""));
         globalThis.catServerFactory = function(handler){
-          var srv = require('http').createServer(handler);
+          var srv = require('http').createServer(function(req, res){
+            var host = String(req.headers.host || '');
+            if (host !== '127.0.0.1:9988' && host !== 'localhost:9988') {
+              res.writeHead(403); res.end('forbidden host'); return;
+            }
+            var path = String(req.url || '').split('?')[0];
+            var needToken = req.method !== 'GET' || path === '/config'
+              || path.indexOf('/website') === 0 || path.indexOf('/spider') === 0;
+            if (needToken && catToken) {
+              var given = req.headers['x-cat-token'] || '';
+              if (!given) {
+                var m = String(req.url || '').match(/[?&]_ct=([^&]+)/);
+                if (m) given = decodeURIComponent(m[1]);
+              }
+              if (given !== catToken) {
+                res.writeHead(403); res.end('forbidden'); return;
+              }
+            }
+            handler(req, res);
+          });
+          var origListen = srv.listen.bind(srv);
+          srv.listen = function() {
+            var args = Array.prototype.slice.call(arguments);
+            // 强制只绑回环：listen(port[,host][,cb]) 一律改 127.0.0.1
+            if (typeof args[0] === 'number') {
+              var cb = typeof args[args.length - 1] === 'function'
+                ? args[args.length - 1] : undefined;
+              return cb ? origListen(args[0], '127.0.0.1', cb)
+                        : origListen(args[0], '127.0.0.1');
+            }
+            return origListen.apply(null, args);
+          };
           srv.on('error', function(e){ console.log('cat server error', e); scheduleCatRestart(); });
           srv.on('close', function(){ console.log('cat server close'); scheduleCatRestart(); });
           return srv;
@@ -208,7 +250,7 @@ final class CatNode: ObservableObject {
               probeDone = true;
               if (alive) { catTries = 0; catGiveUpUntil = 0; } else bootCat();
             }
-            var req = require('http').get('http://127.0.0.1:9988/check', function(res) {
+            var req = require('http').get({host:'127.0.0.1',port:9988,path:'/check',headers:{'X-Cat-Token':catToken}}, function(res) {
               var body = '';
               res.on('data', function(c) { body += c; });
               res.on('end', function() { probeResult(body.indexOf('true') >= 0); });
@@ -235,7 +277,7 @@ final class CatNode: ObservableObject {
               process.exit(1);
             }
           }
-          var r = require('http').get('http://127.0.0.1:9988/check', function (res) {
+          var r = require('http').get({host:'127.0.0.1',port:9988,path:'/check',headers:{'X-Cat-Token':catToken}}, function (res) {
             var b = '';
             res.on('data', function (c) { b += c; });
             res.on('end', function () { hb(b.indexOf('true') >= 0); });
@@ -264,6 +306,7 @@ final class CatNode: ObservableObject {
     private func checkAlive() async -> Bool {
         guard let url = URL(string: Self.base + "/check") else { return false }
         var req = URLRequest(url: url)
+        Self.authorize(&req)
         req.timeoutInterval = 5
         guard let (data, _) = try? await URLSession.shared.data(for: req) else { return false }
         return String(data: data, encoding: .utf8)?.contains("true") == true

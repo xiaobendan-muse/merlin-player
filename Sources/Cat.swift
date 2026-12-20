@@ -189,7 +189,9 @@ final class CatClient {
 
     private func get(_ path: String) async throws -> Data {
         guard let url = URL(string: base + path) else { throw JSError.message("猫源地址无效") }
-        let (data, _) = try await URLSession.shared.data(from: url)
+        var req = URLRequest(url: url)
+        CatNode.authorize(&req)
+        let (data, _) = try await URLSession.shared.data(for: req)
         return data
     }
     // 站源是 POST JSON 协议（沙箱实测，GET 返回 404）
@@ -203,6 +205,7 @@ final class CatClient {
         req.httpMethod = "POST"
         req.timeoutInterval = timeout
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        CatNode.authorize(&req)
         req.httpBody = try JSONSerialization.data(withJSONObject: body)
         let (data, resp) = try await URLSession.shared.data(for: req)
         return (data, (resp as? HTTPURLResponse)?.statusCode ?? 0)

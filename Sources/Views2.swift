@@ -4926,7 +4926,7 @@ struct AddCatView: View {
 struct CatConfigWebView: UIViewRepresentable {
     func makeUIView(context: Context) -> WKWebView {
         let wv = WKWebView()
-        if let url = URL(string: CatNode.base + "/website") {
+        if let url = URL(string: CatNode.base + "/website?_ct=" + CatNode.token) {
             wv.load(URLRequest(url: url))
         }
         return wv
