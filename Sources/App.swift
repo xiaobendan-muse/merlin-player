@@ -127,6 +127,26 @@ struct SkeletonBlock: View {
     }
 }
 
+// 点阵背景（照映匣加载模糊海报上的点阵纹理）
+struct DotGridBackground: View {
+    var body: some View {
+        Canvas { ctx, size in
+            let step: CGFloat = 14
+            var y: CGFloat = step / 2
+            while y < size.height {
+                var x: CGFloat = step / 2
+                while x < size.width {
+                    ctx.fill(Path(ellipseIn: CGRect(x: x - 1, y: y - 1, width: 2, height: 2)),
+                             with: .color(.white.opacity(0.18)))
+                    x += step
+                }
+                y += step
+            }
+        }
+        .allowsHitTesting(false)
+    }
+}
+
 // 详情骨架：海报位（已缓存海报直接显）+标题+简介三行+线路 chip+选集网格，与真实布局同位
 struct DetailSkeletonView: View {
     var posterURL: String? = nil
@@ -138,8 +158,11 @@ struct DetailSkeletonView: View {
                 ZStack(alignment: .bottom) {
                     Color.clear.aspectRatio(16 / 9, contentMode: .fit)
                         .overlay {
-                            if let posterURL { PosterImage(urlString: posterURL, module: module) }
-                            else { Theme.surfaceMuted }
+                            if let posterURL {
+                                PosterImage(urlString: posterURL, module: module)
+                                    .blur(radius: 18).scaleEffect(1.15)
+                                    .overlay(DotGridBackground())
+                            } else { Theme.surfaceMuted }
                         }
                         .clipped()
                     LinearGradient(colors: [.clear, Theme.bg.opacity(0.55), Theme.bg],
@@ -346,7 +369,7 @@ struct ExpandableText: View {
             Text(text).font(.subheadline).foregroundStyle(color)
                 .lineLimit(expanded ? nil : 3)
             if text.count > 90 {
-                Button(expanded ? "收起" : "展开") {
+                Button(expanded ? "收起" : "更多") {
                     withAnimation(Theme.Motion.base) { expanded.toggle() }
                 }
                 .font(.subheadline.bold())
@@ -1123,7 +1146,7 @@ struct DetailView: View {
                                         }
                                         actionRow(detail)
                                         if let summary = detail.summary, !summary.isEmpty {
-                                            ExpandableText(text: summary)
+                                            ExpandableText(text: summary, color: .secondary)
                                         }
                                         DetailRatingRow(primaryLabel: "站方评分",
                                                         primaryValue: detail.rating,
@@ -1303,8 +1326,7 @@ struct DetailView: View {
     // 缓存/收藏/换源三圆钮（借映匣形态）：收藏真切换，换源跳同剧其他模块搜索，
     // 缓存（离线下载）底板无播放链路，点了明说未做不假装
     private func actionRow(_ d: DetailResult) -> some View {
-        HStack(spacing: 28) {
-            Spacer()
+        HStack(spacing: 22) {
             circleAction(icon: "arrow.down.circle", title: "缓存") {
                 NotificationCenter.default.post(
                     name: Notification.Name("MerlinToast"),
@@ -1314,7 +1336,7 @@ struct DetailView: View {
                          ? "heart.fill" : "heart", title: "收藏") {
                 watchlist.toggleModule(moduleId: module.id, item: item)
             }
-            circleAction(icon: "arrow.triangle.2.circlepath", title: "换源") {
+            circleAction(icon: "magnifyingglass", title: "换源") {
                 // 记下当前集号与已落盘进度（播放器每约5秒落一次），换过去同集续播
                 let epNum = selectedEpisodeNumber(d)
                 let dict = UserDefaults.standard.dictionary(forKey: SettingsKey.progress) as? [String: Int] ?? [:]
@@ -1360,12 +1382,12 @@ struct DetailView: View {
     private func circleAction(icon: String, title: String,
                               action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            VStack(spacing: 6) {
+            VStack(spacing: 4) {
                 Image(systemName: icon)
-                    .font(.title3)
-                    .frame(width: 52, height: 52)
+                    .font(.subheadline)
+                    .frame(width: 38, height: 38)
                     .background(Theme.card, in: Circle())
-                Text(title).font(.caption).foregroundStyle(.secondary)
+                Text(title).font(.caption2).foregroundStyle(.secondary)
             }
         }
         .buttonStyle(PressableButtonStyle())
