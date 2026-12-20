@@ -78,7 +78,7 @@ struct PlayerSettingsPanel<Subpage: View>: View {
     let onClose: () -> Void
     // 视频信息是开关不是子页（照映匣）：点开左上角常显三行真数据、面板收起；
     // 状态存 UserDefaults，四内核同读同写
-    @AppStorage("player.infoOverlay") private var infoOverlayOn = false
+    @AppStorage("settings.showVideoInfo") private var infoOverlayOn = true
     @ViewBuilder let subpage: (String) -> Subpage
 
     var body: some View {

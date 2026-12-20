@@ -2496,8 +2496,8 @@ struct PlayerPage: View {
     }
 
     private var nextEpisodeAction: (() -> Void)? {
-        guard UserDefaults.standard.object(forKey: "settings.autoNextEpisode") as? Bool ?? true,
-              let idx = source.episodes.firstIndex(where: { $0.id == episode.id }),
+        // 手动下一集恒可用；自动连播开关只管播完自动跳（各内核触发处查）
+        guard let idx = source.episodes.firstIndex(where: { $0.id == episode.id }),
               idx + 1 < source.episodes.count else { return nil }
         return {
             episode = source.episodes[idx + 1]

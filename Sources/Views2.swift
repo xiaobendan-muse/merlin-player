@@ -2473,11 +2473,14 @@ struct SettingsView: View {
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                 }
-                Section("备份") {
-                    NavigationLink("备份导出 / 导入") { BackupView() }
-                }
-                Section("网盘") {
-                    NavigationLink("网盘账号（UC/迅雷/夸克/百度/阿里/115/123/天翼）") { NetdiskView() }
+                Section("模块") {
+                    NavigationLink {
+                        EnvVarsView()
+                    } label: {
+                        Label("环境变量", systemImage: "slider.horizontal.3")
+                    }
+                    Text("备份在「更多」、网盘账号在「媒体库」，设置页不再重复放入口。")
+                        .font(.footnote).foregroundStyle(.secondary)
                 }
                 Section("关于") {
                     HStack { Text("版本"); Spacer(); Text(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "").foregroundStyle(.secondary) }
@@ -3185,9 +3188,6 @@ struct EpisodeResolution {
 }
 
 struct DirectPlayerPage: View {
-    private var autoNextEpisodeEnabled: Bool {
-        UserDefaults.standard.object(forKey: "settings.autoNextEpisode") as? Bool ?? true
-    }
     @Environment(\.dismiss) private var dismiss
     @State private var kernel: String? = nil
     let title: String
@@ -3410,7 +3410,7 @@ struct DirectPlayerPage: View {
                                     variantLabels: activeVariantLabels,
                                     currentVariant: variantIndex ?? startVariant,
                                     onSelectVariant: activeVariantURLs.count > 1 ? { idx in selectVariant(idx) } : nil,
-                                    onNext: (autoNextEpisodeEnabled && curEp + 1 < episodeTitles.count) ? { selectEpisode(curEp + 1) } : nil,
+                                    onNext: (curEp + 1 < episodeTitles.count) ? { selectEpisode(curEp + 1) } : nil,
                                     onPrev: prevEpisodeAction,
                                     isFavorite: isFavorite, onToggleFavorite: { toggleFavorite() })
                         .id(activeURL + "|remux|\(curEp)")
@@ -3424,7 +3424,7 @@ struct DirectPlayerPage: View {
                         onSelectEpisode: episodeTitles.isEmpty ? nil : { idx in selectEpisode(idx) },
                         variantLabels: activeVariantLabels, currentVariant: variantIndex ?? startVariant,
                         onSelectVariant: activeVariantURLs.count > 1 ? { idx in selectVariant(idx) } : nil,
-                        onNext: (autoNextEpisodeEnabled && curEp + 1 < episodeTitles.count) ? { selectEpisode(curEp + 1) } : nil,
+                        onNext: (curEp + 1 < episodeTitles.count) ? { selectEpisode(curEp + 1) } : nil,
                         onPrev: prevEpisodeAction,
                         isLive: isLive, currentKernel: displayKernel == "auto" ? "auto" : "fsplayer",
                         danmakuOn: danmaku.isOn, danmakuCount: danmaku.items.count,
@@ -3487,7 +3487,7 @@ struct DirectPlayerPage: View {
                         onSelectEpisode: episodeTitles.isEmpty ? nil : { idx in selectEpisode(idx) },
                         variantLabels: activeVariantLabels, currentVariant: variantIndex ?? startVariant,
                         onSelectVariant: activeVariantURLs.count > 1 ? { idx in selectVariant(idx) } : nil,
-                        onNext: (autoNextEpisodeEnabled && curEp + 1 < episodeTitles.count) ? { selectEpisode(curEp + 1) } : nil,
+                        onNext: (curEp + 1 < episodeTitles.count) ? { selectEpisode(curEp + 1) } : nil,
                         onPrev: prevEpisodeAction,
                         isLive: isLive, currentKernel: displayKernel,
                         danmakuOn: danmaku.isOn, danmakuCount: danmaku.items.count,
@@ -3560,7 +3560,7 @@ struct DirectPlayerPage: View {
                                  variantLabels: activeVariantLabels,
                                  currentVariant: variantIndex ?? startVariant,
                                  onSelectVariant: activeVariantURLs.count > 1 ? { idx in selectVariant(idx) } : nil,
-                                 onNext: (autoNextEpisodeEnabled && curEp + 1 < episodeTitles.count) ? { selectEpisode(curEp + 1) } : nil,
+                                 onNext: (curEp + 1 < episodeTitles.count) ? { selectEpisode(curEp + 1) } : nil,
                         onPrev: prevEpisodeAction,
                                  isLive: isLive,
                                  // 直连页无分离音轨，AV 失败手动出口与自动降档同路：切 Aether
@@ -3984,7 +3984,7 @@ struct MerlinPlayerView: View {
     @State private var showSettingsSheet = false
     @State private var settingsPage: String? = nil
     @State private var timerTick = 0
-    @AppStorage("player.infoOverlay") private var infoOverlayOn = false
+    @AppStorage("settings.showVideoInfo") private var infoOverlayOn = true
     @State private var speedOpen = false
     // 手势设置（播放设置「手势」区，四内核同键）
     @AppStorage(SettingsKey.longPressRate) private var longPressRate = 2.0
@@ -4331,6 +4331,7 @@ struct MerlinPlayerView: View {
                         lastStallCheckTime = cur
                     }
                     if sawMidPlayback && !autoNextFired && !remuxUnfinished
+                        && (UserDefaults.standard.object(forKey: "settings.autoNextEpisode") as? Bool ?? true)
                         && effectiveTotal > 10 && cur >= effectiveTotal - 1,
                        let onNext {
                         autoNextFired = true

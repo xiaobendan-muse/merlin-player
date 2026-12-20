@@ -166,7 +166,7 @@ private struct FSPlayerTrialView: View {
     @State private var showSettingsSheet = false
     @State private var settingsPage: String? = nil
     @State private var timerTick = 0
-    @AppStorage("player.infoOverlay") private var infoOverlayOn = false
+    @AppStorage("settings.showVideoInfo") private var infoOverlayOn = true
     @State private var scrubTime: Double? = nil
     @State private var scrubbing = false
     @State private var seekHintText: String? = nil
@@ -1205,7 +1205,8 @@ private struct FSPlayerTrialView: View {
         if reason == 1 {   // FSFinishReasonPlaybackError
             autoFail("FSPlayer 播放出错，可重试或切内核")
         } else if reason == 0 && !isLive {   // 播完
-            if let onNext, !didEnd {
+            if let onNext, !didEnd,
+               UserDefaults.standard.object(forKey: "settings.autoNextEpisode") as? Bool ?? true {
                 didEnd = true
                 onNext()
             } else {
@@ -1499,7 +1500,7 @@ private struct FSPlayerTrialView: View {
             // 片尾自动下一集（与 Aether 同口径）
             if !isLive, skipOutro > 0, dur > 0, pos >= dur - skipOutro, !didSkipOutro {
                 didSkipOutro = true
-                if let onNext { onNext() } else { seek(to: dur) }
+                if let onNext, UserDefaults.standard.object(forKey: "settings.autoNextEpisode") as? Bool ?? true { onNext() } else { seek(to: dur) }
             }
             // 看门狗：首帧 30 秒零进展 / 起播后进度冻结（点播 15 秒、直播 8 秒）自动回退
             if wantsPlayback && !scrubbing {

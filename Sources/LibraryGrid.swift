@@ -1026,7 +1026,7 @@ struct LibraryView: View {
         } else {
             VStack(spacing: 12) {
                 ForEach(list) { entry in
-                    Button { navEntry = entry } label: {
+                    Button { manageTap(entry, context: .main) } label: {
                         HStack(spacing: 12) {
                             LibraryEntryIcon(entry: entry, size: 44)
                             VStack(alignment: .leading, spacing: 2) {
@@ -1147,13 +1147,7 @@ struct LibraryView: View {
         }
         let content = ZStack(alignment: .topLeading) {
             Button {
-                if !editing {
-                    if case .folder = context {
-                        folderNavEntry = entry
-                    } else {
-                        navEntry = entry
-                    }
-                }
+                if !editing { manageTap(entry, context: context) }
             } label: {
                 cell
             }
@@ -1322,10 +1316,25 @@ struct LibraryView: View {
         }
     }
 
+    /// 收边界：点播源点按只进管理（模块配置），启动去媒体库；长按菜单「打开」保留。
+    private func manageTap(_ entry: LibraryEntry, context: CellContext) {
+        if let m = entry.module, m.configSchemaJSON != nil || m.actionsJSON != nil {
+            if case .folder = context { folderConfigModule = m } else { configModule = m }
+        } else {
+            let msg = "「\(entry.title)」在媒体库打开；这里管订阅与配置，长按也可打开。"
+            if case .folder = context { folderAlertMessage = msg } else { alertMessage = msg }
+        }
+    }
+
     // MARK: 长按菜单（非编辑态保留，编辑态同样可用作无障碍等价操作）
 
     @ViewBuilder
     private func entryMenu(_ entry: LibraryEntry, context: CellContext) -> some View {
+        Button {
+            if case .folder = context { folderNavEntry = entry } else { navEntry = entry }
+        } label: {
+            Label("打开", systemImage: "play.circle")
+        }
         if let m = entry.module, m.configSchemaJSON != nil {
             Button {
                 if case .folder = context {

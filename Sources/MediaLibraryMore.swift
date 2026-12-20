@@ -185,16 +185,16 @@ struct MediaLibraryView: View {
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button { showFolderSettings = true } label: {
-                        Image(systemName: "folder.badge.gearshape")
+                        Image(systemName: "eye.circle")
                     }
-                    .accessibilityLabel("文件夹设置")
+                    .accessibilityLabel("订阅显隐")
                 }
             }
             .fullScreenCover(isPresented: $showAddEmby) { AddEmbyView().fullScreenBack() }
             .fullScreenCover(isPresented: $showFolderSettings) {
                 NavigationStack {
                     Form {
-                        Section("订阅文件夹显隐") {
+                        Section("订阅显隐") {
                             ForEach(store.subscriptions.sorted { $0.sortOrder < $1.sortOrder }) { sub in
                                 Toggle(sub.name, isOn: Binding(
                                     get: { sub.enabled },
@@ -207,13 +207,12 @@ struct MediaLibraryView: View {
                         Text("关掉的订阅不进媒体库网格，也不进全局搜索；订阅的更新/删除在点播源页管。")
                             .font(.caption2).foregroundStyle(.secondary)
                     }
-                    .navigationTitle("文件夹设置")
+                    .navigationTitle("订阅显隐")
                     .toolbar { ToolbarItem(placement: .topBarLeading) {
                         Button { showFolderSettings = false } label: { Image(systemName: "chevron.left") }
                     } }
                     .navigationBarTitleDisplayMode(.inline)
                 }
-                .presentationDetents([.medium, .large])
             }
         }
     }
@@ -309,10 +308,6 @@ struct MoreView: View {
                     moreCard(title: "全局搜索", subtitle: "跨订阅与 Emby 找片",
                              icon: "magnifyingglass", color: .purple) {
                         GlobalSearchView()
-                    }
-                    moreCard(title: "环境变量", subtitle: "模块声明的变量在这填",
-                             icon: "slider.horizontal.3", color: .teal) {
-                        EnvVarsView()
                     }
                     moreCard(title: "备份与导入", subtitle: "导出/恢复",
                              icon: "arrow.up.arrow.down.circle.fill", color: .indigo) {

@@ -202,7 +202,7 @@ struct AetherTrialView: View {
     @State private var showSettingsSheet = false
     @State private var settingsPage: String? = nil
     @State private var timerTick = 0
-    @AppStorage("player.infoOverlay") private var infoOverlayOn = false
+    @AppStorage("settings.showVideoInfo") private var infoOverlayOn = true
     @State private var probeInfo: InfoStreamProbeInfo?
     @State private var scrubTime: Double? = nil
     @AppStorage("seekSeconds") private var seekSeconds = 10
@@ -734,11 +734,11 @@ struct AetherTrialView: View {
                         if !didSkipOutro && !didEnd && skipOutro > 0 && dur > skipOutro + 30 && pos > 5 && pos >= dur - skipOutro {
                             didSkipOutro = true
                             didEnd = true
-                            if let onNext { onNext() } else { await engine.seek(to: dur) }
+                            if let onNext, UserDefaults.standard.object(forKey: "settings.autoNextEpisode") as? Bool ?? true { onNext() } else { await engine.seek(to: dur) }
                         }
                         if !didEnd && dur > 0 && pos >= dur - 1 {
                             didEnd = true
-                            onNext?()
+                            if UserDefaults.standard.object(forKey: "settings.autoNextEpisode") as? Bool ?? true { onNext?() }
                         }
                     }
                     // 回退链（映匣式）：首帧超时/源耗尽/引擎报错自动降重封装，只降一次防环。
