@@ -1108,27 +1108,6 @@ struct CatDetailView: View {
     }
     private var playRow: some View {
         HStack(spacing: 12) {
-            if let choice = selectedChoice,
-               let hit = bestPlayHit(choice: choice) {
-                Button {
-                    groupIndex = hit.0
-                    beginPlay(hit.1)
-                } label: {
-                    Label(episodeChoices.count > 1 ? "播放\(choice.name)" : "播放",
-                          systemImage: "play.fill")
-                        .font(.headline).lineLimit(1)
-                        .frame(maxWidth: .infinity).padding(.vertical, 16)
-                        .background(Color.black, in: RoundedRectangle(cornerRadius: Theme.Radius.xl))
-                        .foregroundStyle(.white)
-                }
-                .buttonStyle(PressableButtonStyle())
-            } else {
-                Label(detailLoading ? "加载播放源中…" : "暂无播放源", systemImage: "play.fill")
-                    .font(.headline).lineLimit(1)
-                    .frame(maxWidth: .infinity).padding(.vertical, 16)
-                    .background(Color.gray.opacity(0.35), in: RoundedRectangle(cornerRadius: Theme.Radius.xl))
-                    .foregroundStyle(.white)
-            }
             Button {
                 watchlist.toggleModule(moduleId: favoriteModuleId, item: favoriteItem)
             } label: {
@@ -1310,6 +1289,12 @@ struct CatDetailView: View {
             if selectedEpisodeKey == nil {
                 // 默认选中续播集（历史 progressKey 集序对位），无则第 1 集
                 selectedEpisodeKey = resumeEpisodeKey ?? episodeChoices.first?.key
+            }
+            // 自动播放开关真生效（猫源同口径）
+            if UserDefaults.standard.bool(forKey: "settings.autoPlayOnDetail"),
+               let choice = selectedChoice, let hit = bestPlayHit(choice: choice) {
+                groupIndex = hit.0
+                beginPlay(hit.1)
             }
         }
         detailError = nil

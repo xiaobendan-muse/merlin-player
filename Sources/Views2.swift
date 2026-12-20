@@ -965,7 +965,7 @@ struct DetailResourceCard: View {
             HStack(alignment: .top, spacing: 6) {
                 Image(systemName: icon).foregroundStyle(Theme.accent)
                 Text(title).font(.subheadline.bold())
-                    .lineLimit(isLongName ? nil : 2)
+                    .lineLimit(1)
                     .multilineTextAlignment(.leading)
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
@@ -986,21 +986,21 @@ struct DetailResourceCard: View {
             }
             if !cleanSubtitle.isEmpty {
                 Text(cleanSubtitle).font(.caption).foregroundStyle(.secondary)
-                    .lineLimit(isLongName ? nil : 2)
+                    .lineLimit(1)
                     .multilineTextAlignment(.leading)
                     .fixedSize(horizontal: false, vertical: true)
             }
             if !cleanDetail.isEmpty {
                 // 长集文件名独占一行：整行不限行，HDR/音轨/字幕后缀不截尾
                 Text(cleanDetail).font(.caption).foregroundStyle(.secondary)
-                    .lineLimit(isLongName ? nil : 2)
+                    .lineLimit(1)
                     .multilineTextAlignment(.leading)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-        .frame(width: UIScreen.main.bounds.width - 40, alignment: .leading)
-        .padding(14)
+        .frame(width: 260, alignment: .leading)
+        .padding(10)
         .background(Theme.card, in: RoundedRectangle(cornerRadius: Theme.Radius.l))
     }
 }
@@ -3183,22 +3183,8 @@ struct EmbyDetailView: View {
                                     Text(embyMetaLine).font(.subheadline).foregroundStyle(.secondary)
                                 }
                             }
-                    // 段2 播放行 + 收藏钮（四详情同壳）
+                    // 收藏小钮（大播放按钮已撤，播放走顶部窗/选集/资源卡）
                     HStack(spacing: 12) {
-                        Group {
-                            if isSeries {
-                                if let ep = selectedEpisode {
-                                    playLink(ep: ep, label: "播放\(episodeLabel(ep))")
-                                } else {
-                                    Label(loading ? "加载集数中…" : "暂无集数", systemImage: "play.fill")
-                                        .font(.headline).frame(maxWidth: .infinity).padding(.vertical, 16)
-                                        .background(Color.gray.opacity(0.35), in: RoundedRectangle(cornerRadius: Theme.Radius.xl))
-                                        .foregroundStyle(.white)
-                                }
-                            } else {
-                                playLink(ep: item, label: "播放")
-                            }
-                        }
                         Button { toggleFavorite() } label: {
                             Image(systemName: isFavorite ? "bookmark.fill" : "bookmark")
                                 .font(.title3)
@@ -3461,7 +3447,13 @@ resolveInitialURL: { try await client.playbackURL(itemId: item.Id, mediaSourceId
 
     private func loadEpisodes() async {
         let seriesId = item.type == "Episode" ? item.SeriesId : item.Id
-        guard isSeries, let seriesId else { loading = false; return }
+        guard isSeries, let seriesId else {
+            loading = false
+            if UserDefaults.standard.bool(forKey: "settings.autoPlayOnDetail") {
+                inlinePlay = true
+            }
+            return
+        }
         loading = true
         if let seasons = try? await client.seasons(seriesId: seriesId) {
             fetchedSeasonNumbers = seasons.compactMap { $0.IndexNumber }.sorted()
@@ -3483,6 +3475,11 @@ resolveInitialURL: { try await client.playbackURL(itemId: item.Id, mediaSourceId
         } else {
             selectedSeason = seasonNumbers.first
             selectedEpisodeId = seasonEpisodes.first?.Id ?? episodes.first?.Id
+        }
+        // 自动播放开关真生效：集数定位后顶部窗自动起播
+        if UserDefaults.standard.bool(forKey: "settings.autoPlayOnDetail"),
+           selectedEpisode != nil {
+            inlinePlay = true
         }
     }
 
