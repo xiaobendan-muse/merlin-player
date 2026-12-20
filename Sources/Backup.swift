@@ -60,7 +60,7 @@ enum BackupService {
         "catBase", "seekSeconds", "controlHide",
     ]
 
-    static func makeBackup() -> FengBackup {
+    static func makeBackup(includeSensitive: Bool = false) -> FengBackup {
         var backup = FengBackup()
         backup.appVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""
         for name in fileNames {
@@ -74,13 +74,17 @@ enum BackupService {
             guard defaultExact.contains(key)
                     || defaultPrefixes.contains(where: { key.hasPrefix($0) }) else { continue }
             if SecureStore.isSensitiveKey(key) { continue }  // 敏感值下面从 Keychain 取
+            // F-08：默认不带敏感项（环境变量/Cookie/TMDB Key/模块配置凭据）
+            if !includeSensitive,
+               key.hasPrefix("env.custom.") || key.hasPrefix("cookie.")
+               || key == "settings.tmdbKey" { continue }
             if let data = try? PropertyListSerialization.data(
                 fromPropertyList: value, format: .binary, options: 0) {
                 backup.defaults[key] = data.base64EncodedString()
             }
         }
-        // Keychain 凭据一并打包（导出已明示明文风险）
-        for key in SecureStore.exportableKeys() {
+        // Keychain 凭据仅勾选时打包（F-08 默认排除）
+        for key in includeSensitive ? SecureStore.exportableKeys() : [] {
             if key == "emby.servers.v1" {
                 if let data = SecureStore.getData(key),
                    let plist = try? PropertyListSerialization.data(
@@ -123,7 +127,7 @@ enum BackupService {
     static func snapshotCurrent() -> URL? {
         let stamp = Int(Date().timeIntervalSince1970)
         let url = docsURL.appendingPathComponent("pre-import-backup-\(stamp).json")
-        guard let data = try? encode(makeBackup()) else { return nil }
+        guard let data = try? encode(makeBackup(includeSensitive: true))  // 本机回滚快照含凭据，不出设备 else { return nil }
         do { try data.write(to: url, options: .atomic) } catch { return nil }
         // 只保留最近 3 份快照
         let items = ((try? FileManager.default.contentsOfDirectory(
@@ -198,6 +202,7 @@ struct BackupView: View {
     @EnvironmentObject var store: ModuleStore
     @State private var exportURL: URL?
     @State private var showExportWarning = false
+    @State private var includeSensitive = false
     @State private var showImporter = false
     @State private var pending: FengBackup?
     @State private var message: String?
@@ -207,7 +212,14 @@ struct BackupView: View {
             Section("导出备份") {
                 Text("打包订阅、模块开关与配置、环境变量、网盘 Cookie、播放历史、待看/收藏、TMDB Key 等设置为一个文件。")
                     .font(.footnote).foregroundStyle(.secondary)
-                Button("导出备份文件") { showExportWarning = true }
+                Toggle("包含敏感凭据（环境变量/Cookie/TMDB Key/Emby token）",
+                       isOn: $includeSensitive)
+                    .font(.footnote)
+                Text("默认不包含，备份文件丢了也不漏凭据；换机恢复凭据才需要打开。")
+                    .font(.footnote).foregroundStyle(.secondary)
+                Button("导出备份文件") {
+                    if includeSensitive { showExportWarning = true } else { makeExportFile() }
+                }
                 if let exportURL {
                     ShareLink(item: exportURL) {
                         Label("分享 / 存到文件", systemImage: "square.and.arrow.up")
@@ -288,7 +300,7 @@ struct BackupView: View {
 
     private func makeExportFile() {
         do {
-            let data = try BackupService.encode(BackupService.makeBackup())
+            let data = try BackupService.encode(BackupService.makeBackup(includeSensitive: includeSensitive))
             let stamp = Date().formatted(.dateTime.year().month().day().hour().minute())
                 .replacingOccurrences(of: "/", with: "-")
                 .replacingOccurrences(of: " ", with: "_")

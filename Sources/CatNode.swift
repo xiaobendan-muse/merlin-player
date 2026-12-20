@@ -24,7 +24,31 @@ final class CatNode: ObservableObject {
 
     static let md5URL = "https://raw.githubusercontent.com/fiihxrt/cat/refs/heads/main/index.js.md5"
     static let jsURL = "https://raw.githubusercontent.com/fiihxrt/cat/refs/heads/main/index.js"
-    static let base = "http://127.0.0.1:9988"
+    // F-07：端口动态选空闲口（9988 被占不再假死），base 随实际端口走
+    nonisolated static var port: Int {
+        let v = UserDefaults.standard.integer(forKey: "cat.port")
+        return v > 0 ? v : 9988
+    }
+    nonisolated static var base: String { "http://127.0.0.1:\(port)" }
+    nonisolated static var msgPort: Int {
+        let v = UserDefaults.standard.integer(forKey: "cat.msgPort")
+        return v > 0 ? v : 9989
+    }
+    private static func freePort() -> Int {
+        let params = NWParameters.tcp
+        params.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: .any)
+        guard let l = try? NWListener(using: params) else { return 9988 }
+        let sem = DispatchSemaphore(value: 0)
+        var got = 9988
+        l.stateUpdateHandler = { st in
+            if case .ready = st { got = Int(l.port?.rawValue ?? 9988); sem.signal() }
+            if case .failed = st { sem.signal() }
+        }
+        l.start(queue: .global())
+        _ = sem.wait(timeout: .now() + 2)
+        l.cancel()
+        return got
+    }
     // F-02：每启动轮换随机令牌，核心路由（非 GET、/config、/website、/spider）
     // 须带 X-Cat-Token 头或 _ct 查询参数；服务只绑 127.0.0.1 并校验 Host。
     nonisolated static var token: String {
@@ -70,6 +94,16 @@ final class CatNode: ObservableObject {
             }
             let md5Text = String(data: try await fetchWithMirror(md5Addr),
                                  encoding: .utf8) ?? ""
+            // F-03：默认源双源互验——jsdelivr 镜像 md5 与主源不一致就不启动
+            //（jsdelivr 对 >20MB 的 index.js 本身 403，只验小 md5 文件）
+            if usingDefault,
+               let mirror = try? await fetchData(
+                   "https://cdn.jsdelivr.net/gh/fiihxrt/cat@main/index.js.md5"),
+               let mirrorText = String(data: mirror, encoding: .utf8),
+               mirrorText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                   != md5Text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+                status = "双源校验不一致，不启动（防单源被篡改）"; return
+            }
             let expected = md5Text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             guard expected.count == 32, expected.allSatisfy({ $0.isHexDigit }) else {
                 status = "MD5 格式不对，不启动"; return
@@ -80,7 +114,17 @@ final class CatNode: ObservableObject {
                 status = "MD5 校验失败，不启动"
                 return
             }
-            try js.write(to: dataDir.appendingPathComponent("index.js"), options: .atomic)
+            // F-03：更新前留上一版，新版起不来可回滚（startIfDownloaded 校验失败时）
+            let cur = dataDir.appendingPathComponent("index.js")
+            if FileManager.default.fileExists(atPath: cur.path) {
+                let prev = dataDir.appendingPathComponent("index.js.prev")
+                try? FileManager.default.removeItem(at: prev)
+                try? FileManager.default.copyItem(at: cur, to: prev)
+                if let old = UserDefaults.standard.string(forKey: "cat.md5") {
+                    UserDefaults.standard.set(old, forKey: "cat.md5.prev")
+                }
+            }
+            try js.write(to: cur, options: .atomic)
             UserDefaults.standard.set(expected, forKey: "cat.md5")
             UserDefaults.standard.set(true, forKey: "cat.installed")
             removed = false
@@ -113,8 +157,18 @@ final class CatNode: ObservableObject {
         let script = dataDir.appendingPathComponent("index.js")
         if let expected = d.string(forKey: "cat.md5"),
            let data = try? Data(contentsOf: script), Self.md5(data) != expected.lowercased() {
-            status = "脚本校验失败，不启动（请重新导入）"
-            return
+            // F-03 回滚：上一版还在且校验过就退回上一版
+            let prev = dataDir.appendingPathComponent("index.js.prev")
+            if let prevMd5 = d.string(forKey: "cat.md5.prev"),
+               let prevData = try? Data(contentsOf: prev),
+               Self.md5(prevData) == prevMd5.lowercased(),
+               (try? prevData.write(to: script, options: .atomic)) != nil {
+                d.set(prevMd5, forKey: "cat.md5")
+                status = "新版脚本校验失败，已回滚上一版"
+            } else {
+                status = "脚本校验失败，不启动（请重新导入）"
+                return
+            }
         }
         guard !started, FileManager.default.fileExists(atPath: script.path)
         else { if started { ensureWatchdog() }; return }
@@ -152,6 +206,12 @@ final class CatNode: ObservableObject {
             return
         }
         started = true
+        let cp = Self.freePort()
+        var mp = Self.freePort()
+        if mp == cp { mp = Self.freePort() }
+        UserDefaults.standard.set(cp, forKey: "cat.port")
+        UserDefaults.standard.set(mp == cp ? cp + 1 : mp, forKey: "cat.msgPort")
+        UserDefaults.standard.set(Self.base, forKey: "catBase")
         UserDefaults.standard.set(UUID().uuidString + UUID().uuidString,
                                   forKey: "cat.token")
         generation += 1
@@ -160,10 +220,10 @@ final class CatNode: ObservableObject {
         let dir = dataDir.path
         let profile = UserDefaults.standard.string(forKey: "cat.profile") ?? "undefined"
         let boot = """
-        process.env.DEV_HTTP_PORT = '9988';
+        process.env.DEV_HTTP_PORT = '\(Self.port)';
         process.env.NODE_PATH = \(jsString(dir));
         try { process.chdir(\(jsString(dir))); } catch (e) {}
-        globalThis.catDartServerPort = function(){ return 9989; };
+        globalThis.catDartServerPort = function(){ return \(Self.msgPort); };
         var catTries = 0;
         var catBooting = false;
         var catBootAt = 0;
@@ -173,7 +233,7 @@ final class CatNode: ObservableObject {
         globalThis.catServerFactory = function(handler){
           var srv = require('http').createServer(function(req, res){
             var host = String(req.headers.host || '');
-            if (host !== '127.0.0.1:9988' && host !== 'localhost:9988') {
+            if (host !== '127.0.0.1:\(Self.port)' && host !== 'localhost:\(Self.port)') {
               res.writeHead(403); res.end('forbidden host'); return;
             }
             var path = String(req.url || '').split('?')[0];
@@ -250,7 +310,7 @@ final class CatNode: ObservableObject {
               probeDone = true;
               if (alive) { catTries = 0; catGiveUpUntil = 0; } else bootCat();
             }
-            var req = require('http').get({host:'127.0.0.1',port:9988,path:'/check',headers:{'X-Cat-Token':catToken}}, function(res) {
+            var req = require('http').get({host:'127.0.0.1',port:\(Self.port),path:'/check',headers:{'X-Cat-Token':catToken}}, function(res) {
               var body = '';
               res.on('data', function(c) { body += c; });
               res.on('end', function() { probeResult(body.indexOf('true') >= 0); });
@@ -277,7 +337,7 @@ final class CatNode: ObservableObject {
               process.exit(1);
             }
           }
-          var r = require('http').get({host:'127.0.0.1',port:9988,path:'/check',headers:{'X-Cat-Token':catToken}}, function (res) {
+          var r = require('http').get({host:'127.0.0.1',port:\(Self.port),path:'/check',headers:{'X-Cat-Token':catToken}}, function (res) {
             var b = '';
             res.on('data', function (c) { b += c; });
             res.on('end', function () { hb(b.indexOf('true') >= 0); });
@@ -396,7 +456,7 @@ final class CatNode: ObservableObject {
     // msg 服务：收 saveProfile 持久化，其余 action 暂存日志
     private func startMsgServer() {
         guard listener == nil,
-              let port = NWEndpoint.Port(rawValue: 9989) else { return }
+              let port = NWEndpoint.Port(rawValue: UInt16(Self.msgPort)) else { return }
         let params = NWParameters.tcp
         params.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: port)
         let l = try? NWListener(using: params)

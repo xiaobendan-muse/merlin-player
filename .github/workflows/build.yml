@@ -50,6 +50,15 @@ jobs:
           ls "$APP/Frameworks" | grep RemuxKit
           echo "APP=$APP"
           chmod -R u+w "$APP"
+          # F-04 瘦身：删 Headers/Modules/旧签名残留并 strip 全部框架
+          for fw in "$APP"/Frameworks/*.framework; do
+            [ -d "$fw" ] || continue
+            rm -rf "$fw/Headers" "$fw/Modules" "$fw/_CodeSignature"
+            bin="$fw/$(basename "$fw" .framework)"
+            [ -f "$bin" ] && strip -x "$bin" 2>/dev/null || true
+          done
+          rm -f "$APP/icon-1024.png.b64"
+          du -sh "$APP"
           mkdir -p Payload
           cp -R "$APP" Payload/
           if find Payload -type f ! -perm -u+w | grep -q .; then echo "::error::IPA contains read-only files; signing tools cannot rewrite them"; find Payload -type f ! -perm -u+w; exit 1; fi

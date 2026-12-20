@@ -81,7 +81,9 @@ targets:
     type: application
     platform: iOS
     sources:
-      - Sources
+      - path: Sources
+        excludes:
+          - icon-1024.png.b64
       - path: Shared/PlayerSettingsPanel.swift
     preBuildScripts:
       - name: Decode app icon
@@ -108,6 +110,13 @@ targets:
           fi
           rm -rf "$DEST/FSPlayer.framework"
           cp -R "$SRC" "$DEST/FSPlayer.framework"
+          # F-04 瘦身：删头文件与旧签名残留、strip 符号（全部框架）
+          for fw in "$DEST"/*.framework; do
+            [ -d "$fw" ] || continue
+            rm -rf "$fw/Headers" "$fw/Modules" "$fw/_CodeSignature"
+            bin="$fw/$(basename "$fw" .framework)"
+            [ -f "$bin" ] && strip -x "$bin" 2>/dev/null || true
+          done
           test -f "$DEST/FSPlayer.framework/FSPlayer"
           echo "Embedded FSPlayer.framework from $SRC"
     dependencies:
@@ -132,23 +141,28 @@ targets:
       path: Sources/Info.plist
       properties:
         CFBundleDisplayName: Fengplayer
+        CFBundleName: Fengplayer
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
-        UILaunchStoryboardName: ""
+        UILaunchScreen:
+          UIColorName: LaunchBackground
+          UIImageName: AppIcon
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
         NSAppTransportSecurity:
+          # 用户源大量 http 直链，任意加载是功能必需；本地网络单独声明
           NSAllowsArbitraryLoads: true
+          NSAllowsLocalNetworking: true
         UIBackgroundModes:
           - audio
         NSPhotoLibraryAddUsageDescription: 保存播放截图到相册
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.feng.player
-        MARKETING_VERSION: "0.3.65"
-        CURRENT_PROJECT_VERSION: "67"
+        MARKETING_VERSION: "0.3.66"
+        CURRENT_PROJECT_VERSION: "68"
         SWIFT_VERSION: "5.0"
         SWIFT_OBJC_BRIDGING_HEADER: Sources/BridgingHeader.h
         ENABLE_BITCODE: NO
@@ -158,3 +172,7 @@ targets:
         CODE_SIGNING_ALLOWED: NO
         CODE_SIGNING_REQUIRED: NO
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        STRIP_INSTALLED_PRODUCT: YES
+        COPY_PHASE_STRIP: YES
+        DEAD_CODE_STRIPPING: YES
+        STRIP_STYLE: non-global

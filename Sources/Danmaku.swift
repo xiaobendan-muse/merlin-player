@@ -146,7 +146,7 @@ enum DanmakuSearch {
     private static func getJSON(_ urlString: String, timeout: TimeInterval) async -> [String: Any]? {
         guard let url = URL(string: urlString) else { return nil }
         var req = URLRequest(url: url)
-        if urlString.contains("127.0.0.1:9988") { CatNode.authorize(&req) }
+        if urlString.contains("127.0.0.1:") { CatNode.authorize(&req) }
         req.timeoutInterval = timeout
         guard let (data, resp) = try? await URLSession.shared.data(for: req),
         (resp as? HTTPURLResponse)?.statusCode == 200,
@@ -172,7 +172,7 @@ enum DanmakuSearch {
             var notes: [String] = []
             // 1) 弹幕设置 urls（真源）
             for path in ["/website/danmu/setting", "/danmu/setting"] {
-                guard let obj = await getJSON("http://127.0.0.1:9988" + path, timeout: 5) else { continue }
+                guard let obj = await getJSON(CatNode.base + path, timeout: 5) else { continue }
                 let data = (obj["data"] as? [String: Any]) ?? obj
                 let urls = data["urls"] as? [[String: Any]] ?? []
                 for u in urls {
@@ -185,7 +185,7 @@ enum DanmakuSearch {
             }
             // 2) config danmuSearchUrl 兜底（老脚本若给的是真 API 基址才认，/fe 前端页丢弃）
             if found.isEmpty,
-            let obj = await getJSON("http://127.0.0.1:9988/config", timeout: 5) {
+            let obj = await getJSON(CatNode.base + "/config", timeout: 5) {
                 let video = obj["video"] as? [String: Any]
                 if let b = normalizeBase((video?["danmuSearchUrl"] as? String) ?? (obj["danmuSearchUrl"] as? String)) {
                     found.append(b)
