@@ -4063,6 +4063,7 @@ struct MerlinPlayerView: View {
     @State private var showSettingsSheet = false
     @State private var settingsPage: String? = nil
     @State private var timerTick = 0
+    @AppStorage("player.infoOverlay") private var infoOverlayOn = false
     @State private var speedOpen = false
     // 手势设置（播放设置「手势」区，四内核同键）
     @AppStorage(SettingsKey.longPressRate) private var longPressRate = 2.0
@@ -4251,6 +4252,12 @@ struct MerlinPlayerView: View {
                 }
                 .padding(.top, 64)
                 .allowsHitTesting(false)
+            }
+            if infoOverlayOn {
+                PlaybackInfoOverlay(lines: infoOverlayLines)
+                    .padding(.leading, 12).padding(.top, 10)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity,
+                           alignment: .topLeading)
             }
             if showControls && coordinator.errorText == nil {
                 RexOverlay(coordinator: coordinator,
@@ -4728,8 +4735,6 @@ struct MerlinPlayerView: View {
                                 UserDefaults.standard.removeObject(forKey: "skipOutro." + showKey)
                                 closePanel()
                             }.foregroundStyle(.white)
-                        case "info":
-                            infoPanel
         default: // tracks
             TracksPanel(coordinator: coordinator, isRemux: kernel == "remux")
         }
@@ -4741,27 +4746,22 @@ struct MerlinPlayerView: View {
         return min(1, max(0, CGFloat(n) / 100))
     }
 
-    private var infoPanel: some View {
-        var rows: [PlaybackInfoRowData] = [PlaybackInfoRowData(name: "标题", value: title)]
-        if let v = coordinator.videoCodec { rows.append(.init(name: "视频编码", value: v)) }
-        if let v = PlaybackInfoFormat.resolution(coordinator.naturalSize) {
-            rows.append(.init(name: "分辨率", value: v))
-        }
-        if let fps = coordinator.frameRate {
-            rows.append(.init(name: "帧率", value: String(format: "%.0f fps", fps)))
-        }
-        if let v = coordinator.audioCodec { rows.append(.init(name: "音频编码", value: v)) }
-        if let v = coordinator.audioFormatText { rows.append(.init(name: "音频格式", value: v)) }
-        if let v = PlaybackInfoFormat.bitrate(coordinator.videoBitrate) {
-            rows.append(.init(name: "码率", value: v))
-        }
-        if variantLabels.count > 1, variantLabels.indices.contains(currentVariant) {
-            rows.append(.init(name: "清晰度", value: variantLabels[currentVariant]))
-        }
-        if !episodeNames.isEmpty {
-            rows.append(.init(name: "选集", "\(currentEpisode + 1) / \(episodeNames.count)"))
-        }
-        return PlaybackInfoRows(rows: rows)
+    // 视频信息 overlay 三行（照映匣）：编码·分辨率·帧率 / 音频·采样·声道 / 码率·下载
+    private var infoOverlayLines: [(icon: String, text: String)] {
+        var lines: [(icon: String, text: String)] = []
+        if let v = PlaybackInfoFormat.join([
+            coordinator.videoCodec,
+            PlaybackInfoFormat.resolution(coordinator.naturalSize),
+            coordinator.frameRate.map { String(format: "%.0f fps", $0) },
+        ]) { lines.append((icon: "film", text: v)) }
+        if let v = PlaybackInfoFormat.join([
+            coordinator.audioCodec, coordinator.audioFormatText,
+        ]) { lines.append((icon: "waveform", text: v)) }
+        if let v = PlaybackInfoFormat.join([
+            PlaybackInfoFormat.bitrate(coordinator.videoBitrate).map { "码率 \($0)" },
+            PlaybackInfoFormat.speed(coordinator.downloadSpeed).map { "下载 \($0)" },
+        ]) { lines.append((icon: "gauge.with.dots.needle.33percent", text: v)) }
+        return lines
     }
 
     private func infoRow(_ name: String, _ value: String) -> some View {

@@ -159,6 +159,7 @@ private struct FSPlayerTrialView: View {
     @State private var showSettingsSheet = false
     @State private var settingsPage: String? = nil
     @State private var timerTick = 0
+    @AppStorage("player.infoOverlay") private var infoOverlayOn = false
     @State private var scrubTime: Double? = nil
     @State private var scrubbing = false
     @State private var seekHintText: String? = nil
@@ -220,6 +221,12 @@ private struct FSPlayerTrialView: View {
                 if failed { errorLayer }
                 else if !sawPlaying && pos == 0 { loadingLayer }
                 if let seekHintText { seekHintLayer(seekHintText) }
+                if infoOverlayOn {
+                    PlaybackInfoOverlay(lines: infoOverlayLines)
+                        .padding(.leading, 12).padding(.top, 10)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity,
+                               alignment: .topLeading)
+                }
                 if showControls && !failed { controlsLayer(geo: geo) }
                 if let panel { panelView(panel, width: geo.size.width) }
                 if showSpeed && showControls { speedLayer(geo: geo) }
@@ -777,7 +784,7 @@ private struct FSPlayerTrialView: View {
             Text("字号/搜索/导入在宿主弹幕面板；本页开关与宿主同状态。")
                 .font(.caption).foregroundStyle(.white.opacity(0.6))
         default:
-            infoPanel
+            tracksPanel
         }
     }
 
@@ -828,31 +835,39 @@ private struct FSPlayerTrialView: View {
         }
     }
 
-    private var infoPanel: some View {
-        var rows: [PlaybackInfoRowData] = [.init(name: "标题", value: title)]
-        if let m = holder.player?.monitor {
-            if let v = m.vcodec, !v.isEmpty { rows.append(.init(name: "视频编码", value: v)) }
-        }
-        if let v = PlaybackInfoFormat.resolution(videoSize) {
-            rows.append(.init(name: "分辨率", value: v))
-        }
-        if let m = holder.player?.monitor {
-            if let a = m.acodec, !a.isEmpty { rows.append(.init(name: "音频编码", value: a)) }
-            if let v = PlaybackInfoFormat.bitrate(Double(m.bitrate)) {
-                rows.append(.init(name: "码率", value: v))
+    // 视频信息 overlay 三行（照映匣）：monitor 直读，帧率/采样/声道从
+    // mediaMeta streams 防御式取，字段不在就不显示，不编
+    private var infoOverlayLines: [(icon: String, text: String)] {
+        var lines: [(icon: String, text: String)] = []
+        let m = holder.player?.monitor
+        let streams = m?.mediaMeta?["streams"] as? [[String: Any]] ?? []
+        let video = streams.first { ($0["type"] as? String) == "video" }
+        let audio = streams.first { ($0["type"] as? String) == "audio" }
+        func num(_ dict: [String: Any]?, _ keys: [String]) -> Double? {
+            for k in keys {
+                if let n = dict?[k] as? NSNumber, n.doubleValue > 0 { return n.doubleValue }
+                if let str = dict?[k] as? String, let v = Double(str), v > 0 { return v }
             }
+            return nil
         }
-        if let p = holder.player,
-           let v = PlaybackInfoFormat.speed(Double(p.currentDownloadSpeed())) {
-            rows.append(.init(name: "下载速度", value: v))
-        }
-        if variantLabels.count > 1, variantLabels.indices.contains(currentVariant) {
-            rows.append(.init(name: "清晰度", value: variantLabels[currentVariant]))
-        }
-        if !episodeNames.isEmpty {
-            rows.append(.init(name: "选集", value: "\(currentEpisode + 1) / \(episodeNames.count)"))
-        }
-        return PlaybackInfoRows(rows: rows)
+        if let v = PlaybackInfoFormat.join([
+            PlaybackInfoFormat.codecDisplay(m?.vcodec),
+            PlaybackInfoFormat.resolution(videoSize),
+            num(video, ["fps", "avg_frame_rate", "r_frame_rate"])
+                .map { String(format: "%.0f fps", $0) },
+        ]) { lines.append((icon: "film", text: v)) }
+        if let v = PlaybackInfoFormat.join([
+            PlaybackInfoFormat.codecDisplay(m?.acodec),
+            num(audio, ["sample_rate"]).map { String(format: "%.1f kHz", $0 / 1000) },
+            num(audio, ["channels"]).flatMap { PlaybackInfoFormat.channels(Int($0)) },
+        ]) { lines.append((icon: "waveform", text: v)) }
+        if let v = PlaybackInfoFormat.join([
+            m.flatMap { PlaybackInfoFormat.bitrate(Double($0.bitrate)) }.map { "码率 \($0)" },
+            holder.player.flatMap {
+                PlaybackInfoFormat.speed(Double($0.currentDownloadSpeed()))
+            }.map { "下载 \($0)" },
+        ]) { lines.append((icon: "gauge.with.dots.needle.33percent", text: v)) }
+        return lines
     }
 
     private func panelRow(_ label: String, selected: Bool, action: @escaping () -> Void) -> some View {

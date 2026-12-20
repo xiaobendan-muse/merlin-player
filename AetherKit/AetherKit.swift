@@ -200,6 +200,7 @@ struct AetherTrialView: View {
     @State private var showSettingsSheet = false
     @State private var settingsPage: String? = nil
     @State private var timerTick = 0
+    @AppStorage("player.infoOverlay") private var infoOverlayOn = false
     @State private var scrubTime: Double? = nil
     @AppStorage("showShortcuts") private var showShortcuts = false
     @AppStorage("seekSeconds") private var seekSeconds = 10
@@ -415,6 +416,12 @@ struct AetherTrialView: View {
                 .offset(y: -110)
                 .allowsHitTesting(false)
                 .transition(.opacity)
+            }
+            if infoOverlayOn {
+                PlaybackInfoOverlay(lines: infoOverlayLines)
+                    .padding(.leading, 12).padding(.top, 10)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity,
+                           alignment: .topLeading)
             }
             if showControls && !failed {
                 VStack(spacing: 0) {
@@ -1173,8 +1180,8 @@ struct AetherTrialView: View {
                                 .foregroundStyle(.white.opacity(0.7))
                             Text("字号/搜索/导入在宿主弹幕面板；本页开关与宿主同状态。")
                                 .font(.caption).foregroundStyle(.white.opacity(0.6))
-                        default: // info
-                            PlaybackInfoRows(rows: playbackInfoRows)
+                        default:
+                            tracksPanel
         }
     }
 
@@ -1318,30 +1325,24 @@ struct AetherTrialView: View {
         }
     }
 
-    private var playbackInfoRows: [PlaybackInfoRowData] {
-        var rows: [PlaybackInfoRowData] = [.init(name: "标题", value: title)]
+    // 视频信息 overlay（照映匣）：引擎只暴露分辨率与音轨 codec/声道，
+    // 帧率/码率/下载拿不到就不显示那一行/那一项，不编
+    private var infoOverlayLines: [(icon: String, text: String)] {
+        var lines: [(icon: String, text: String)] = []
         if let v = PlaybackInfoFormat.resolution(videoSize) {
-            rows.append(.init(name: "分辨率", value: v))
+            lines.append((icon: "film", text: v))
         }
         if let engine {
             let activeAudio = audioMirrorSet ? audioMirror : engine.activeAudioTrackIndex
-            if let track = engine.audioTracks.first(where: { $0.id == activeAudio }) {
-                if !track.codec.isEmpty { rows.append(.init(name: "音频编码", value: track.codec)) }
-                if track.channels > 0 { rows.append(.init(name: "声道", value: "\(track.channels) 声道")) }
-                rows.append(.init(name: "音轨", value: trackLabel(track)))
-            }
-            let activeSub = subtitleMirrorSet ? subtitleMirror : engine.activeSubtitleTrackIndex
-            if let track = engine.subtitleTracks.first(where: { $0.id == activeSub }) {
-                rows.append(.init(name: "字幕轨", value: trackLabel(track)))
+            if let track = engine.audioTracks.first(where: { $0.id == activeAudio }),
+               let v = PlaybackInfoFormat.join([
+                   PlaybackInfoFormat.codecDisplay(track.codec),
+                   PlaybackInfoFormat.channels(track.channels),
+               ]) {
+                lines.append((icon: "waveform", text: v))
             }
         }
-        if variantLabels.count > 1, variantLabels.indices.contains(currentVariant) {
-            rows.append(.init(name: "清晰度", value: variantLabels[currentVariant]))
-        }
-        if !episodeNames.isEmpty {
-            rows.append(.init(name: "选集", value: "\(currentEpisode + 1) / \(episodeNames.count)"))
-        }
-        return rows
+        return lines
     }
 
     private func infoRow(_ name: String, _ value: String) -> some View {

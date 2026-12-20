@@ -72,6 +72,9 @@ struct PlayerSettingsPanel<Subpage: View>: View {
     let actions: PlayerSettingsActions
     @Binding var page: String?
     let onClose: () -> Void
+    // 视频信息是开关不是子页（照映匣）：点开左上角常显三行真数据、面板收起；
+    // 状态存 UserDefaults，四内核同读同写
+    @AppStorage("player.infoOverlay") private var infoOverlayOn = false
     @ViewBuilder let subpage: (String) -> Subpage
 
     var body: some View {
@@ -131,7 +134,6 @@ struct PlayerSettingsPanel<Subpage: View>: View {
         case "danmaku": return "弹幕"
         case "aspect": return "画面"
         case "skip": return "跳过片头片尾"
-        case "info": return "视频信息"
         case "timer": return "定时关闭"
         case "episodes": return "选集"
         default: return "设置"
@@ -157,7 +159,10 @@ struct PlayerSettingsPanel<Subpage: View>: View {
                 tile(icon: "moon.fill", tint: .cyan, label: state.timerText,
                      selected: state.timerMode != 0) { go("timer") }
                 tile(icon: "info.circle.fill", tint: .blue, label: "视频信息",
-                     selected: false) { go("info") }
+                     selected: infoOverlayOn) {
+                    infoOverlayOn.toggle()
+                    onClose()
+                }
                 if state.hasEpisodes {
                     tile(icon: "list.bullet", tint: .orange, label: "选集",
                          selected: false) { go("episodes") }
@@ -369,52 +374,67 @@ enum SleepTimerStore {
     }
 }
 
-// MARK: - 播放信息真数据（四内核同貌）
-// 只放拿得到的真值，拿不到的行不生成、不编；删「内核自动/形态点播」废话项。
-struct PlaybackInfoRowData {
-    let name: String
-    let value: String
-}
-
-struct PlaybackInfoRows: View {
-    let rows: [PlaybackInfoRowData]
+// MARK: - 视频信息 overlay（照映匣形态）
+// 面板里是开关：点开播放窗左上角常显三行真数据（视频/音频/码率下载），
+// 关掉不显示；拿不到的行不生成、不编。数据由各内核每秒刷新重算。
+struct PlaybackInfoOverlay: View {
+    let lines: [(icon: String, text: String)]
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            if rows.isEmpty {
-                Text("暂无可读的播放信息").font(.subheadline)
-                    .foregroundStyle(.white.opacity(0.6))
-            }
-            ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
-                HStack(alignment: .firstTextBaseline, spacing: 12) {
-                    Text(row.name).font(.subheadline).foregroundStyle(.white.opacity(0.65))
-                        .frame(width: 72, alignment: .leading)
-                    Text(row.value).font(.subheadline).foregroundStyle(.white)
-                    Spacer()
+        if !lines.isEmpty {
+            VStack(alignment: .leading, spacing: 3) {
+                ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
+                    HStack(spacing: 6) {
+                        Image(systemName: line.icon)
+                            .font(.caption2).frame(width: 14)
+                        Text(line.text).font(.caption.monospacedDigit())
+                    }
                 }
-                .padding(12)
-                .background(Color.white.opacity(0.12),
-                            in: RoundedRectangle(cornerRadius: 14))
             }
+            .foregroundStyle(.white)
+            .shadow(color: .black.opacity(0.85), radius: 2, x: 0, y: 1)
+            .allowsHitTesting(false)
         }
     }
 }
 
 enum PlaybackInfoFormat {
+    static func join(_ parts: [String?]) -> String? {
+        let kept = parts.compactMap { $0 }.filter { !$0.isEmpty }
+        return kept.isEmpty ? nil : kept.joined(separator: " · ")
+    }
     static func bitrate(_ bps: Double) -> String? {
         guard bps > 0 else { return nil }
         return bps >= 1_000_000
-            ? String(format: "%.1f Mbps", bps / 1_000_000)
-            : String(format: "%.0f Kbps", bps / 1_000)
+            ? String(format: "%.1f Mb/s", bps / 1_000_000)
+            : String(format: "%.0f Kb/s", bps / 1_000)
     }
     static func speed(_ bytesPerSecond: Double) -> String? {
         guard bytesPerSecond > 0 else { return nil }
-        return bytesPerSecond >= 1_048_576
-            ? String(format: "%.1f MB/s", bytesPerSecond / 1_048_576)
-            : String(format: "%.0f KB/s", bytesPerSecond / 1_024)
+        return bytesPerSecond >= 1_000_000
+            ? String(format: "%.1f MB/s", bytesPerSecond / 1_000_000)
+            : String(format: "%.0f KB/s", bytesPerSecond / 1_000)
     }
     static func resolution(_ size: CGSize) -> String? {
         guard size.width > 0, size.height > 0 else { return nil }
         return "\(Int(size.width))×\(Int(size.height))"
+    }
+    static func channels(_ n: Int) -> String? {
+        switch n {
+        case 1: return "1.0"
+        case 2: return "2.0"
+        case 6: return "5.1"
+        case 8: return "7.1"
+        case 3...: return "\(n).0"
+        default: return nil
+        }
+    }
+    static func codecDisplay(_ raw: String?) -> String? {
+        guard let raw, !raw.isEmpty else { return nil }
+        let names = ["h264": "H.264", "avc1": "H.264", "hevc": "HEVC",
+                     "h265": "HEVC", "hvc1": "HEVC", "aac": "AAC",
+                     "mp4a": "AAC", "mp3": "MP3", "ac3": "AC-3",
+                     "eac3": "E-AC-3", "vp9": "VP9", "av1": "AV1"]
+        return names[raw.lowercased()] ?? raw
     }
 }
 

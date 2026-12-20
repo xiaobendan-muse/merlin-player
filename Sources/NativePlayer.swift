@@ -53,6 +53,7 @@ final class NativePlayerCoordinator: NSObject, ObservableObject, AVPictureInPict
     }
     @Published var naturalSize = CGSize.zero
     @Published var videoBitrate: Double = 0
+    @Published var downloadSpeed: Double = 0  // bytes/s，accessLog observedBitrate 换算
     @Published var errorText: String?
     @Published var rate: Float = 1 {
         didSet { if !isPaused { player.rate = rate } }
@@ -311,10 +312,12 @@ final class NativePlayerCoordinator: NSObject, ObservableObject, AVPictureInPict
             naturalSize = item.presentationSize
         }
         updateTick += 1
-        if updateTick % 8 == 0,
-           let event = item.accessLog()?.events.last, event.indicatedBitrate > 0,
-           event.indicatedBitrate != videoBitrate {
-            videoBitrate = event.indicatedBitrate
+        if updateTick % 8 == 0, let event = item.accessLog()?.events.last {
+            if event.indicatedBitrate > 0, event.indicatedBitrate != videoBitrate {
+                videoBitrate = event.indicatedBitrate
+            }
+            let speed = event.observedBitrate > 0 ? event.observedBitrate / 8 : 0
+            if speed != downloadSpeed { downloadSpeed = speed }
         }
         applyPendingStartAt()
         // PiP/退页后视图 task 已取消，进度由 coordinator 自己落盘（每约 5 秒）
@@ -344,7 +347,7 @@ final class NativePlayerCoordinator: NSObject, ObservableObject, AVPictureInPict
         else { return nil }
         var parts: [String] = []
         if asbd.mSampleRate > 0 { parts.append(String(format: "%.1f kHz", asbd.mSampleRate / 1000)) }
-        if asbd.mChannelsPerFrame > 0 { parts.append("\(asbd.mChannelsPerFrame) 声道") }
+        if let ch = PlaybackInfoFormat.channels(Int(asbd.mChannelsPerFrame)) { parts.append(ch) }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
     private func codecName(for media: AVMediaType) -> String? {
