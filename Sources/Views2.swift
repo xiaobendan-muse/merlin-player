@@ -4476,8 +4476,8 @@ struct MerlinPlayerView: View {
                            onFullscreen: { if let onFullscreenTap { onFullscreenTap() } else { toggleOrientation() } },
                            onInteract: { scheduleHide() },
                            onPanel: { kind in
-                               // 弹幕面板收宿主一份，与 Aether 页同规格
-                               if kind == "danmaku" { onOpenDanmakuPanel?() }
+                               // 顶栏「弹」与设置里弹幕同一页：直达设置弹幕子页
+                               if kind == "danmaku" { openSettings(page: "danmaku") }
                                else if kind == "settings" { openSettings() }
                                else { withAnimation(Theme.Motion.drawer) { panel = kind } }
                            },
@@ -4707,9 +4707,9 @@ struct MerlinPlayerView: View {
 
     // 设置入口：竖屏底部弹屏（内嵌小窗也盖到详情下半屏，与映匣同形态），
     // 横屏走右侧栏。判向看屏幕不看播放窗（内嵌窗恒横向 16:9）。
-    private func openSettings() {
+    private func openSettings(page: String? = nil) {
         hideTask?.cancel()
-        settingsPage = nil
+        settingsPage = page
         if UIScreen.main.bounds.width < UIScreen.main.bounds.height {
             showSettingsSheet = true
         } else {

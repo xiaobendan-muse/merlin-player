@@ -512,8 +512,7 @@ struct AetherTrialView: View {
                             onAudio: { openPanel("audio") },
                             onSubtitle: { openPanel("subtitle") },
                             onDanmaku: (onOpenDanmakuPanel != nil || onToggleDanmaku != nil)
-                                ? { if let onOpenDanmakuPanel { onOpenDanmakuPanel() }
-                                    else { openPanel("danmaku") } } : nil,
+                                ? { openSettings(page: "danmaku") } : nil,
                             onMore: { openSettings() },
                             onPrev: onPrev, onNext: onNext,
                             onPlayPause: { togglePlay() },
@@ -871,7 +870,7 @@ struct AetherTrialView: View {
             if onOpenDanmakuPanel != nil || onToggleDanmaku != nil {
                 Button {
                     pokeControls()
-                    if let onOpenDanmakuPanel { onOpenDanmakuPanel() } else { openPanel("danmaku") }
+                    openSettings(page: "danmaku")
                 } label: {
                     Text("弹").font(.headline.bold()).foregroundStyle(.white)
                         .frame(width: 30, height: 30)
@@ -1127,9 +1126,9 @@ struct AetherTrialView: View {
 
     // 设置入口：竖屏底部弹屏（内嵌小窗也盖到详情下半屏，与映匣同形态），
     // 横屏走右侧栏。判向看屏幕不看播放窗（内嵌窗恒横向 16:9）。
-    @MainActor private func openSettings() {
+    @MainActor private func openSettings(page: String? = nil) {
         hideTask?.cancel()
-        settingsPage = nil
+        settingsPage = page
         if UIScreen.main.bounds.width < UIScreen.main.bounds.height {
             showSettingsSheet = true
         } else {
