@@ -127,55 +127,16 @@ struct RexOverlay: View {
                         .contentShape(Rectangle())
                 }
                 .accessibilityLabel("弹幕")
-                Menu {
-                    Button { onInteract(); onPanel("kernel") } label: {
-                        Label("内核", systemImage: "cpu")
-                    }
-                    Button { onInteract(); coordinator.aspectFill.toggle(); UserDefaults.standard.set(coordinator.aspectFill, forKey: SettingsKey.aspectFill) } label: {
-                        Label(coordinator.aspectFill ? "画面适应" : "画面填充", systemImage: "aspectratio")
-                    }
-                    if hasVariants {
-                        Button { onInteract(); onPanel("variants") } label: {
-                            Label(variantLabel, systemImage: "rectangle.on.rectangle")
-                        }
-                    }
-                    if hasEpisodes && !isLive {
-                        Button { onInteract(); onPanel("episodes") } label: {
-                            Label("选集", systemImage: "list.bullet")
-                        }
-                    }
-                    if let onNext, !isLive {
-                        Button { onInteract(); onNext() } label: {
-                            Label("下一集", systemImage: "forward.end")
-                        }
-                    }
-                    if !isLive {
-                        Button { onInteract(); onPanel("skip") } label: {
-                            Label("跳过片头 / 片尾", systemImage: "forward.frame")
-                        }
-                    }
-                    Button { onInteract(); onRotate() } label: {
-                        Label("旋转画面", systemImage: "rotate.right")
-                    }
-                    Button { onInteract(); onPanel("tracks") } label: {
-                        Label("字幕 / 音轨", systemImage: "captions.bubble")
-                    }
-                    Button { onInteract(); onPanel("info") } label: {
-                        Label("播放信息", systemImage: "info.circle")
-                    }
-                    if coordinator.pipSupported {
-                        Button { onInteract(); coordinator.startPictureInPicture() } label: {
-                            Label("画中画", systemImage: "pip.enter")
-                        }
-                    }
-                } label: {
+                // 齿轮开设置面板（竖屏底部弹屏/横屏右侧栏，照映匣），不再弹系统菜单；
+                // 内核/画面/清晰度/选集/跳过/字幕/信息/PiP/旋转全收进设置面板
+                Button { onInteract(); onPanel("settings") } label: {
                     Image(systemName: "gearshape").font(.headline.bold()).foregroundStyle(.white)
                         .frame(width: 30, height: 30)
                         .background(Color.black.opacity(0.10), in: Circle())
                         .overlay(Circle().stroke(.white.opacity(0.12), lineWidth: 0.5))
                         .contentShape(Rectangle())
                 }
-                .accessibilityLabel("更多")
+                .accessibilityLabel("设置")
             }
         }
         .frame(height: 44)

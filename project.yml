@@ -16,6 +16,7 @@ targets:
     platform: iOS
     sources:
       - AetherKit
+      - path: Shared/PlayerSettingsPanel.swift
     dependencies:
       - package: AetherEngine
         product: AetherEngine
@@ -31,6 +32,7 @@ targets:
     platform: iOS
     sources:
       - FSKit
+      - path: Shared/PlayerSettingsPanel.swift
     dependencies:
       - package: FSPlayer
         product: FSPlayer
@@ -80,6 +82,7 @@ targets:
     platform: iOS
     sources:
       - Sources
+      - path: Shared/PlayerSettingsPanel.swift
     preBuildScripts:
       - name: Decode app icon
         script: |
@@ -143,8 +146,8 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.feng.player
-        MARKETING_VERSION: "0.3.55"
-        CURRENT_PROJECT_VERSION: "57"
+        MARKETING_VERSION: "0.3.56"
+        CURRENT_PROJECT_VERSION: "58"
         SWIFT_VERSION: "5.0"
         SWIFT_OBJC_BRIDGING_HEADER: Sources/BridgingHeader.h
         ENABLE_BITCODE: NO

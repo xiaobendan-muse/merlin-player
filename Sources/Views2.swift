@@ -4055,6 +4055,11 @@ struct MerlinPlayerView: View {
     @State private var videoRotation = 0
     @State private var hideTask: Task<Void, Never>?
     @State private var panel: String?
+    // 设置面板：竖屏底部弹屏（sheet 盖详情下半屏，照映匣）、横屏右侧栏 panel="settings"
+    @State private var showSettingsSheet = false
+    @State private var settingsPage: String? = nil
+    @State private var sleepMinutes: Int? = nil
+    @State private var sleepTask: Task<Void, Never>? = nil
     @State private var speedOpen = false
     // 手势设置（播放设置「手势」区，四内核同键）
     @AppStorage(SettingsKey.longPressRate) private var longPressRate = 2.0
@@ -4239,6 +4244,7 @@ struct MerlinPlayerView: View {
                            onPanel: { kind in
                                // 弹幕面板收宿主一份，与 Aether 页同规格
                                if kind == "danmaku" { onOpenDanmakuPanel?() }
+                               else if kind == "settings" { openSettings() }
                                else { withAnimation(Theme.Motion.drawer) { panel = kind } }
                            },
                            hasEpisodes: !episodeNames.isEmpty,
@@ -4278,6 +4284,14 @@ struct MerlinPlayerView: View {
         }
         .animation(Theme.Motion.base, value: showControls)
         .animation(Theme.Motion.drawer, value: panel)
+        .sheet(isPresented: $showSettingsSheet, onDismiss: { scheduleHide() }) {
+            settingsPanel
+                .presentationDetents([.fraction(0.62), .large])
+                .presentationDragIndicator(.visible)
+                .presentationCornerRadius(28)
+                .presentationBackground(.ultraThinMaterial)
+                .environment(\.colorScheme, .dark)
+        }
         .animation(Theme.Motion.fast, value: seekHint)
         .onChange(of: coordinator.currentTime) { t in onTime?(Double(t)) }
         .onChange(of: coordinator.isPaused) { paused in onPlayingChange?(!paused) }
@@ -4396,6 +4410,7 @@ struct MerlinPlayerView: View {
         }
         .onDisappear {
             endLongPress()
+            sleepTask?.cancel(); sleepTask = nil
             skipTask?.cancel(); skipTask = nil
             hideTask?.cancel(); hideTask = nil
             if !isLive, !progressKey.isEmpty,
@@ -4441,7 +4456,96 @@ struct MerlinPlayerView: View {
 
     private func closePanel() {
         withAnimation(Theme.Motion.drawer) { panel = nil }
+        showSettingsSheet = false
         scheduleHide()
+    }
+
+    // 设置入口：竖屏底部弹屏（内嵌小窗也盖到详情下半屏，与映匣同形态），
+    // 横屏走右侧栏。判向看屏幕不看播放窗（内嵌窗恒横向 16:9）。
+    private func openSettings() {
+        hideTask?.cancel()
+        settingsPage = nil
+        if UIScreen.main.bounds.width < UIScreen.main.bounds.height {
+            showSettingsSheet = true
+        } else {
+            withAnimation(Theme.Motion.drawer) { panel = "settings" }
+        }
+    }
+
+    private var settingsPanel: some View {
+        let showKey = title.components(separatedBy: "·").first?
+            .trimmingCharacters(in: .whitespaces) ?? title
+        let skipSet = UserDefaults.standard.integer(forKey: "skipIntro." + showKey) > 0
+            || UserDefaults.standard.integer(forKey: "skipOutro." + showKey) > 0
+        let kernelName = kernel == "auto" ? "自动" : kernel == "remux" ? "封装" : "系统原生"
+        let variantName = variantLabels.count > 1 && variantLabels.indices.contains(currentVariant)
+            ? variantLabels[currentVariant] : nil
+        return PlayerSettingsPanel(
+            state: PlayerSettingsState(
+                aspectFill: coordinator.aspectFill,
+                sourceText: [kernelName, variantName].compactMap { $0 }.joined(separator: " · "),
+                subtitleText: coordinator.selectedOption(.legible)?.displayName ?? "关",
+                danmakuText: danmakuInfoText,
+                skipText: isLive ? nil : (skipSet ? "已设置" : "未设置"),
+                timerMinutes: sleepMinutes,
+                hasEpisodes: !episodeNames.isEmpty && !isLive,
+                episodeText: episodeNames.isEmpty ? "" : "\(currentEpisode + 1) / \(episodeNames.count)",
+                hasNext: onNext != nil && !isLive,
+                hasPiP: coordinator.pipSupported,
+                hasRotate: true),
+            actions: PlayerSettingsActions(
+                setAspectFill: { fill in
+                    coordinator.aspectFill = fill
+                    UserDefaults.standard.set(fill, forKey: SettingsKey.aspectFill)
+                },
+                setTimer: { minutes in setSleepTimer(minutes) },
+                openDanmaku: onOpenDanmakuPanel.map { open in
+                    { showSettingsSheet = false; panel = nil; open() }
+                },
+                next: onNext.map { next in { closePanel(); next() } },
+                pip: { closePanel(); coordinator.startPictureInPicture() },
+                rotate: { videoRotation = (videoRotation + 90) % 360 }),
+            page: $settingsPage,
+            onClose: { closePanel() }
+        ) { page in
+            settingsSubpage(page)
+        }
+    }
+
+    @ViewBuilder
+    private func settingsSubpage(_ page: String) -> some View {
+        switch page {
+        case "source":
+            VStack(alignment: .leading, spacing: 10) {
+                Text("内核").font(.subheadline.bold()).foregroundStyle(.white)
+                panelContent("kernel")
+                if variantLabels.count > 1 {
+                    Text("清晰度").font(.subheadline.bold()).foregroundStyle(.white)
+                        .padding(.top, 8)
+                    panelContent("variants")
+                }
+            }
+        case "danmaku":
+            Text(danmakuInfoText).font(.subheadline).foregroundStyle(.white)
+        default:
+            panelContent(page)
+        }
+    }
+
+    private func setSleepTimer(_ minutes: Int?) {
+        sleepTask?.cancel(); sleepTask = nil
+        sleepMinutes = minutes
+        guard let minutes else { return }
+        sleepTask = Task {
+            try? await Task.sleep(nanoseconds: UInt64(minutes) * 60 * 1_000_000_000)
+            if !Task.isCancelled {
+                coordinator.pause()
+                sleepMinutes = nil
+                NotificationCenter.default.post(
+                    name: Notification.Name("MerlinToast"),
+                    object: "定时关闭：已暂停播放")
+            }
+        }
     }
 
     // 控制栏自动隐藏（秒数读设置 controlHide，旧版是死开关）
@@ -4450,7 +4554,7 @@ struct MerlinPlayerView: View {
         let seconds = UserDefaults.standard.object(forKey: "controlHide") as? Int ?? 5
         hideTask = Task {
             try? await Task.sleep(nanoseconds: UInt64(max(2, seconds)) * 1_000_000_000)
-            if !Task.isCancelled && panel == nil && !speedOpen {
+            if !Task.isCancelled && panel == nil && !speedOpen && !showSettingsSheet {
                 withAnimation(Theme.Motion.base) { showControls = false }
             }
         }
@@ -4473,6 +4577,14 @@ struct MerlinPlayerView: View {
         ZStack(alignment: .trailing) {
             Color.black.opacity(0.35).ignoresSafeArea()
                 .onTapGesture { closePanel() }
+            if kind == "settings" {
+                // 横屏设置右侧栏：与竖屏底部弹屏同一份面板内容
+                settingsPanel
+                    .frame(width: min(360, UIScreen.main.bounds.width - 48))
+                    .frame(maxHeight: .infinity)
+                    .background(.ultraThinMaterial)
+                    .environment(\.colorScheme, .dark)
+            } else {
             VStack(alignment: .leading, spacing: 14) {
                 HStack {
                     Text(panelTitle(kind)).font(.headline).foregroundStyle(.white)
@@ -4483,7 +4595,22 @@ struct MerlinPlayerView: View {
                 }
                 ScrollView {
                     VStack(alignment: .leading, spacing: 10) {
-                        switch kind {
+                        panelContent(kind)
+                    }
+                }
+            }
+            .padding(18)
+            .frame(width: min(320, UIScreen.main.bounds.width - 48))
+            .frame(maxHeight: .infinity)
+            .background(.ultraThinMaterial)
+            }
+        }
+        .transition(.move(edge: .trailing).combined(with: .opacity))
+    }
+
+    @ViewBuilder
+    private func panelContent(_ kind: String) -> some View {
+        switch kind {
                         case "episodes":
                             LazyVGrid(columns: [GridItem(.adaptive(minimum: 84), spacing: 10)], spacing: 10) {
                                 ForEach(Array(episodeNames.enumerated()), id: \.offset) { idx, name in
@@ -4554,18 +4681,9 @@ struct MerlinPlayerView: View {
                             }.foregroundStyle(.white)
                         case "info":
                             infoPanel
-                        default: // tracks
-                            TracksPanel(coordinator: coordinator, isRemux: kernel == "remux")
-                        }
-                    }
-                }
-            }
-            .padding(18)
-            .frame(width: min(320, UIScreen.main.bounds.width - 48))
-            .frame(maxHeight: .infinity)
-            .background(.ultraThinMaterial)
+        default: // tracks
+            TracksPanel(coordinator: coordinator, isRemux: kernel == "remux")
         }
-        .transition(.move(edge: .trailing).combined(with: .opacity))
     }
 
     private func hintPercent(_ hint: String) -> CGFloat? {
@@ -4608,6 +4726,7 @@ struct MerlinPlayerView: View {
         case "info": return "播放信息"
         case "kernel": return "内核"
         case "skip": return "跳过片头 / 片尾"
+        case "settings": return "设置"
         default: return "字幕 / 音轨"
         }
     }

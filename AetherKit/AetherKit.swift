@@ -195,6 +195,11 @@ struct AetherTrialView: View {
     @State private var showControls = true
     @State private var showSpeed = false
     @State private var panel: String? = nil
+    // 设置面板：竖屏底部弹屏（sheet 盖详情下半屏，照映匣）、横屏右侧栏
+    @State private var showSettingsSheet = false
+    @State private var settingsPage: String? = nil
+    @State private var sleepMinutes: Int? = nil
+    @State private var sleepTask: Task<Void, Never>? = nil
     @State private var scrubTime: Double? = nil
     @AppStorage("showShortcuts") private var showShortcuts = false
     @AppStorage("seekSeconds") private var seekSeconds = 10
@@ -451,6 +456,14 @@ struct AetherTrialView: View {
         .animation(AetherTheme.Motion.fast, value: seekHintText)
         .ignoresSafeArea(edges: inline ? [] : .all)
         }
+        .sheet(isPresented: $showSettingsSheet, onDismiss: { scheduleHide() }) {
+            settingsPanel
+                .presentationDetents([.fraction(0.62), .large])
+                .presentationDragIndicator(.visible)
+                .presentationCornerRadius(28)
+                .presentationBackground(.ultraThinMaterial)
+                .environment(\.colorScheme, .dark)
+        }
         .onAppear {
             networkMonitor.start()
             loadStart = Date()
@@ -465,6 +478,7 @@ struct AetherTrialView: View {
             scheduleHide()
         }
         .onDisappear {
+            sleepTask?.cancel(); sleepTask = nil
             resumeTask?.cancel(); resumeTask = nil
             networkMonitor.stop()
             hideTask?.cancel()
@@ -718,56 +732,15 @@ struct AetherTrialView: View {
                 }
                 .accessibilityLabel("弹幕")
             }
-            Menu {
-                Button { pokeControls(); openPanel("kernel") } label: {
-                        Label("内核", systemImage: "cpu")
-                    }
-                    Button {
-                        aspectFill.toggle()
-                        UserDefaults.standard.set(aspectFill, forKey: "settings.aspectFill")
-                        applyGravity(); pokeControls()
-                    } label: {
-                        Label(aspectFill ? "画面适应" : "画面填充", systemImage: "aspectratio")
-                    }
-                    if variantLabels.count > 1 {
-                        Button { pokeControls(); openPanel("variants") } label: {
-                            Label(variantLabels.indices.contains(currentVariant) ? variantLabels[currentVariant] : "清晰度", systemImage: "rectangle.on.rectangle")
-                        }
-                    }
-                    if !episodeNames.isEmpty && !isLive {
-                        Button { pokeControls(); openPanel("episodes") } label: {
-                            Label("选集", systemImage: "list.bullet")
-                        }
-                    }
-                    if let onNext, !isLive {
-                        Button { pokeControls(); onNext() } label: {
-                            Label("下一集", systemImage: "forward.end")
-                        }
-                    }
-                    if !isLive && onMarkIntro != nil {
-                        Button { pokeControls(); openPanel("skip") } label: {
-                            Label("跳过片头 / 片尾", systemImage: "forward.frame")
-                        }
-                    }
-                    Button { pokeControls(); openPanel("tracks") } label: {
-                    Label("字幕 / 音轨", systemImage: "captions.bubble")
-                }
-                Button { pokeControls(); openPanel("info") } label: {
-                    Label("播放信息", systemImage: "info.circle")
-                }
-                if pipReady {
-                    Button { pokeControls(); AetherPiPSession.shared.controller?.startPictureInPicture() } label: {
-                        Label("画中画", systemImage: "pip.enter")
-                    }
-                }
-            } label: {
+            // 齿轮开设置面板（竖屏底部弹屏/横屏右侧栏，照映匣），不再弹系统菜单
+            Button { pokeControls(); openSettings() } label: {
                 Image(systemName: "gearshape").font(.headline.bold()).foregroundStyle(.white)
                     .frame(width: 30, height: 30)
                     .background(Color.black.opacity(0.10), in: Circle())
                     .overlay(Circle().stroke(.white.opacity(0.12), lineWidth: 0.5))
                     .contentShape(Rectangle())
             }
-            .accessibilityLabel("更多")
+            .accessibilityLabel("设置")
         }
         .frame(width: geo.size.width, height: 44)
         }
@@ -951,7 +924,100 @@ struct AetherTrialView: View {
 
     @MainActor private func closePanel() {
         withAnimation(AetherTheme.Motion.drawer) { panel = nil }
+        showSettingsSheet = false
         scheduleHide()
+    }
+
+    // 设置入口：竖屏底部弹屏（内嵌小窗也盖到详情下半屏，与映匣同形态），
+    // 横屏走右侧栏。判向看屏幕不看播放窗（内嵌窗恒横向 16:9）。
+    @MainActor private func openSettings() {
+        hideTask?.cancel()
+        settingsPage = nil
+        if UIScreen.main.bounds.width < UIScreen.main.bounds.height {
+            showSettingsSheet = true
+        } else {
+            withAnimation(AetherTheme.Motion.drawer) { panel = "settings" }
+        }
+    }
+
+    private var settingsPanel: some View {
+        let showKey = title.components(separatedBy: "·").first?
+            .trimmingCharacters(in: .whitespaces) ?? title
+        let skipSet = UserDefaults.standard.integer(forKey: "skipIntro." + showKey) > 0
+            || UserDefaults.standard.integer(forKey: "skipOutro." + showKey) > 0
+        let variantName = variantLabels.count > 1 && variantLabels.indices.contains(currentVariant)
+            ? variantLabels[currentVariant] : nil
+        let activeSubtitle = subtitleMirrorSet ? subtitleMirror : engine?.activeSubtitleTrackIndex
+        let subtitleName = engine?.subtitleTracks.first(where: { $0.id == activeSubtitle })
+            .map { trackLabel($0) }
+        return PlayerSettingsPanel(
+            state: PlayerSettingsState(
+                aspectFill: aspectFill,
+                sourceText: [kernelLabel, variantName].compactMap { $0 }.joined(separator: " · "),
+                subtitleText: subtitleName ?? "关",
+                danmakuText: (onOpenDanmakuPanel != nil || onToggleDanmaku != nil)
+                    ? (danmakuOn ? "开" : "关") : nil,
+                skipText: isLive ? nil : (skipSet ? "已设置" : "未设置"),
+                timerMinutes: sleepMinutes,
+                hasEpisodes: !episodeNames.isEmpty && !isLive,
+                episodeText: episodeNames.isEmpty ? "" : "\(currentEpisode + 1) / \(episodeNames.count)",
+                hasNext: onNext != nil && !isLive,
+                hasPiP: pipReady,
+                hasRotate: false),
+            actions: PlayerSettingsActions(
+                setAspectFill: { fill in
+                    aspectFill = fill
+                    UserDefaults.standard.set(fill, forKey: "settings.aspectFill")
+                    applyGravity()
+                },
+                setTimer: { minutes in setSleepTimer(minutes) },
+                openDanmaku: onOpenDanmakuPanel.map { open in
+                    { showSettingsSheet = false; panel = nil; open() }
+                },
+                next: onNext.map { next in { closePanel(); next() } },
+                pip: { closePanel(); AetherPiPSession.shared.controller?.startPictureInPicture() }),
+            page: $settingsPage,
+            onClose: { closePanel() }
+        ) { page in
+            settingsSubpage(page)
+        }
+    }
+
+    @ViewBuilder
+    private func settingsSubpage(_ page: String) -> some View {
+        switch page {
+        case "source":
+            VStack(alignment: .leading, spacing: 10) {
+                Text("内核").font(.subheadline.bold()).foregroundStyle(.white)
+                panelContent("kernel")
+                if variantLabels.count > 1 {
+                    Text("清晰度").font(.subheadline.bold()).foregroundStyle(.white)
+                        .padding(.top, 8)
+                    panelContent("variants")
+                }
+            }
+        default:
+            panelContent(page)
+        }
+    }
+
+    @MainActor private func setSleepTimer(_ minutes: Int?) {
+        sleepTask?.cancel(); sleepTask = nil
+        sleepMinutes = minutes
+        guard let minutes else { return }
+        sleepTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: UInt64(minutes) * 60 * 1_000_000_000)
+            if !Task.isCancelled {
+                wantsPlayback = false
+                resumeTask?.cancel()
+                engine?.pause()
+                playing = false
+                sleepMinutes = nil
+                NotificationCenter.default.post(
+                    name: Notification.Name("MerlinToast"),
+                    object: "定时关闭：已暂停播放")
+            }
+        }
     }
 
     // SidePanel：宽 min(320, 屏宽-48)，与 Native 面板同规格同动画（drawer）
@@ -960,6 +1026,13 @@ struct AetherTrialView: View {
         ZStack(alignment: .trailing) {
             Color.black.opacity(0.35).ignoresSafeArea()
                 .onTapGesture { closePanel() }
+            if kind == "settings" {
+                settingsPanel
+                    .frame(width: min(360, width - 48))
+                    .frame(maxHeight: .infinity)
+                    .background(.ultraThinMaterial)
+                    .environment(\.colorScheme, .dark)
+            } else {
             VStack(alignment: .leading, spacing: 14) {
                 HStack {
                     Text(panelTitle(kind)).font(.headline).foregroundStyle(.white)
@@ -970,7 +1043,22 @@ struct AetherTrialView: View {
                 }
                 ScrollView {
                     VStack(alignment: .leading, spacing: 10) {
-                        switch kind {
+                        panelContent(kind)
+                    }
+                }
+            }
+            .padding(18)
+            .frame(width: min(320, width - 48))
+            .frame(maxHeight: .infinity)
+            .background(.ultraThinMaterial)
+            }
+        }
+        .transition(.move(edge: .trailing).combined(with: .opacity))
+    }
+
+    @ViewBuilder
+    private func panelContent(_ kind: String) -> some View {
+        switch kind {
                         case "episodes":
                             LazyVGrid(columns: [GridItem(.adaptive(minimum: 84), spacing: 10)], spacing: 10) {
                                 ForEach(Array(episodeNames.enumerated()), id: \.offset) { idx, name in
@@ -1030,17 +1118,8 @@ struct AetherTrialView: View {
                                 infoRow("选集", "\(currentEpisode + 1) / \(episodeNames.count)")
                             }
                             infoRow("弹幕", danmakuOn ? "开（\(danmakuCount) 条）" : "关")
-                            infoRow("形态", isLive ? "直播" : "点播")
-                        }
-                    }
-                }
-            }
-            .padding(18)
-            .frame(width: min(320, width - 48))
-            .frame(maxHeight: .infinity)
-            .background(.ultraThinMaterial)
+            infoRow("形态", isLive ? "直播" : "点播")
         }
-        .transition(.move(edge: .trailing).combined(with: .opacity))
     }
 
 
@@ -1202,6 +1281,7 @@ struct AetherTrialView: View {
         case "skip": return "跳过片头 / 片尾"
         case "danmaku": return "弹幕"
         case "tracks": return "字幕 / 音轨"
+        case "settings": return "设置"
         default: return "播放信息"
         }
     }
@@ -1528,7 +1608,7 @@ struct AetherTrialView: View {
         hideTask = Task {
             try? await Task.sleep(nanoseconds: UInt64(max(2, seconds)) * 1_000_000_000)
             // 暂停/拖动/面板/倍速浮层打开时不自动隐藏（两页同守卫）
-            if !Task.isCancelled && playing && !scrubbing && panel == nil && !showSpeed {
+            if !Task.isCancelled && playing && !scrubbing && panel == nil && !showSpeed && !showSettingsSheet {
                 withAnimation(AetherTheme.Motion.base) { showControls = false }
             }
         }

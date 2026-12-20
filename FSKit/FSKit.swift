@@ -155,6 +155,11 @@ private struct FSPlayerTrialView: View {
     @State private var showControls = true
     @State private var showSpeed = false
     @State private var panel: String? = nil
+    // 设置面板：竖屏底部弹屏（sheet 盖详情下半屏，照映匣）、横屏右侧栏
+    @State private var showSettingsSheet = false
+    @State private var settingsPage: String? = nil
+    @State private var sleepMinutes: Int? = nil
+    @State private var sleepTask: Task<Void, Never>? = nil
     @State private var scrubTime: Double? = nil
     @State private var scrubbing = false
     @State private var seekHintText: String? = nil
@@ -222,6 +227,14 @@ private struct FSPlayerTrialView: View {
             .animation(FSTheme.Motion.fast, value: seekHintText)
             .ignoresSafeArea(edges: inline ? [] : .all)
         }
+        .sheet(isPresented: $showSettingsSheet, onDismiss: { scheduleHide() }) {
+            settingsPanel
+                .presentationDetents([.fraction(0.62), .large])
+                .presentationDragIndicator(.visible)
+                .presentationCornerRadius(28)
+                .presentationBackground(.ultraThinMaterial)
+                .environment(\.colorScheme, .dark)
+        }
         .onAppear { scheduleHide() }
         .onChange(of: scenePhase) { phase in
             switch phase {
@@ -233,6 +246,7 @@ private struct FSPlayerTrialView: View {
             }
         }
         .onDisappear {
+            sleepTask?.cancel(); sleepTask = nil
             hideTask?.cancel()
             // PiP 活跃时保留播放器（静态持有），其余退出即停，防退页双播/后台出声
             if holder.player?.isPictureInPictureActive == true && !closedExplicitly {
@@ -470,56 +484,15 @@ private struct FSPlayerTrialView: View {
                     }
                     .accessibilityLabel("弹幕")
                 }
-                Menu {
-                    Button { pokeControls(); openPanel("kernel") } label: {
-                        Label("内核", systemImage: "cpu")
-                    }
-                    Button {
-                        aspectFill.toggle()
-                        UserDefaults.standard.set(aspectFill, forKey: "settings.aspectFill")
-                        applyScaling(); pokeControls()
-                    } label: {
-                        Label(aspectFill ? "画面适应" : "画面填充", systemImage: "aspectratio")
-                    }
-                    if variantLabels.count > 1 {
-                        Button { pokeControls(); openPanel("variants") } label: {
-                            Label(variantLabels.indices.contains(currentVariant) ? variantLabels[currentVariant] : "清晰度", systemImage: "rectangle.on.rectangle")
-                        }
-                    }
-                    if !episodeNames.isEmpty && !isLive {
-                        Button { pokeControls(); openPanel("episodes") } label: {
-                            Label("选集", systemImage: "list.bullet")
-                        }
-                    }
-                    if let onNext, !isLive {
-                        Button { pokeControls(); onNext() } label: {
-                            Label("下一集", systemImage: "forward.end")
-                        }
-                    }
-                    if !isLive && onMarkIntro != nil {
-                        Button { pokeControls(); openPanel("skip") } label: {
-                            Label("跳过片头 / 片尾", systemImage: "forward.frame")
-                        }
-                    }
-                    Button { pokeControls(); refreshTracks(); openPanel("tracks") } label: {
-                        Label("字幕 / 音轨", systemImage: "captions.bubble")
-                    }
-                    Button { pokeControls(); openPanel("info") } label: {
-                        Label("播放信息", systemImage: "info.circle")
-                    }
-                    if pipSupported {
-                        Button { pokeControls(); startPiP() } label: {
-                            Label("画中画", systemImage: "pip.enter")
-                        }
-                    }
-                } label: {
+                // 齿轮开设置面板（竖屏底部弹屏/横屏右侧栏，照映匣），不再弹系统菜单
+                Button { pokeControls(); openSettings() } label: {
                     Image(systemName: "gearshape").font(.headline.bold()).foregroundStyle(.white)
                         .frame(width: 30, height: 30)
                         .background(Color.black.opacity(0.10), in: Circle())
                         .overlay(Circle().stroke(.white.opacity(0.12), lineWidth: 0.5))
                         .contentShape(Rectangle())
                 }
-                .accessibilityLabel("更多")
+                .accessibilityLabel("设置")
             }
             .frame(width: geo.size.width, height: 44)
         }
@@ -685,6 +658,7 @@ private struct FSPlayerTrialView: View {
         case "skip": return "跳过片头 / 片尾"
         case "tracks": return "字幕 / 音轨"
         case "danmaku": return "弹幕"
+        case "settings": return "设置"
         default: return "播放信息"
         }
     }
@@ -694,6 +668,13 @@ private struct FSPlayerTrialView: View {
         ZStack(alignment: .trailing) {
             Color.black.opacity(0.35).ignoresSafeArea()
                 .onTapGesture { closePanel() }
+            if kind == "settings" {
+                settingsPanel
+                    .frame(width: min(360, width - 48))
+                    .frame(maxHeight: .infinity)
+                    .background(.ultraThinMaterial)
+                    .environment(\.colorScheme, .dark)
+            } else {
             VStack(alignment: .leading, spacing: 14) {
                 HStack {
                     Text(panelTitle(kind)).font(.headline).foregroundStyle(.white)
@@ -712,6 +693,7 @@ private struct FSPlayerTrialView: View {
             .frame(width: min(320, width - 48))
             .frame(maxHeight: .infinity)
             .background(.ultraThinMaterial)
+            }
         }
         .transition(.move(edge: .trailing).combined(with: .opacity))
     }
@@ -1174,7 +1156,107 @@ private struct FSPlayerTrialView: View {
 
     private func closePanel() {
         withAnimation(FSTheme.Motion.drawer) { panel = nil }
+        showSettingsSheet = false
         scheduleHide()
+    }
+
+    // 设置入口：竖屏底部弹屏（内嵌小窗也盖到详情下半屏，与映匣同形态），
+    // 横屏走右侧栏。判向看屏幕不看播放窗（内嵌窗恒横向 16:9）。
+    private func openSettings() {
+        hideTask?.cancel()
+        refreshTracks()
+        settingsPage = nil
+        if UIScreen.main.bounds.width < UIScreen.main.bounds.height {
+            showSettingsSheet = true
+        } else {
+            withAnimation(FSTheme.Motion.drawer) { panel = "settings" }
+        }
+    }
+
+    private var settingsPanel: some View {
+        let showKey = title.components(separatedBy: "·").first?
+            .trimmingCharacters(in: .whitespaces) ?? title
+        let skipSet = UserDefaults.standard.integer(forKey: "skipIntro." + showKey) > 0
+            || UserDefaults.standard.integer(forKey: "skipOutro." + showKey) > 0
+        let variantName = variantLabels.count > 1 && variantLabels.indices.contains(currentVariant)
+            ? variantLabels[currentVariant] : nil
+        let subtitleName: String? = {
+            if let idx = selectedExternal, externalSubtitles.indices.contains(idx) {
+                return (externalSubtitles[idx].label ?? "外挂字幕") + " · 外挂"
+            }
+            if let id = selectedSubtitle {
+                return tracks.first(where: { $0.id == id })?.label
+            }
+            return nil
+        }()
+        return PlayerSettingsPanel(
+            state: PlayerSettingsState(
+                aspectFill: aspectFill,
+                sourceText: ["FSPlayer", variantName].compactMap { $0 }.joined(separator: " · "),
+                subtitleText: subtitleName ?? "关",
+                danmakuText: (onOpenDanmakuPanel != nil || onToggleDanmaku != nil)
+                    ? (danmakuOn ? "开" : "关") : nil,
+                skipText: isLive ? nil : (skipSet ? "已设置" : "未设置"),
+                timerMinutes: sleepMinutes,
+                hasEpisodes: !episodeNames.isEmpty && !isLive,
+                episodeText: episodeNames.isEmpty ? "" : "\(currentEpisode + 1) / \(episodeNames.count)",
+                hasNext: onNext != nil && !isLive,
+                hasPiP: pipSupported,
+                hasRotate: false),
+            actions: PlayerSettingsActions(
+                setAspectFill: { fill in
+                    aspectFill = fill
+                    UserDefaults.standard.set(fill, forKey: "settings.aspectFill")
+                    applyScaling()
+                },
+                setTimer: { minutes in setSleepTimer(minutes) },
+                openDanmaku: onOpenDanmakuPanel.map { open in
+                    { showSettingsSheet = false; panel = nil; open() }
+                },
+                next: onNext.map { next in { closePanel(); next() } },
+                pip: { closePanel(); startPiP() }),
+            page: $settingsPage,
+            onClose: { closePanel() }
+        ) { page in
+            settingsSubpage(page)
+        }
+    }
+
+    @ViewBuilder
+    private func settingsSubpage(_ page: String) -> some View {
+        switch page {
+        case "source":
+            VStack(alignment: .leading, spacing: 10) {
+                Text("内核").font(.subheadline.bold()).foregroundStyle(.white)
+                panelContent("kernel")
+                if variantLabels.count > 1 {
+                    Text("清晰度").font(.subheadline.bold()).foregroundStyle(.white)
+                        .padding(.top, 8)
+                    panelContent("variants")
+                }
+            }
+        default:
+            panelContent(page)
+        }
+    }
+
+    private func setSleepTimer(_ minutes: Int?) {
+        sleepTask?.cancel(); sleepTask = nil
+        sleepMinutes = minutes
+        guard let minutes else { return }
+        sleepTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: UInt64(minutes) * 60 * 1_000_000_000)
+            if !Task.isCancelled {
+                wantsPlayback = false
+                holder.player?.pause()
+                playing = false
+                onPlayingChange(false)
+                sleepMinutes = nil
+                NotificationCenter.default.post(
+                    name: Notification.Name("MerlinToast"),
+                    object: "定时关闭：已暂停播放")
+            }
+        }
     }
 
     private func pokeControls() {
@@ -1186,7 +1268,7 @@ private struct FSPlayerTrialView: View {
         let seconds = UserDefaults.standard.object(forKey: "controlHide") as? Int ?? 5
         hideTask = Task {
             try? await Task.sleep(nanoseconds: UInt64(max(2, seconds)) * 1_000_000_000)
-            if !Task.isCancelled && playing && !scrubbing && panel == nil && !showSpeed {
+            if !Task.isCancelled && playing && !scrubbing && panel == nil && !showSpeed && !showSettingsSheet {
                 withAnimation(FSTheme.Motion.base) { showControls = false }
             }
         }
