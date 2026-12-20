@@ -115,10 +115,10 @@ enum AdSkip {
                 let dur = g.reduce(0) { $0 + segs[$1].duration }
                 let keywordCount = g.filter { strongKeyword(segs[$0].url) }.count
                 let isEdge = gi == 0 || gi == groups.count - 1
-                if mainDirValid && mainCount == 0 && dur >= 8 && dur <= 60 {
+                if mainDirValid && mainCount == 0 && dur >= 3 && dur <= 60 {
                     // 整组异目录短段群：广告组（中插/前贴/后贴）
                     drop.formUnion(g)
-                } else if keywordCount == g.count && dur >= 8 && dur <= 60 && isEdge {
+                } else if keywordCount == g.count && dur >= 3 && dur <= 60 && isEdge {
                     drop.formUnion(g)
                 }
             }
@@ -129,7 +129,7 @@ enum AdSkip {
                 if dirKey(segs[i].url) != mainDir { head.append(i) } else { break }
             }
             let headDur = head.reduce(0) { $0 + segs[$1].duration }
-            if !head.isEmpty && headDur >= 8 && headDur <= 60 {
+            if !head.isEmpty && headDur >= 3 && headDur <= 60 {
                 drop.formUnion(head)
             }
             var tail: [Int] = []
@@ -137,7 +137,7 @@ enum AdSkip {
                 if dirKey(segs[i].url) != mainDir { tail.append(i) } else { break }
             }
             let tailDur = tail.reduce(0) { $0 + segs[$1].duration }
-            if !tail.isEmpty && tailDur >= 8 && tailDur <= 60 {
+            if !tail.isEmpty && tailDur >= 3 && tailDur <= 60 {
                 drop.formUnion(tail)
             }
         }
@@ -282,6 +282,9 @@ final class AdSkipProxy {
     private let lock = NSLock()
     private var targets: [String: (url: URL, headers: [String: String])] = [:]
     private var targetOrder: [String] = []
+    // 清单输出缓存 45 秒：validateLocal 预拉与内核正式拉共用，
+    // 不再播前连拉两遍上游（黑屏等首帧的主因之一）
+    private var playlistCache: [String: (Date, String)] = [:]
     private var starting: Task<Bool, Never>?
 
     private func targetId(url: URL, headers: [String: String]) -> String {
@@ -445,8 +448,17 @@ final class AdSkipProxy {
         if cleanPath.hasPrefix("/pl/") {
             let id = name.replacingOccurrences(of: ".m3u8", with: "")
             lock.lock(); let target = targets[id]; lock.unlock()
-            guard let target,
-                  let text = await Self.fetchText(url: target.url, headers: target.headers),
+            guard let target else {
+                return ("502 Bad Gateway", "text/plain", Data(), [:])
+            }
+            let cacheKey = id + "|" + mode
+            lock.lock()
+            let cached = playlistCache[cacheKey]
+            lock.unlock()
+            if let cached, Date().timeIntervalSince(cached.0) < 45 {
+                return ("200 OK", "application/vnd.apple.mpegurl", Data(cached.1.utf8), [:])
+            }
+            guard let text = await Self.fetchText(url: target.url, headers: target.headers),
                   text.contains("#EXTM3U") else {
                 return ("502 Bad Gateway", "text/plain", Data(), [:])
             }
@@ -478,6 +490,10 @@ final class AdSkipProxy {
             } else {
                 out = AdSkip.rewriteMedia(text, base: target.url, rewrite: segRewrite)
             }
+            lock.lock()
+            if playlistCache.count > 64 { playlistCache.removeAll() }
+            playlistCache[cacheKey] = (Date(), out)
+            lock.unlock()
             return ("200 OK", "application/vnd.apple.mpegurl", Data(out.utf8), [:])
         }
         if cleanPath.hasPrefix("/seg/") {

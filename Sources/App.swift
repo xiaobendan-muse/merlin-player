@@ -213,11 +213,6 @@ struct EpisodeStillPlaceholder: View {
                     Text("第\(episode)集").font(.caption2.bold())
                         .foregroundStyle(Theme.accent)
                 }
-                if let reason {
-                    Text(reason).font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
             }
         }
         .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.s))
