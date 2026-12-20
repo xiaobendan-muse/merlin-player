@@ -618,11 +618,21 @@ enum QualityBucket {
         let dolby = vision || video.contains("杜比")
             || video.range(of: "(?<![a-z0-9])dolby(?![a-z0-9])",
                            options: .regularExpression) != nil
-        let hdr = token("hdr10\\+") || token("hdr10") || token("hdr") || token("hlg")
+        let hdrPlus = token("hdr10\\+")
+        let hdr = hdrPlus || token("hdr10") || token("hdr") || token("hlg")
         var out: [String] = []
+        // 规格徽章（Marco 形态）：分辨率/动态范围/编码/音轨，只认明确标记不编造
+        let bucket = bucket(text)
+        if bucket != "其他" { out.append(bucket) }
         if vision { out.append("杜比视界") } else if dolby { out.append("杜比") }
-        if hdr { out.append("HDR") }
+        if hdrPlus { out.append("HDR10+") } else if hdr { out.append("HDR") }
+        if token("av1") { out.append("AV1") }
+        else if token("hevc") || token("h265") || token("h\\.265") || token("x265") { out.append("HEVC") }
         if atmos { out.append("Atmos") }
+        else if token("dd\\+") || token("ddp") || token("eac3") || token("e-ac-3") { out.append("DD+") }
+        else if token("dts") { out.append("DTS") }
+        if t.contains("7.1") { out.append("7.1") }
+        else if t.contains("5.1") { out.append("5.1") }
         if !dolby, !hdr, token("sdr") { out.append("SDR") }
         return out
     }
@@ -630,7 +640,7 @@ enum QualityBucket {
     static func formatRank(_ text: String) -> Int {
         let found = badges(text)
         if found.contains("杜比视界") || found.contains("杜比") { return 0 }
-        if found.contains("HDR") { return 1 }
+        if found.contains("HDR") || found.contains("HDR10+") { return 1 }
         if found.contains("SDR") { return 2 }
         return 3
     }
@@ -1111,6 +1121,8 @@ struct TMDBDetailView: View {
     @State private var episodes: [TMDBEpisodeInfo] = []
     @State private var episodesLoaded = false
     @State private var selectedEpisode: TMDBEpisodeInfo?
+    @State private var episodeReversed = false
+    @State private var episodeGroup: Int? = nil
     @State private var embyDiag = ""
     @State private var matchGen = 0
     @State private var seasonGen = 0
@@ -1189,11 +1201,21 @@ struct TMDBDetailView: View {
                     if item.isTV {
                         HStack {
                             Text("选集").font(.title3.bold())
+                            if !episodes.isEmpty {
+                                Text("共 \(episodes.count) 集").font(.subheadline).foregroundStyle(.secondary)
+                            }
                             Spacer()
                             if let sel = selectedEpisode {
                                 Text("已选第\(sel.episode_number)集").font(.caption).foregroundStyle(.secondary)
                             }
+                            Button { episodeReversed.toggle() } label: {
+                                Label(episodeReversed ? "倒序" : "正序", systemImage: "arrow.up.arrow.down")
+                                    .font(.subheadline)
+                            }
                         }
+                        EpisodeRangeBar(total: episodes.count,
+                                        current: episodes.firstIndex { $0.id == selectedEpisode?.id } ?? 0,
+                                        selected: $episodeGroup)
                         if !seasons.isEmpty {
                             ScrollView(.horizontal, showsIndicators: false) {
                                 HStack(spacing: 8) {
@@ -1229,7 +1251,13 @@ struct TMDBDetailView: View {
                             ScrollViewReader { proxy in
                             ScrollView(.horizontal, showsIndicators: false) {
                                 HStack(alignment: .top, spacing: 12) {
-                                    ForEach(episodes) { ep in
+                                    ForEach(Array(episodes.enumerated()).filter { pair in
+                                        EpisodeRangeBar.contains(index: pair.offset, total: episodes.count,
+                                                                 current: episodes.firstIndex { $0.id == selectedEpisode?.id } ?? 0,
+                                                                 selected: episodeGroup)
+                                    }.sorted { episodeReversed ? $0.offset > $1.offset : $0.offset < $1.offset },
+                                            id: \.element.id) { pair in
+                                        let ep = pair.element
                                         Button { selectEpisode(ep) } label: {
                                             VStack(alignment: .leading, spacing: 8) {
                                                 PosterImage(urlString: ep.stillURL,
@@ -4498,7 +4526,7 @@ struct MerlinPlayerView: View {
                 .presentationDetents([.fraction(0.62), .large])
                 .presentationDragIndicator(.visible)
                 .presentationCornerRadius(28)
-                .presentationBackground(Color(red: 0.07, green: 0.07, blue: 0.09))
+                .presentationBackground(.ultraThinMaterial)
                 .environment(\.colorScheme, .dark)
         }
         .animation(Theme.Motion.fast, value: seekHint)
@@ -4823,7 +4851,8 @@ struct MerlinPlayerView: View {
                 settingsPanel
                     .frame(width: min(360, UIScreen.main.bounds.width - 48))
                     .frame(maxHeight: .infinity)
-                    .background(Color(red: 0.07, green: 0.07, blue: 0.09))
+                    .background(.ultraThinMaterial)
+                    .background(Color.black.opacity(0.45))
                     .environment(\.colorScheme, .dark)
             } else {
             VStack(alignment: .leading, spacing: 14) {

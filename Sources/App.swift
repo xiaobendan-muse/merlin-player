@@ -478,7 +478,7 @@ struct ImportView: View {
                     Button {
                         Task { await importClipboard() }
                     } label: {
-                        Label("识别剪贴板里的订阅链接并导入", systemImage: "doc.on.clipboard")
+                        Label("一键识别剪贴板并导入（链接 / 清单 / 代码）", systemImage: "doc.on.clipboard")
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 14)
                             .background(Theme.card, in: RoundedRectangle(cornerRadius: Theme.Radius.l))
@@ -540,14 +540,30 @@ struct ImportView: View {
         busy = false
     }
     private func importClipboard() async {
-        guard let text = UIPasteboard.general.string,
-              let range = text.range(of: #"https?://[^\s"'<>]+"#,
-                                     options: .regularExpression) else {
-            error = "剪贴板里没有 http(s) 链接"
+        // 一键识别（Marco 形态）：链接优先，其次订阅清单 JSON / 模块代码；
+        // 只在点按时读剪贴板，不自动读（免系统粘贴提示打扰）。
+        guard let raw = UIPasteboard.general.string,
+              !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            error = "剪贴板是空的，先复制订阅链接或清单再点"
             return
         }
-        urlText = String(text[range])
-        await importURL()
+        if let range = raw.range(of: #"https?://[^\s"'<>]+"#, options: .regularExpression) {
+            var link = String(raw[range])
+            while let last = link.last, ").,，。；;]】".contains(last) { link.removeLast() }
+            urlText = link
+            await importURL()
+            return
+        }
+        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let looksLikeManifest = text.hasPrefix("{") || text.hasPrefix("[")
+        let looksLikeCode = text.contains("export default") || text.contains("module.exports")
+            || text.contains("apiVersion") || text.contains("class Spider")
+        guard looksLikeManifest || looksLikeCode else {
+            error = "剪贴板里没认出订阅链接、清单或模块代码"
+            return
+        }
+        pasteText = raw
+        await importPaste()
     }
     private func importPaste() async {
         busy = true; error = nil; result = nil
@@ -1135,6 +1151,42 @@ enum SwitchSourceHandoff {
     }
 }
 
+
+// 选集 50 集分组（Marco 形态，只借思路）：长剧才出分组条，
+// 默认落在当前集所在组，点组只显该组；正倒序在组内生效。
+struct EpisodeRangeBar: View {
+    let total: Int
+    let current: Int
+    @Binding var selected: Int?
+    var body: some View {
+        if total > 50 {
+            let groups = (total + 49) / 50
+            let effective = min(max(selected ?? current / 50, 0), groups - 1)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(0..<groups, id: \.self) { g in
+                        let lo = g * 50 + 1
+                        let hi = min(total, (g + 1) * 50)
+                        Button("\(lo)-\(hi)") { selected = g }
+                            .font(.subheadline.weight(g == effective ? .bold : .regular))
+                            .padding(.horizontal, 14).padding(.vertical, 7)
+                            .background(g == effective ? AnyShapeStyle(Theme.selectedBg) : AnyShapeStyle(Theme.card), in: Capsule())
+                            .foregroundStyle(g == effective ? Theme.selectedFg : .primary)
+                            .buttonStyle(PressableButtonStyle())
+                    }
+                }
+                .padding(.trailing, 4)
+            }
+        }
+    }
+    static func contains(index: Int, total: Int, current: Int, selected: Int?) -> Bool {
+        guard total > 50 else { return true }
+        let groups = (total + 49) / 50
+        let g = min(max(selected ?? current / 50, 0), groups - 1)
+        return index >= g * 50 && index < min(total, (g + 1) * 50)
+    }
+}
+
 struct DetailView: View {
     let module: JSModule
     let item: Item
@@ -1159,6 +1211,7 @@ struct DetailView: View {
     @State private var matchDone = false
     @State private var doubanFetched: Double? = nil
     @State private var seasonFilter: Int? = nil  // nil=全部
+    @State private var episodeGroup: Int? = nil  // nil=当前集所在 50 集组
     // 豆瓣等无源详情匹配到其他源后在本页窗内播，不再跳源详情页
     @State private var matchedPlayback: (module: JSModule, item: Item, detail: DetailResult)? = nil
     @State private var matchedLoadingId: String? = nil
@@ -1558,6 +1611,7 @@ struct DetailView: View {
                     }
                 }
             }
+            EpisodeRangeBar(total: epCount, current: episodeIndex, selected: $episodeGroup)
             if d.sources.count > 1 {
                 sourceChips(d)
             }
@@ -1566,6 +1620,9 @@ struct DetailView: View {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 12) {
                         ForEach((episodeReversed ? Array((0..<epCount).reversed()) : Array(0..<epCount)).filter { i in
+                            guard EpisodeRangeBar.contains(index: i, total: epCount,
+                                                           current: episodeIndex, selected: episodeGroup)
+                            else { return false }
                             guard let sf = seasonFilter else { return true }
                             let n = d.sources.first { $0.episodes.indices.contains(i) }?.episodes[i].name ?? ""
                             return Self.seasonNumber(in: n) == sf

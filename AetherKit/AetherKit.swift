@@ -581,7 +581,7 @@ struct AetherTrialView: View {
                 .presentationDetents([.fraction(0.62), .large])
                 .presentationDragIndicator(.visible)
                 .presentationCornerRadius(28)
-                .presentationBackground(Color(red: 0.07, green: 0.07, blue: 0.09))
+                .presentationBackground(.ultraThinMaterial)
                 .environment(\.colorScheme, .dark)
         }
         .onAppear {
@@ -1256,7 +1256,8 @@ struct AetherTrialView: View {
                 settingsPanel
                     .frame(width: min(360, width - 48))
                     .frame(maxHeight: .infinity)
-                    .background(Color(red: 0.07, green: 0.07, blue: 0.09))
+                    .background(.ultraThinMaterial)
+                    .background(Color.black.opacity(0.45))
                     .environment(\.colorScheme, .dark)
             } else {
             VStack(alignment: .leading, spacing: 14) {
