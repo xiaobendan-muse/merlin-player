@@ -762,7 +762,7 @@ struct ModuleHomeView: View {
         }
         .animation(Theme.Motion.base, value: items.count)
         .onChange(of: items.map(\.id)) { _ in
-            PosterImage.prefetch(items.map { $0.poster })
+            PosterImage.prefetch(items.map { $0.poster }, moduleId: module.id)
         }
         .navigationTitle(module.name)
         .navigationBarTitleDisplayMode(.inline)

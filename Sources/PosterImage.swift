@@ -73,11 +73,11 @@ struct PosterImage: View {
         return diskDir.appendingPathComponent(String(h, radix: 16))
     }
     /// 预取一批封面（并发拉，不串行）：列表出数据后调用
-    static func prefetch(_ urls: [String?]) {
+    static func prefetch(_ urls: [String?], moduleId: String = "") {
         for u in urls.prefix(60) {
             guard let u, let parsed = parse(u) else { continue }
             Task(priority: .utility) {
-                _ = await fetchImage(key: "|" + "|" + u, url: parsed.url, headers: parsed.headers)
+                _ = await fetchImage(key: moduleId + "|" + "|" + u, url: parsed.url, headers: parsed.headers)
             }
         }
     }
