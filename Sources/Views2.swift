@@ -59,8 +59,8 @@ struct RootView: View {
                 .tabItem { Label("点播源", systemImage: "externaldrive.fill") }
             MediaLibraryView()
                 .tabItem { Label("媒体库", systemImage: "square.grid.2x2.fill") }
-            MoreView()
-                .tabItem { Label("更多", systemImage: "ellipsis.circle.fill") }
+            SettingsView()
+                .tabItem { Label("设置", systemImage: "gearshape.fill") }
         }
         .tint(Theme.accent)
         .overlay(alignment: .top) {
@@ -206,6 +206,7 @@ struct TMDBHomeView: View {
     @State private var error: String?
     @State private var failedSections = 0
     @State private var loadGen = 0
+    @State private var showGlobalSearch = false
 
     var body: some View {
         NavigationStack {
@@ -293,6 +294,32 @@ struct TMDBHomeView: View {
                 }
             }
             .navigationTitle("Fengplayer")
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    NavigationLink {
+                        WatchlistView()
+                    } label: {
+                        Label("待看", systemImage: "bookmark.fill")
+                    }
+                }
+            }
+            .safeAreaInset(edge: .bottom) {
+                Button { showGlobalSearch = true } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "magnifyingglass")
+                        Text("搜索影片、剧集…").foregroundStyle(.secondary)
+                        Spacer()
+                    }
+                    .padding(.horizontal, 16).padding(.vertical, 12)
+                    .background(.regularMaterial, in: Capsule())
+                    .overlay(Capsule().strokeBorder(Color.primary.opacity(0.08)))
+                }
+                .buttonStyle(.plain)
+                .padding(.horizontal, 16).padding(.bottom, 8)
+            }
+            .fullScreenCover(isPresented: $showGlobalSearch) {
+                GlobalSearchView().fullScreenBack(floating: false)
+            }
             .navigationDestination(for: TMDBItem.self) { item in
                 TMDBDetailView(item: item)
             }
@@ -2583,6 +2610,20 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             Form {
+                if show("历史 备份 导入 待看 我的") {
+                    Section("我的") {
+                        NavigationLink {
+                            HistoryView().navigationTitle("播放历史")
+                        } label: {
+                            Label("播放历史", systemImage: "clock.arrow.circlepath")
+                        }
+                        NavigationLink {
+                            BackupView()
+                        } label: {
+                            Label("备份与导入", systemImage: "arrow.up.arrow.down.circle.fill")
+                        }
+                    }
+                }
                 if show("播放 自动播放 倍速 弹幕 手势 内核 画中画 广告") {
                     Section("播放") {
                         NavigationLink {
@@ -2620,7 +2661,7 @@ struct SettingsView: View {
                         } label: {
                             Label("环境变量", systemImage: "slider.horizontal.3")
                         }
-                        Text("备份在「更多」、网盘账号在「媒体库」，设置页不再重复放入口。")
+                        Text("备份与播放历史在本页「我的」区，网盘账号在「媒体库」。")
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                 }
