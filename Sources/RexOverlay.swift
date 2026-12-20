@@ -84,11 +84,11 @@ struct RexOverlay: View {
                 .padding(.top, topInset)
                 .padding(.bottom, 10)
             }
-            .background(
+            .background {
                 LinearGradient(colors: [.black.opacity(0.45), .clear, .clear, .black.opacity(0.45)],
                                startPoint: .top, endPoint: .bottom)
                     .allowsHitTesting(false)
-            )
+            }
             if showSpeed {
                 // 点外关闭层避开顶栏区：浮层开着时叉仍可点（旧版全屏层先吃掉叉的点按）
                 VStack(spacing: 0) {
