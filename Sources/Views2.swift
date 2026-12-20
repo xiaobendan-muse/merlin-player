@@ -2875,9 +2875,9 @@ struct EmbyDirectPlayView: View {
                                      else { return nil }
                                      return EpisodeResolution(url: r.url, headers: r.headers)
                                  } : nil,
-                                 resolveInitialURL: { try await client.playbackURL(itemId: ep.Id) },
-                                 inlineEmbedded: inlineEmbedded,
-                                 onFullscreenChange: onFullscreenChange)
+                                                                  inlineEmbedded: inlineEmbedded,
+                                 onFullscreenChange: onFullscreenChange,
+resolveInitialURL: { try await client.playbackURL(itemId: ep.Id) })
             } else {
                 ZStack {
                     Color.black
@@ -3269,17 +3269,17 @@ struct EmbyDetailView: View {
                                  else { return nil }
                                  return EpisodeResolution(url: r.url, headers: r.headers)
                              },
-                             resolveInitialURL: { try await client.playbackURL(itemId: ep.Id, mediaSourceId: mediaSourceId) },
-                             inlineEmbedded: true,
-                             onFullscreenChange: { playerFullscreen = $0 })
+                                                          inlineEmbedded: true,
+                             onFullscreenChange: { playerFullscreen = $0 },
+resolveInitialURL: { try await client.playbackURL(itemId: ep.Id, mediaSourceId: mediaSourceId) })
         } else {
             DirectPlayerPage(title: item.Name, urlString: client.streamURL(itemId: item.Id), headers: client.playbackHeaders, startKernel: "fsplayer", progressKey: "emby|\(server.id)|\(item.Id)",
                              historyId: "emby|\(item.Id)", historyTitle: item.Name,
                              historyPoster: client.imageURL(item: item), historyModuleId: "emby|\(server.id)",
                              historyItemId: item.Id, historyItemRef: .string(item.type ?? "Movie"),
-                             resolveInitialURL: { try await client.playbackURL(itemId: item.Id, mediaSourceId: mediaSourceId) },
-                             inlineEmbedded: true,
-                             onFullscreenChange: { playerFullscreen = $0 })
+                                                          inlineEmbedded: true,
+                             onFullscreenChange: { playerFullscreen = $0 },
+resolveInitialURL: { try await client.playbackURL(itemId: item.Id, mediaSourceId: mediaSourceId) })
         }
     }
 
@@ -4246,7 +4246,7 @@ struct MerlinPlayerView: View {
             .contentShape(Rectangle())
             .gesture(SpatialTapGesture(count: 2).onEnded { value in
                 guard !gestureLocked else { return }
-                handleDoubleTap(x: value.location.x, width: geo.size.width)
+                handleDoubleTap(x: value.location.x, width: UIScreen.main.bounds.width)
             }.exclusively(before: TapGesture().onEnded {
                 guard !gestureLocked else { return }
                 if panel != nil { closePanel(); return }
