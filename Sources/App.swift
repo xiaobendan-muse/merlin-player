@@ -1093,13 +1093,13 @@ struct DetailView: View {
                         ? geo.size.height
                         : geo.size.width * 9 / 16
                     ZStack(alignment: .top) {
-                        if playerFullscreen {
-                            Color.black
-                        }
+                        // 结构常驻不增删：进出全屏只改 opacity/高度，不许条件
+                        // 插入/移除视图——播放器宿主结构一变，内核视图被重建
+                        // 重连、进度归0缓冲（0.3.58 退全屏真机截图）。
+                        Color.black.opacity(playerFullscreen ? 1 : 0)
                         VStack(spacing: 0) {
-                            if isAutoPlay(detail) && !playerFullscreen {
-                                Color.clear.frame(height: safeTop + playerHeight)
-                            }
+                            Color.clear.frame(height: isAutoPlay(detail) && !playerFullscreen
+                                              ? safeTop + playerHeight : 0)
                             ScrollView {
                                 VStack(alignment: .leading, spacing: 20) {
                                     if !isAutoPlay(detail) {
@@ -1142,9 +1142,8 @@ struct DetailView: View {
                         }
                     }
                     .background(alignment: .top) {
-                        if isAutoPlay(detail) && !playerFullscreen {
-                            Color.black.frame(height: safeTop + playerHeight)
-                        }
+                        Color.black.frame(height: isAutoPlay(detail) && !playerFullscreen
+                                          ? safeTop + playerHeight : 0)
                     }
                     .overlay(alignment: .topLeading) {
                         if !isAutoPlay(detail) {
@@ -1847,7 +1846,6 @@ struct PlayerPage: View {
                            height: (showFullscreen || isLandscape)
                                ? geo.size.height : geo.size.width * 9 / 16)
                     .clipped()
-                if !isLandscape && !showFullscreen {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
                         if let variants = resolved?.variants, variants.count > 1 {
@@ -1889,11 +1887,12 @@ struct PlayerPage: View {
                     }
                     .padding(16)
                 }
-                .frame(height: inlineEmbedded ? 0 : nil)
-                .opacity(inlineEmbedded ? 0 : 1)
+                // 常驻不增删（同上）：全屏/横屏/内嵌只压高度藏起，
+                // 不许条件移除再插入，免得播放器宿主结构翻转重建内核。
+                .frame(height: (inlineEmbedded || showFullscreen || isLandscape) ? 0 : nil)
+                .opacity((inlineEmbedded || showFullscreen || isLandscape) ? 0 : 1)
                 .clipped()
                 .background(Theme.bg)
-                }
             }
             // 内嵌小窗高度锁 16:9，不再被 GeometryReader 撑满详情页上半截留白；
             // 加载/报错时只留加载页自带叉钮，外层不再叠一个返回钮重复
@@ -1969,13 +1968,13 @@ struct PlayerPage: View {
     private func kernelPlayerContent(inline: Bool) -> AnyView {
         AnyView(
             ZStack {
-                if inline { Color.black } else { Color.black.ignoresSafeArea() }
+                Color.black.ignoresSafeArea()
                 kernelBranch(inline: inline)
                 subtitleOverlay
                 // 弹幕宿主层：三内核共用一份渲染+面板，切内核不丢不重下
                 if currentURL != nil {
                     DanmakuOverlay(controller: danmaku, currentTime: aetherTime, isPlaying: danmakuPlaying)
-                        .ignoresSafeArea(edges: inline ? [] : .all)
+                        .ignoresSafeArea(edges: .all)
                 }
                 if showDanmakuPanel {
                     DanmakuPanel(controller: danmaku) { showDanmakuPanel = false }
@@ -2075,7 +2074,7 @@ struct PlayerPage: View {
                                         onSelectVariant: { idx in selectVariant(idx) },
                                         onNext: nextEpisodeAction, onPrev: prevEpisodeAction,
                                         onFullscreenTap: { showFullscreen.toggle() }, inline: inline)
-                            .ignoresSafeArea(edges: inline ? [] : .all)
+                            .ignoresSafeArea(edges: .all)
                             .id("remux" + url.absoluteString + episode.id)
                     } else if useFS {
                         makeFSPlayerTrialView(
@@ -2144,7 +2143,7 @@ struct PlayerPage: View {
                                 kernelManuallySet = true
                                 kernel = remuxFailedURL == url.absoluteString ? "aether" : "remux"
                             }, inline: inline)
-                            .ignoresSafeArea(edges: inline ? [] : .all)
+                            .ignoresSafeArea(edges: .all)
                             .id("fsplayer" + url.absoluteString + episode.id)
                             .onAppear { NativePiPSession.shared.takeover(except: nil) }
                             .playerOrientation(isLive: isLiveStream)
@@ -2220,7 +2219,7 @@ struct PlayerPage: View {
                                             },
                                             skipOutro: isLiveStream ? 0 : Double(UserDefaults.standard.integer(forKey: "skipOutro." + detail.title)),
                                             failedKernels: failedKernelList, inline: inline)
-                            .ignoresSafeArea(edges: inline ? [] : .all)
+                            .ignoresSafeArea(edges: .all)
                             .id("aether" + url.absoluteString + kernel + episode.id)
                             // Aether 页接管：停旧 Native 小窗，防跨内核双播
                             .onAppear { NativePiPSession.shared.takeover(except: nil) }
@@ -2280,7 +2279,7 @@ struct PlayerPage: View {
                                       },
                                       resumeAt: liveResumeAt,
                                       onFullscreenTap: { showFullscreen.toggle() }, inline: inline)
-                        .ignoresSafeArea(edges: inline ? [] : .all)
+                        .ignoresSafeArea(edges: .all)
                         .id("fs" + url.absoluteString + kernel + episode.id)
                     }
                 } else if let error {

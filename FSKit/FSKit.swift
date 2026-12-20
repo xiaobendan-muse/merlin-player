@@ -207,6 +207,8 @@ private struct FSPlayerTrialView: View {
             ?? UserDefaults.standard.object(forKey: "aether.rate") as? Double ?? 1
         _rate = State(initialValue: Float(saved))
         _aspectFill = State(initialValue: UserDefaults.standard.bool(forKey: "settings.aspectFill"))
+        // 万一视图被重建：进度先显续播位，不闪 0:00/连接源站缓冲
+        _pos = State(initialValue: startAt > 5 ? startAt : 0)
     }
 
     var body: some View {
@@ -225,7 +227,7 @@ private struct FSPlayerTrialView: View {
             .animation(FSTheme.Motion.base, value: showSpeed)
             .animation(FSTheme.Motion.drawer, value: panel)
             .animation(FSTheme.Motion.fast, value: seekHintText)
-            .ignoresSafeArea(edges: inline ? [] : .all)
+            .ignoresSafeArea(edges: .all)
         }
         .sheet(isPresented: $showSettingsSheet, onDismiss: { scheduleHide() }) {
             settingsPanel
@@ -276,7 +278,7 @@ private struct FSPlayerTrialView: View {
     private func surfaceLayer(width: CGFloat, height: CGFloat) -> some View {
         FSPlayerSurface(holder: holder, url: url, headers: headers, isLive: isLive)
             .id(reloadTick)
-            .ignoresSafeArea(edges: inline ? [] : .all)
+            .ignoresSafeArea(edges: .all)
             .contentShape(Rectangle())
             .gesture(SpatialTapGesture(count: 2).onEnded { value in
                 handleDoubleTap(x: value.location.x, width: width)
@@ -424,7 +426,7 @@ private struct FSPlayerTrialView: View {
                 Color.black.opacity(0.001)
                     .onTapGesture { setSpeed(false) }
             }
-            .ignoresSafeArea(edges: inline ? [] : .all)
+            .ignoresSafeArea(edges: .all)
             speedPopover
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
                 .padding(.trailing, 16)

@@ -380,7 +380,7 @@ struct AetherTrialView: View {
                             Text("直播加载中").font(.footnote).foregroundStyle(.white.opacity(0.9))
                         }
                     }
-                    .ignoresSafeArea(edges: inline ? [] : .all)
+                    .ignoresSafeArea(edges: .all)
                     .allowsHitTesting(false)
                     .transition(.opacity)
                 } else {
@@ -442,7 +442,7 @@ struct AetherTrialView: View {
                     Color.black.opacity(0.001)
                         .onTapGesture { setSpeed(false) }
                 }
-                .ignoresSafeArea(edges: inline ? [] : .all)
+                .ignoresSafeArea(edges: .all)
                 speedPopover
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
                     .padding(.trailing, 16)
@@ -454,7 +454,7 @@ struct AetherTrialView: View {
         .animation(AetherTheme.Motion.base, value: showSpeed)
         .animation(AetherTheme.Motion.drawer, value: panel)
         .animation(AetherTheme.Motion.fast, value: seekHintText)
-        .ignoresSafeArea(edges: inline ? [] : .all)
+        .ignoresSafeArea(edges: .all)
         }
         .sheet(isPresented: $showSettingsSheet, onDismiss: { scheduleHide() }) {
             settingsPanel
@@ -466,6 +466,8 @@ struct AetherTrialView: View {
         }
         .onAppear {
             networkMonitor.start()
+            // 万一视图被重建：进度先显续播位，不闪 0:00/连接源站缓冲
+            if pos == 0, startAt > 5 { pos = startAt }
             loadStart = Date()
             if engine == nil { do { engine = try AetherEngine() } catch { failed = true; failMsg = String(describing: error) } }
             applyGravity()
