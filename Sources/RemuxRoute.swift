@@ -1912,6 +1912,8 @@ struct RemuxPlayerView: View {
     var onPrev: (() -> Void)? = nil
     var onFullscreenTap: (() -> Void)? = nil
     var inline = false
+    var isFavorite: Bool? = nil
+    var onToggleFavorite: (() -> Void)? = nil
 
     @State private var session: RemuxSession?
     @State private var localURL: URL?
@@ -2034,7 +2036,8 @@ struct RemuxPlayerView: View {
             currentKernelName: "remux",
             onErrorFallback: errorFallback,
             resumeAt: isLive ? 0 : lastPlayerTime,
-            onFullscreenTap: onFullscreenTap, inline: inline
+            onFullscreenTap: onFullscreenTap, inline: inline,
+            isFavorite: isFavorite, onToggleFavorite: onToggleFavorite
         )
         .ignoresSafeArea(edges: inline ? [] : .all)
         .id(localURL.absoluteString)

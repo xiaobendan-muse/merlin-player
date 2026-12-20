@@ -28,6 +28,11 @@ struct RexOverlay: View {
     // isLive 单一口径：宿主判定传入，不再用 totalTime==0 自判（点播加载期也为 0 会误判直播）
     var isLive = false
     var inline = false
+    // 全屏布局（照图）：标题/喜欢/选集由宿主下传，无收藏身份不显喜欢钮
+    var title: String = ""
+    var isFavorite: Bool? = nil
+    var onFavorite: (() -> Void)? = nil
+    var hasEpisodes = false
     // 倍速浮层开合上报宿主：自动隐藏守卫纳入 showSpeed，浮层开时不关控制层
     var onSpeedChange: (Bool) -> Void = { _ in }
     @State private var showSpeed = false
@@ -37,14 +42,47 @@ struct RexOverlay: View {
 
     var body: some View {
         ZStack(alignment: .bottomTrailing) {
-            VStack(spacing: 0) {
-                topBar
-                // Spacer 不吃点按：中部空白落回画面层手势，不挡单击显隐/双击暂停
-                Spacer().allowsHitTesting(false)
-                centerControls
-                Spacer().allowsHitTesting(false)
-                bottomBar
-                if !isLive { progressBar }
+            if inline {
+                VStack(spacing: 0) {
+                    topBar
+                    Spacer().allowsHitTesting(false)
+                    centerControls
+                    Spacer().allowsHitTesting(false)
+                    bottomBar
+                    if !isLive { progressBar }
+                }
+            } else {
+                // 全屏照图布局；内嵌 16:9 小窗保持原样不回归
+                FullscreenPlayerChrome(
+                    title: title, infoLine: infoLine, isLive: isLive,
+                    playing: !coordinator.isPaused, isFavorite: isFavorite,
+                    onClose: { onClose() },
+                    onRotate: { onFullscreen() },
+                    onRefresh: { coordinator.retryPlayback() },
+                    onPiP: coordinator.pipSupported
+                        ? { coordinator.startPictureInPicture() } : nil,
+                    onFavorite: onFavorite,
+                    onScreenshot: {
+                        PlayerScreenshot.save(
+                            PlayerScreenshot.frame(from: coordinator.player.currentItem))
+                    },
+                    onSpeed: { setSpeed(!showSpeed) },
+                    onAudio: { onPanel("audio") },
+                    onSubtitle: { onPanel("subtitle") },
+                    onDanmaku: { onPanel("danmaku") },
+                    onMore: { onPanel("settings") },
+                    onPrev: onPrev, onNext: onNext,
+                    onPlayPause: {
+                        if coordinator.isPaused { coordinator.play() }
+                        else { coordinator.pause() }
+                    },
+                    onEpisodes: hasEpisodes ? { onPanel("episodes") } : nil,
+                    onInteract: onInteract,
+                    airPlay: { airPlayButton },
+                    progress: { progressBarWithTimes })
+                .padding(.horizontal, 16)
+                .padding(.top, topInset)
+                .padding(.bottom, 10)
             }
             .background(
                 LinearGradient(colors: [.black.opacity(0.45), .clear, .clear, .black.opacity(0.45)],
@@ -61,7 +99,10 @@ struct RexOverlay: View {
                 .ignoresSafeArea(edges: inline ? [] : .all)
                 speedPopover
                     .padding(.trailing, 16)
-                    .padding(.bottom, 96)
+                    .padding(.top, inline ? 0 : topInset + 52)
+                    .padding(.bottom, inline ? 96 : 0)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity,
+                           alignment: inline ? .bottomTrailing : .topTrailing)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
@@ -92,27 +133,7 @@ struct RexOverlay: View {
                     Text(clockText).font(.subheadline.monospacedDigit())
                         .foregroundStyle(.white).lineLimit(1).fixedSize()
                 }
-                if kernel == "remux" {
-                    // 重封装本地流投不了：点 AirPlay 切原生（分离音轨切原生无声，toast 明说）
-                    Button {
-                        onInteract()
-                        NotificationCenter.default.post(
-                            name: Notification.Name("MerlinToast"),
-                            object: "重封装本地流不能投屏，已切系统原生，再点 AirPlay 选电视")
-                        kernel = "avplayer"
-                    } label: {
-                        Image(systemName: "airplayvideo").font(.headline.bold()).foregroundStyle(.white)
-                            .frame(width: 30, height: 30)
-                            .background(Color.black.opacity(0.10), in: Circle())
-                            .overlay(Circle().stroke(.white.opacity(0.12), lineWidth: 0.5))
-                            .contentShape(Rectangle())
-                    }
-                    .accessibilityLabel("AirPlay 投屏（切原生）")
-                } else {
-                    AirPlayRouteButton()
-                        .frame(width: 30, height: 30)
-                        .accessibilityLabel("AirPlay 投屏")
-                }
+                airPlayButton
                 Button { onInteract(); onPanel("danmaku") } label: {
                     Text("弹").font(.headline.bold()).foregroundStyle(.white)
                         .frame(width: 30, height: 30)
@@ -140,6 +161,57 @@ struct RexOverlay: View {
         .padding(.top, topInset)
         .transition(.asymmetric(insertion: .move(edge: .top).combined(with: .opacity),
                                 removal: .move(edge: .top).combined(with: .opacity)))
+    }
+
+    @ViewBuilder private var airPlayButton: some View {
+        if kernel == "remux" {
+            // 重封装本地流投不了：点 AirPlay 切原生（分离音轨切原生无声，toast 明说）
+            Button {
+                onInteract()
+                NotificationCenter.default.post(
+                    name: Notification.Name("MerlinToast"),
+                    object: "重封装本地流不能投屏，已切系统原生，再点 AirPlay 选电视")
+                kernel = "avplayer"
+            } label: {
+                Image(systemName: "airplayvideo").font(.system(size: 19)).foregroundStyle(.white)
+                    .frame(width: 36, height: 36)
+                    .shadow(color: .black.opacity(0.8), radius: 2, y: 1)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityLabel("AirPlay 投屏（切原生）")
+        } else {
+            AirPlayRouteButton()
+                .frame(width: 36, height: 36)
+                .accessibilityLabel("AirPlay 投屏")
+        }
+    }
+
+    // 全屏左下一行真数据：编码 高度p 帧率 码率，拿不到的项不编
+    private var infoLine: String? {
+        var parts: [String] = []
+        if let c = coordinator.videoCodec { parts.append(c) }
+        if coordinator.naturalSize.height > 0 {
+            parts.append("\(Int(coordinator.naturalSize.height))p")
+        }
+        if let fps = coordinator.frameRate, fps > 0 {
+            parts.append(String(format: "%.0fFPS", fps))
+        }
+        if coordinator.videoBitrate > 0 {
+            parts.append(String(format: "%.1fmbps", coordinator.videoBitrate / 1_000_000))
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: "  ")
+    }
+
+    private var progressBarWithTimes: some View {
+        HStack(spacing: 10) {
+            Text(fmt(Int(scrubTime ?? Double(coordinator.currentTime))))
+                .font(.footnote.monospacedDigit()).foregroundStyle(.white)
+                .shadow(color: .black.opacity(0.8), radius: 2, y: 1)
+            progressBar
+            Text(coordinator.totalTime > 0 ? fmt(coordinator.totalTime) : "--:--")
+                .font(.footnote.monospacedDigit()).foregroundStyle(.white)
+                .shadow(color: .black.opacity(0.8), radius: 2, y: 1)
+        }
     }
 
     private var centerControls: some View {

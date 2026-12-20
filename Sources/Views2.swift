@@ -3174,6 +3174,24 @@ struct DirectPlayerPage: View {
     @State private var danmakuPlaying = true
     @StateObject private var danmaku = DanmakuController()
     @State private var showDanmakuPanel = false
+    @ObservedObject private var watchlist = WatchlistStore.shared
+    // 全屏喜欢：有模块身份才显钮，与详情/待看同一份收藏
+    private var favoriteIdentity: (moduleId: String, item: Item)? {
+        guard let mid = historyModuleId, let iid = historyItemId else { return nil }
+        var item = Item(id: iid, title: historyTitle ?? title, poster: historyPoster)
+        item.ref = historyItemRef
+        return (mid, item)
+    }
+    private var isFavorite: Bool? {
+        favoriteIdentity.map { watchlist.contains($0.item.title) }
+    }
+    private func toggleFavorite() {
+        guard let f = favoriteIdentity else { return }
+        watchlist.toggleModule(moduleId: f.moduleId, item: f.item)
+    }
+    private var prevEpisodeAction: (() -> Void)? {
+        curEp > 0 && !episodeTitles.isEmpty ? { selectEpisode(curEp - 1) } : nil
+    }
     @State private var currentTitle: String? = nil
     // 切集后 variantLabels/variantURLs 仍是上一集的（resolve 只回单 url），标记失效不再展示/可选
     @State private var variantsStale = false
@@ -3326,7 +3344,9 @@ struct DirectPlayerPage: View {
                                     variantLabels: activeVariantLabels,
                                     currentVariant: variantIndex ?? startVariant,
                                     onSelectVariant: activeVariantURLs.count > 1 ? { idx in selectVariant(idx) } : nil,
-                                    onNext: (autoNextEpisodeEnabled && curEp + 1 < episodeTitles.count) ? { selectEpisode(curEp + 1) } : nil)
+                                    onNext: (autoNextEpisodeEnabled && curEp + 1 < episodeTitles.count) ? { selectEpisode(curEp + 1) } : nil,
+                                    onPrev: prevEpisodeAction,
+                                    isFavorite: isFavorite, onToggleFavorite: { toggleFavorite() })
                         .id(activeURL + "|remux|\(curEp)")
                         .ignoresSafeArea()
                 } else if useFS {
@@ -3339,6 +3359,7 @@ struct DirectPlayerPage: View {
                         variantLabels: activeVariantLabels, currentVariant: variantIndex ?? startVariant,
                         onSelectVariant: activeVariantURLs.count > 1 ? { idx in selectVariant(idx) } : nil,
                         onNext: (autoNextEpisodeEnabled && curEp + 1 < episodeTitles.count) ? { selectEpisode(curEp + 1) } : nil,
+                        onPrev: prevEpisodeAction,
                         isLive: isLive, currentKernel: displayKernel == "auto" ? "auto" : "fsplayer",
                         danmakuOn: danmaku.isOn, danmakuCount: danmaku.items.count,
                         onToggleDanmaku: { danmaku.isOn = $0 },
@@ -3386,7 +3407,7 @@ struct DirectPlayerPage: View {
                             fsFailedURL = activeURL
                             StallMemory.record(line: stallLine, badKernel: "fsplayer")
                             kernel = remuxFailedURL == activeURL ? "aether" : "remux"
-                        })
+                        }, isFavorite: isFavorite, onToggleFavorite: { toggleFavorite() })
                         .id(activeURL + "|fsplayer|\(curEp)")
                         .onAppear { NativePiPSession.shared.takeover(except: nil) }
                         .ignoresSafeArea()
@@ -3401,6 +3422,7 @@ struct DirectPlayerPage: View {
                         variantLabels: activeVariantLabels, currentVariant: variantIndex ?? startVariant,
                         onSelectVariant: activeVariantURLs.count > 1 ? { idx in selectVariant(idx) } : nil,
                         onNext: (autoNextEpisodeEnabled && curEp + 1 < episodeTitles.count) ? { selectEpisode(curEp + 1) } : nil,
+                        onPrev: prevEpisodeAction,
                         isLive: isLive, currentKernel: displayKernel,
                         danmakuOn: danmaku.isOn, danmakuCount: danmaku.items.count,
                         onToggleDanmaku: { danmaku.isOn = $0 },
@@ -3441,7 +3463,8 @@ struct DirectPlayerPage: View {
                             UserDefaults.standard.removeObject(forKey: "skipIntro." + show)
                             UserDefaults.standard.removeObject(forKey: "skipOutro." + show)
                         }, skipOutro: isLive ? 0 : Double(UserDefaults.standard.integer(forKey: "skipOutro." + showName)),
-                        failedKernels: failedKernelList)
+                        failedKernels: failedKernelList,
+                        isFavorite: isFavorite, onToggleFavorite: { toggleFavorite() })
                         .id(activeURL + "|aether|" + (kernel ?? effectiveStartKernel) + "|\(curEp)")
                         // Aether 页接管：停旧 Native 小窗，防跨内核双播
                         .onAppear { NativePiPSession.shared.takeover(except: nil) }
@@ -3472,11 +3495,13 @@ struct DirectPlayerPage: View {
                                  currentVariant: variantIndex ?? startVariant,
                                  onSelectVariant: activeVariantURLs.count > 1 ? { idx in selectVariant(idx) } : nil,
                                  onNext: (autoNextEpisodeEnabled && curEp + 1 < episodeTitles.count) ? { selectEpisode(curEp + 1) } : nil,
+                        onPrev: prevEpisodeAction,
                                  isLive: isLive,
                                  // 直连页无分离音轨，AV 失败手动出口与自动降档同路：切 Aether
                                  fallbackLabel: "切 Aether 播放",
                         failedKernels: failedKernelList,
-                                 onErrorFallback: { StallMemory.clear(line: stallLine, ifBadKernel: "aether"); kernel = "aether" })
+                                 onErrorFallback: { StallMemory.clear(line: stallLine, ifBadKernel: "aether"); kernel = "aether" },
+                                 isFavorite: isFavorite, onToggleFavorite: { toggleFavorite() })
                     .id(activeURL + (kernel ?? effectiveStartKernel) + "|\(curEp)")
                     .ignoresSafeArea()
                 }
@@ -3866,6 +3891,9 @@ struct MerlinPlayerView: View {
     var onFullscreenTap: (() -> Void)? = nil
     // 内嵌小窗标记：顶栏边距按窗内算，不扩安全区
     var inline = false
+    // 全屏喜欢钮：宿主下传收藏态+切换（同步详情收藏），无身份传 nil 不显钮
+    var isFavorite: Bool? = nil
+    var onToggleFavorite: (() -> Void)? = nil
     @Environment(\.scenePhase) private var scenePhase
     @State private var skippedIntro = false
     @State private var skippedOutro = false
@@ -4099,6 +4127,9 @@ struct MerlinPlayerView: View {
                            },
                            onNext: onNext, onPrev: onPrev,
                            isLive: isLive, inline: inline,
+                           title: title, isFavorite: isFavorite,
+                           onFavorite: onToggleFavorite,
+                           hasEpisodes: !episodeNames.isEmpty,
                            onSpeedChange: { speedOpen = $0; if !$0 { scheduleHide() } })
                     .buttonStyle(PressableButtonStyle())
             }
@@ -4563,6 +4594,10 @@ struct MerlinPlayerView: View {
                                 UserDefaults.standard.removeObject(forKey: "skipOutro." + showKey)
                                 closePanel()
                             }.foregroundStyle(.white)
+        case "audio":
+            TracksPanel(coordinator: coordinator, isRemux: kernel == "remux", section: "audio")
+        case "subtitle":
+            TracksPanel(coordinator: coordinator, isRemux: kernel == "remux", section: "subtitle")
         default: // tracks
             TracksPanel(coordinator: coordinator, isRemux: kernel == "remux")
         }
@@ -4602,6 +4637,8 @@ struct MerlinPlayerView: View {
         case "kernel": return "内核"
         case "skip": return "跳过片头 / 片尾"
         case "settings": return "设置"
+        case "audio": return "音轨"
+        case "subtitle": return "字幕"
         default: return "字幕 / 音轨"
         }
     }
@@ -4623,8 +4660,10 @@ struct TracksPanel: View {
     // FEAT-06/07 重封装边界：MRDemuxer 只取第一条过门音频、不映射字幕流，
     // 本地清单只有单音轨无字幕轨，面板明说不假装可选（多轨请切 Aether）。
     var isRemux: Bool = false
+    var section: String = "all"  // all / audio / subtitle（全屏音轨字幕分钮）
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
+            if section != "audio" {
             Text("字幕").font(.subheadline.bold()).foregroundStyle(.white)
             let legible = coordinator.selectionGroup(.legible)?.options ?? []
             if legible.isEmpty {
@@ -4643,8 +4682,10 @@ struct TracksPanel: View {
                              selected: coordinator.selectedOption(.legible)?.isEqual(option) == true)
                 }
             }
+            }
+            if section != "subtitle" {
             Text("音轨").font(.subheadline.bold()).foregroundStyle(.white)
-                .padding(.top, 8)
+                .padding(.top, section == "all" ? 8 : 0)
             let audios = coordinator.selectionGroup(.audible)?.options ?? []
             if audios.isEmpty {
                 Text("无可选音轨").font(.caption).foregroundStyle(.white.opacity(0.6))
@@ -4656,6 +4697,7 @@ struct TracksPanel: View {
                     trackRow(option.displayName,
                              selected: coordinator.selectedOption(.audible)?.isEqual(option) == true)
                 }
+            }
             }
             if isRemux {
                 Text("重封装只合流第一条音轨、不带字幕；多音轨/字幕请切 Aether 内核。")

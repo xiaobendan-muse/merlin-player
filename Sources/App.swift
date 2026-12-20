@@ -1666,6 +1666,17 @@ struct PlayerPage: View {
     @State private var danmakuPlaying = true
     @StateObject private var danmaku = DanmakuController()
     @State private var showDanmakuPanel = false
+    @ObservedObject private var watchlist = WatchlistStore.shared
+    // 全屏喜欢与详情收藏同一份：同 module+item 切换，详情钮同步亮灭
+    private var favoriteItem: Item {
+        sourceItem ?? Item(id: detail.id, title: detail.title, poster: detail.poster)
+    }
+    private var isFavorite: Bool {
+        watchlist.contains(detail.title)
+    }
+    private func toggleFavorite() {
+        watchlist.toggleModule(moduleId: module.id, item: favoriteItem)
+    }
     private var danmakuInfoText: String {
         danmaku.isOn ? "开（\(danmaku.items.count) 条）" : "关"
     }
@@ -1980,7 +1991,8 @@ struct PlayerPage: View {
                                         currentVariant: currentVariant,
                                         onSelectVariant: { idx in selectVariant(idx) },
                                         onNext: nextEpisodeAction, onPrev: prevEpisodeAction,
-                                        onFullscreenTap: { showFullscreen.toggle() }, inline: inline)
+                                        onFullscreenTap: { showFullscreen.toggle() }, inline: inline,
+                                        isFavorite: isFavorite, onToggleFavorite: { toggleFavorite() })
                             .ignoresSafeArea(edges: .all)
                             .id("remux" + url.absoluteString + episode.id)
                     } else if useFS {
@@ -2049,7 +2061,8 @@ struct PlayerPage: View {
                                 StallMemory.record(line: stallLine, badKernel: "fsplayer")
                                 kernelManuallySet = true
                                 kernel = remuxFailedURL == url.absoluteString ? "aether" : "remux"
-                            }, inline: inline)
+                            }, inline: inline,
+                            isFavorite: isFavorite, onToggleFavorite: { toggleFavorite() })
                             .ignoresSafeArea(edges: .all)
                             .id("fsplayer" + url.absoluteString + episode.id)
                             .onAppear { NativePiPSession.shared.takeover(except: nil) }
@@ -2125,7 +2138,8 @@ struct PlayerPage: View {
                                                 UserDefaults.standard.removeObject(forKey: "skipOutro." + show)
                                             },
                                             skipOutro: isLiveStream ? 0 : Double(UserDefaults.standard.integer(forKey: "skipOutro." + detail.title)),
-                                            failedKernels: failedKernelList, inline: inline)
+                                            failedKernels: failedKernelList, inline: inline,
+                                            isFavorite: isFavorite, onToggleFavorite: { toggleFavorite() })
                             .ignoresSafeArea(edges: .all)
                             .id("aether" + url.absoluteString + kernel + episode.id)
                             // Aether 页接管：停旧 Native 小窗，防跨内核双播
@@ -2185,7 +2199,8 @@ struct PlayerPage: View {
                                           }
                                       },
                                       resumeAt: liveResumeAt,
-                                      onFullscreenTap: { showFullscreen.toggle() }, inline: inline)
+                                      onFullscreenTap: { showFullscreen.toggle() }, inline: inline,
+                                      isFavorite: isFavorite, onToggleFavorite: { toggleFavorite() })
                         .ignoresSafeArea(edges: .all)
                         .id("fs" + url.absoluteString + kernel + episode.id)
                     }

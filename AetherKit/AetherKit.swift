@@ -180,6 +180,8 @@ struct AetherTrialView: View {
     // 弹幕面板收宿主一份（与 Native 同规格）：顶栏「弹」只回调，状态/匹配在宿主 controller
     var onOpenDanmakuPanel: (() -> Void)? = nil
     var externalSubtitles: [AetherExternalSubtitle] = []
+    var isFavorite: Bool? = nil
+    var onToggleFavorite: (() -> Void)? = nil
     @State private var didStart = false
     @State private var didEnd = false
     @State private var didSkipOutro = false
@@ -438,13 +440,52 @@ struct AetherTrialView: View {
                            alignment: .topLeading)
             }
             if showControls && !failed {
-                VStack(spacing: 0) {
-                    topBar
-                    Spacer()
-                    centerControls
-                    Spacer()
-                    bottomBar
-                    if !isLive { progressBar }
+                Group {
+                    if inline {
+                        VStack(spacing: 0) {
+                            topBar
+                            Spacer()
+                            centerControls
+                            Spacer()
+                            bottomBar
+                            if !isLive { progressBar }
+                        }
+                    } else {
+                        FullscreenPlayerChrome(
+                            title: title, infoLine: infoLine, isLive: isLive,
+                            playing: playing, isFavorite: isFavorite,
+                            onClose: { close() },
+                            onRotate: { onFullscreen() },
+                            onRefresh: {
+                                resumeStartAt = isLive ? 0 : pos
+                                resumeURL = url
+                                failed = false
+                                loadAttempt += 1
+                            },
+                            onPiP: pipReady
+                                ? { AetherPiPSession.shared.controller?.startPictureInPicture() }
+                                : nil,
+                            onFavorite: onToggleFavorite,
+                            onScreenshot: { captureScreenshot() },
+                            onSpeed: { setSpeed(!showSpeed) },
+                            onAudio: { openPanel("audio") },
+                            onSubtitle: { openPanel("subtitle") },
+                            onDanmaku: (onOpenDanmakuPanel != nil || onToggleDanmaku != nil)
+                                ? { if let onOpenDanmakuPanel { onOpenDanmakuPanel() }
+                                    else { openPanel("danmaku") } } : nil,
+                            onMore: { openSettings() },
+                            onPrev: onPrev, onNext: onNext,
+                            onPlayPause: { togglePlay() },
+                            onEpisodes: episodeNames.isEmpty ? nil : { openPanel("episodes") },
+                            onInteract: { pokeControls() },
+                            airPlay: { AetherAirPlayButton() },
+                            progress: { progressBarWithTimes })
+                    }
+                }
+                .task(id: url) {
+                    if probeInfo == nil {
+                        probeInfo = await InfoStreamProbe.probe(url: url, headers: headers)
+                    }
                 }
                 .padding(.top, inline ? 8 : max(12, (UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first?.windows.first?.safeAreaInsets.top ?? 0) + 4))
                 .padding(.bottom, max(12, geo.safeAreaInsets.bottom + 4))
@@ -471,9 +512,11 @@ struct AetherTrialView: View {
                 }
                 .ignoresSafeArea(edges: .all)
                 speedPopover
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity,
+                           alignment: inline ? .bottomTrailing : .topTrailing)
                     .padding(.trailing, 16)
-                    .padding(.bottom, 96)
+                    .padding(.top, inline ? 0 : 64)
+                    .padding(.bottom, inline ? 96 : 0)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
@@ -797,6 +840,56 @@ struct AetherTrialView: View {
         .transition(.asymmetric(insertion: .move(edge: .top).combined(with: .opacity),
                                 removal: .move(edge: .top).combined(with: .opacity)))
     }
+
+    private var infoLine: String? {
+        var parts: [String] = []
+        if let c = PlaybackInfoFormat.codecDisplay(probeInfo?.videoCodec) { parts.append(c) }
+        if videoSize.height > 0 { parts.append("\(Int(videoSize.height))p") }
+        if let fps = probeInfo?.frameRate, fps > 0 {
+            parts.append(String(format: "%.0fFPS", fps))
+        }
+        if let br = probeInfo?.bitrate, br > 0 {
+            parts.append(String(format: "%.1fmbps", br / 1_000_000))
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: "  ")
+    }
+
+    private var progressBarWithTimes: some View {
+        HStack(spacing: 10) {
+            Text(fmt(scrubTime ?? pos))
+                .font(.footnote.monospacedDigit()).foregroundStyle(.white)
+                .shadow(color: .black.opacity(0.8), radius: 2, y: 1)
+            progressBar
+            Text(dur > 0 ? fmt(dur) : "--:--")
+                .font(.footnote.monospacedDigit()).foregroundStyle(.white)
+                .shadow(color: .black.opacity(0.8), radius: 2, y: 1)
+        }
+    }
+
+    // 截图真帧：native 路 VideoOutput；软件路藏控制层截画面层，黑帧再走流抽帧
+    @MainActor private func captureScreenshot() {
+        if let img = PlayerScreenshot.frame(
+            from: engine?.nativePlayerLayer?.player?.currentItem),
+           !PlayerScreenshot.isBlack(img) {
+            PlayerScreenshot.save(img)
+            return
+        }
+        showControls = false
+        let at = pos
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 150_000_000)
+            let shot = PlayerScreenshot.windowSnapshot()
+            showControls = true
+            scheduleHide()
+            if let shot, !PlayerScreenshot.isBlack(shot) {
+                PlayerScreenshot.save(shot)
+            } else {
+                PlayerScreenshot.save(
+                    await PlayerScreenshot.frameFromAsset(url: url, headers: headers, at: at))
+            }
+        }
+    }
+
 
     private var centerControls: some View {
         HStack(spacing: 22) {
@@ -1185,7 +1278,11 @@ struct AetherTrialView: View {
                             Button("重置") { onResetSkip?(); closePanel() }
                                 .foregroundStyle(.white)
                         case "tracks":
-                            tracksPanel
+                            tracksPanel(section: "all")
+                        case "audio":
+                            tracksPanel(section: "audio")
+                        case "subtitle":
+                            tracksPanel(section: "subtitle")
                         case "danmaku":
                             Toggle("弹幕开关", isOn: Binding(get: { danmakuOn },
                                                             set: { onToggleDanmaku?($0) }))
@@ -1195,7 +1292,7 @@ struct AetherTrialView: View {
                             Text("字号/搜索/导入在宿主弹幕面板；本页开关与宿主同状态。")
                                 .font(.caption).foregroundStyle(.white.opacity(0.6))
                         default:
-                            tracksPanel
+                            tracksPanel(section: "all")
         }
     }
 
@@ -1206,10 +1303,11 @@ struct AetherTrialView: View {
     // remoteBypass（远程 HLS 直开）音轨由 AVPlayer 持有、selectAudioTrack 被引擎忽略，
     // 该形态音轨只列不选并明说，纯 Text 行不加假按钮；字幕在 bypass 走 media selection 照常可选。
     @ViewBuilder
-    private var tracksPanel: some View {
+    private func tracksPanel(section: String) -> some View {
         if let engine {
             let activeSubtitle = subtitleMirrorSet ? subtitleMirror : engine.activeSubtitleTrackIndex
             let activeAudio = audioMirrorSet ? audioMirror : engine.activeAudioTrackIndex
+            if section != "audio" {
             Text("字幕").font(.subheadline.bold()).foregroundStyle(.white)
             if engine.subtitleTracks.isEmpty {
                 Text(externalSubtitles.isEmpty
@@ -1233,8 +1331,10 @@ struct AetherTrialView: View {
             if engine.isLoadingSubtitles {
                 Text("字幕加载中…").font(.caption).foregroundStyle(.white.opacity(0.6))
             }
+            }
+            if section != "subtitle" {
             Text("音轨").font(.subheadline.bold()).foregroundStyle(.white)
-                .padding(.top, 8)
+                .padding(.top, section == "all" ? 8 : 0)
             if engine.audioTracks.isEmpty {
                 Text("无可选音轨").font(.caption).foregroundStyle(.white.opacity(0.6))
             }
@@ -1252,6 +1352,7 @@ struct AetherTrialView: View {
                         engine.selectAudioTrack(index: track.id)
                     }
                 }
+            }
             }
         } else {
             Text("引擎未就绪").font(.caption).foregroundStyle(.white.opacity(0.6))
@@ -1376,6 +1477,8 @@ struct AetherTrialView: View {
         case "variants": return "清晰度"
         case "kernel": return "内核"
         case "skip": return "跳过片头 / 片尾"
+        case "audio": return "音轨"
+        case "subtitle": return "字幕"
         case "danmaku": return "弹幕"
         case "tracks": return "字幕 / 音轨"
         case "settings": return "设置"
@@ -1799,7 +1902,8 @@ public func stopAetherPiPSession() {
                                 onOpenDanmakuPanel: (() -> Void)? = nil,
                                 externalSubtitles: [AetherExternalSubtitle] = [],
                                 onKernel: ((String) -> Void)? = nil, onAutoFailure: (() -> Void)? = nil, onTime: ((Double) -> Void)? = nil, onPlayingChange: ((Bool) -> Void)? = nil, onVideoSize: ((CGSize) -> Void)? = nil, startAt: Double = 0,
-                                onMarkIntro: ((Double) -> Void)? = nil, onMarkOutro: ((Double) -> Void)? = nil, onResetSkip: (() -> Void)? = nil, skipOutro: Double = 0, failedKernels: [String] = [], inline: Bool = false) -> AnyView {
+                                onMarkIntro: ((Double) -> Void)? = nil, onMarkOutro: ((Double) -> Void)? = nil, onResetSkip: (() -> Void)? = nil, skipOutro: Double = 0, failedKernels: [String] = [], inline: Bool = false,
+                                isFavorite: Bool? = nil, onToggleFavorite: (() -> Void)? = nil) -> AnyView {
     var v = AetherTrialView(url: url, headers: headers)
     v.onClose = onClose
     v.onFullscreen = onFullscreen
@@ -1831,6 +1935,8 @@ public func stopAetherPiPSession() {
     v.skipOutro = skipOutro
     v.failedKernels = failedKernels
     v.inline = inline
+    v.isFavorite = isFavorite
+    v.onToggleFavorite = onToggleFavorite
     return AnyView(v)
 }
 

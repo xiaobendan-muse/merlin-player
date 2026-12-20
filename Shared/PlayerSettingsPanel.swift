@@ -1,5 +1,7 @@
 import SwiftUI
 import AVFoundation
+import UIKit
+import Photos
 
 // 播放设置面板（照映匣形态）：竖屏底部弹屏、横屏右侧栏，共用同一份内容。
 // 本文件同时编进 MerlinPlayer / AetherKit / FSKit 三个 target，三内核同貌；
@@ -593,5 +595,255 @@ enum InfoStreamProbe {
             return rest.dropFirst().split(separator: "\"").first.map(String.init)
         }
         return rest.split(separator: ",").first.map(String.init)
+    }
+}
+
+// MARK: - 全屏按钮布局（大老板 2026-12-20 照图定版，三内核共用一份）
+// 顶左 关闭/AirPlay/旋转/刷新，顶中标题，顶右 画中画/喜欢/截图/倍速；
+// 左下视频信息一行真数据，右下 音轨/字幕/弹幕D/更多；进度全宽时间两端；
+// 底左锁屏，底中 上一集/播放/下一集，底右选集。按钮小、透明、无底框。
+// 可选动作传 nil 即不显钮（不做假钮）：喜欢无收藏身份、PiP 不支持时不出。
+struct FullscreenPlayerChrome<AirPlay: View, Progress: View>: View {
+    var title: String
+    var infoLine: String? = nil
+    var isLive = false
+    var playing = true
+    var isFavorite: Bool? = nil
+    var onClose: () -> Void
+    var onRotate: () -> Void
+    var onRefresh: () -> Void
+    var onPiP: (() -> Void)? = nil
+    var onFavorite: (() -> Void)? = nil
+    var onScreenshot: () -> Void
+    var onSpeed: () -> Void
+    var onAudio: () -> Void
+    var onSubtitle: () -> Void
+    var onDanmaku: (() -> Void)? = nil
+    var onMore: () -> Void
+    var onPrev: (() -> Void)? = nil
+    var onNext: (() -> Void)? = nil
+    var onPlayPause: () -> Void
+    var onEpisodes: (() -> Void)? = nil
+    var onInteract: () -> Void = {}
+    @ViewBuilder var airPlay: () -> AirPlay
+    @ViewBuilder var progress: () -> Progress
+    @State private var locked = false
+
+    var body: some View {
+        ZStack {
+            if locked {
+                // 锁定时整层吃点按（防误触显隐/seek），只剩左下解锁钮
+                Color.black.opacity(0.001).contentShape(Rectangle())
+                    .onTapGesture {}
+                VStack {
+                    Spacer()
+                    HStack {
+                        iconButton("lock.fill", label: "解锁") { locked = false }
+                        Spacer()
+                    }
+                }
+            } else {
+                VStack(spacing: 0) {
+                    topRow
+                    Spacer().allowsHitTesting(false)
+                    lowerRow
+                    if !isLive { progress() }
+                    bottomRow
+                }
+            }
+        }
+    }
+
+    private var topRow: some View {
+        GeometryReader { geo in
+        ZStack {
+            Text(title)
+                .font(.subheadline).foregroundStyle(.white)
+                .lineLimit(1).truncationMode(.middle)
+                .shadow(color: .black.opacity(0.8), radius: 2, y: 1)
+                .frame(maxWidth: max(40, geo.size.width - 400))
+            HStack(spacing: 14) {
+                iconButton("xmark", label: "关闭", action: onClose)
+                airPlay().frame(width: 36, height: 36)
+                iconButton("rotate.right", label: "旋转", action: onRotate)
+                iconButton("arrow.clockwise", label: "刷新重拉", action: onRefresh)
+                Spacer()
+                if let onPiP {
+                    iconButton("pip.enter", label: "画中画", action: onPiP)
+                }
+                if let isFavorite, let onFavorite {
+                    iconButton(isFavorite ? "bookmark.fill" : "bookmark",
+                               label: isFavorite ? "取消喜欢" : "喜欢", action: onFavorite)
+                }
+                iconButton("camera", label: "截图", action: onScreenshot)
+                if !isLive {
+                    iconButton("gauge.with.dots.needle.50percent", label: "倍速", action: onSpeed)
+                }
+            }
+        }
+        }
+        .frame(height: 44)
+    }
+
+    private var lowerRow: some View {
+        HStack(spacing: 14) {
+            if let infoLine, !infoLine.isEmpty {
+                Text(infoLine)
+                    .font(.footnote.monospacedDigit()).foregroundStyle(.white)
+                    .lineLimit(1)
+                    .shadow(color: .black.opacity(0.85), radius: 2, y: 1)
+            }
+            Spacer()
+            iconButton("waveform.circle", label: "音轨", action: onAudio)
+            iconButton("captions.bubble", label: "字幕", action: onSubtitle)
+            if let onDanmaku {
+                Button { onInteract(); onDanmaku() } label: {
+                    Text("D").font(.footnote.bold()).foregroundStyle(.white)
+                        .frame(width: 22, height: 22)
+                        .overlay(Circle().stroke(.white, lineWidth: 1.4))
+                        .frame(width: 36, height: 36)
+                        .shadow(color: .black.opacity(0.8), radius: 2, y: 1)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel("弹幕")
+            }
+            iconButton("ellipsis.circle", label: "更多设置", action: onMore)
+        }
+        .frame(height: 40)
+    }
+
+    private var bottomRow: some View {
+        ZStack {
+            HStack(spacing: 34) {
+                if let onPrev, !isLive {
+                    iconButton("backward.end.fill", label: "上一集", action: onPrev)
+                }
+                Button { onInteract(); onPlayPause() } label: {
+                    Image(systemName: playing ? "pause.fill" : "play.fill")
+                        .font(.title3).foregroundStyle(.white)
+                        .frame(width: 40, height: 40)
+                        .shadow(color: .black.opacity(0.8), radius: 2, y: 1)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel(playing ? "暂停" : "播放")
+                if let onNext, !isLive {
+                    iconButton("forward.end.fill", label: "下一集", action: onNext)
+                }
+            }
+            HStack {
+                iconButton("lock.open", label: "锁定控制层") { locked = true }
+                Spacer()
+                if let onEpisodes, !isLive {
+                    iconButton("list.bullet", label: "选集", action: onEpisodes)
+                }
+            }
+        }
+        .frame(height: 44)
+    }
+
+    private func iconButton(_ icon: String, label: String,
+                            action: @escaping () -> Void) -> some View {
+        Button { onInteract(); action() } label: {
+            Image(systemName: icon)
+                .font(.system(size: 19, weight: .regular))
+                .foregroundStyle(.white)
+                .frame(width: 36, height: 36)
+                .shadow(color: .black.opacity(0.8), radius: 2, y: 1)
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel(label)
+    }
+}
+
+// MARK: - 截图（逐内核真帧，黑帧不存不假装成功）
+enum PlayerScreenshot {
+    // 存相册：先验非黑帧，再走相册权限；结果 toast 明说
+    static func save(_ image: UIImage?) {
+        guard let image, !isBlack(image) else {
+            toast("截图失败：当前内核取不到画面")
+            return
+        }
+        PHPhotoLibrary.requestAuthorization(for: .addOnly) { status in
+            guard status == .authorized || status == .limited else {
+                toast("截图失败：相册权限未开")
+                return
+            }
+            PHPhotoLibrary.shared().performChanges({
+                PHAssetChangeRequest.creationRequestForAsset(from: image)
+            }) { ok, _ in
+                toast(ok ? "截图已保存到相册" : "截图保存失败")
+            }
+        }
+    }
+
+    static func toast(_ text: String) {
+        DispatchQueue.main.async {
+            NotificationCenter.default.post(
+                name: Notification.Name("MerlinToast"), object: text)
+        }
+    }
+
+    // 黑帧判定：缩到 16×16 采样，亮度全近 0 才算黑（夜景不误杀）
+    static func isBlack(_ image: UIImage) -> Bool {
+        guard let cg = image.cgImage else { return true }
+        let w = 16, h = 16
+        var pixels = [UInt8](repeating: 0, count: w * h * 4)
+        guard let ctx = CGContext(data: &pixels, width: w, height: h,
+                                  bitsPerComponent: 8, bytesPerRow: w * 4,
+                                  space: CGColorSpaceCreateDeviceRGB(),
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        else { return false }
+        ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+        var bright = 0
+        for i in stride(from: 0, to: pixels.count, by: 4) {
+            if Int(pixels[i]) + Int(pixels[i + 1]) + Int(pixels[i + 2]) > 36 { bright += 1 }
+        }
+        return bright == 0
+    }
+
+    static func image(from pixelBuffer: CVPixelBuffer) -> UIImage? {
+        let ci = CIImage(cvPixelBuffer: pixelBuffer)
+        guard let cg = CIContext().createCGImage(ci, from: ci.extent) else { return nil }
+        return UIImage(cgImage: cg)
+    }
+
+    // AVPlayerItem 真帧：挂 VideoOutput 取当前帧（原生/重封装/Aether native 路）
+    static func frame(from item: AVPlayerItem?) -> UIImage? {
+        guard let item else { return nil }
+        let output = AVPlayerItemVideoOutput(
+            pixelBufferAttributes: [kCVPixelBufferPixelFormatTypeKey as String:
+                                        kCVPixelFormatType_32BGRA])
+        item.add(output)
+        defer { item.remove(output) }
+        let t = item.currentTime()
+        guard output.hasNewPixelBuffer(forItemTime: t),
+              let buffer = output.copyPixelBuffer(forItemTime: t, itemTimeForDisplay: nil)
+        else { return nil }
+        return image(from: buffer)
+    }
+
+    // 画面层快照（FS/Aether 软件渲染路）：截整窗，调用方先藏控制层
+    static func windowSnapshot() -> UIImage? {
+        guard let window = UIApplication.shared.connectedScenes
+            .compactMap({ $0 as? UIWindowScene }).first?.windows.first
+        else { return nil }
+        let renderer = UIGraphicsImageRenderer(bounds: window.bounds)
+        return renderer.image { _ in
+            window.drawHierarchy(in: window.bounds, afterScreenUpdates: false)
+        }
+    }
+
+    // 兜底：从流地址按当前进度抽帧（带 headers）；怪流抽不到回 nil 明说
+    static func frameFromAsset(url: URL, headers: [String: String],
+                               at seconds: Double) async -> UIImage? {
+        let asset = AVURLAsset(url: url, options: headers.isEmpty ? nil
+            : ["AVURLAssetHTTPHeaderFieldsKey": headers])
+        let gen = AVAssetImageGenerator(asset: asset)
+        gen.appliesPreferredTrackTransform = true
+        gen.requestedTimeToleranceBefore = CMTime(seconds: 2, preferredTimescale: 600)
+        gen.requestedTimeToleranceAfter = CMTime(seconds: 2, preferredTimescale: 600)
+        let time = CMTime(seconds: max(0, seconds), preferredTimescale: 600)
+        guard let result = try? await gen.image(at: time) else { return nil }
+        return UIImage(cgImage: result.image)
     }
 }

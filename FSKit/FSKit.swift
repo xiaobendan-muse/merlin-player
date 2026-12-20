@@ -48,7 +48,9 @@ public struct FSExternalSubtitle {
     // 自动回退出口：宿主按 URL 防环后才传入；nil 时失败落错误页手动选，不静默换内核
     failedKernels: [String] = [],
     onFailure: ((String) -> Void)? = nil,
-    inline: Bool = false
+    inline: Bool = false,
+    isFavorite: Bool? = nil,
+    onToggleFavorite: (() -> Void)? = nil
 ) -> AnyView {
     var v = FSPlayerTrialView(url: url, headers: headers, title: title, isLive: isLive,
                               startAt: startAt, onClose: onClose, onKernel: onKernel, onTime: onTime,
@@ -65,6 +67,7 @@ public struct FSExternalSubtitle {
     v.onVideoSize = onVideoSize
     v.onMarkIntro = onMarkIntro; v.onMarkOutro = onMarkOutro; v.onResetSkip = onResetSkip
     v.skipOutro = skipOutro; v.onFailure = onFailure; v.failedKernels = failedKernels; v.inline = inline
+    v.isFavorite = isFavorite; v.onToggleFavorite = onToggleFavorite
     return AnyView(v)
 }
 
@@ -143,6 +146,8 @@ private struct FSPlayerTrialView: View {
     var onFailure: ((String) -> Void)? = nil
     // 内嵌小窗：不扩安全区，顶栏留在窗内
     var inline = false
+    var isFavorite: Bool? = nil
+    var onToggleFavorite: (() -> Void)? = nil
 
     @State private var holder = FSPlayerHolder()
     @State private var playing = true
@@ -424,14 +429,55 @@ private struct FSPlayerTrialView: View {
     }
 
     private func controlsLayer(geo: GeometryProxy) -> some View {
-        VStack(spacing: 0) {
-            topBar
-            Spacer()
-            centerControls
-            Spacer()
-            // 与 Aether/原生同序：底栏在前、进度条贴底，切内核控件不上下跳
-            bottomBar
-            if !isLive { progressBar }
+        Group {
+            if inline {
+                VStack(spacing: 0) {
+                    topBar
+                    Spacer()
+                    centerControls
+                    Spacer()
+                    bottomBar
+                    if !isLive { progressBar }
+                }
+            } else {
+                FullscreenPlayerChrome(
+                    title: title, infoLine: infoLine, isLive: isLive,
+                    playing: playing, isFavorite: isFavorite,
+                    onClose: { close() },
+                    onRotate: { onFullscreen() },
+                    onRefresh: { retryFromCurrent() },
+                    onPiP: pipSupported ? { startPiP() } : nil,
+                    onFavorite: onToggleFavorite,
+                    onScreenshot: { captureScreenshot() },
+                    onSpeed: { setSpeed(!showSpeed) },
+                    onAudio: { openPanel("audio") },
+                    onSubtitle: { openPanel("subtitle") },
+                    onDanmaku: (onOpenDanmakuPanel != nil || onToggleDanmaku != nil)
+                        ? { if let onOpenDanmakuPanel { onOpenDanmakuPanel() }
+                            else { openPanel("danmaku") } } : nil,
+                    onMore: { openSettings() },
+                    onPrev: onPrev, onNext: onNext,
+                    onPlayPause: { togglePlay() },
+                    onEpisodes: episodeNames.isEmpty ? nil : { openPanel("episodes") },
+                    onInteract: { pokeControls() },
+                    airPlay: {
+                        Button {
+                            pokeControls()
+                            NotificationCenter.default.post(
+                                name: Notification.Name("MerlinToast"),
+                                object: "FS 内核不能投屏，已切系统原生，再点 AirPlay 选电视")
+                            onKernel("avplayer")
+                        } label: {
+                            Image(systemName: "airplayvideo")
+                                .font(.system(size: 19)).foregroundStyle(.white)
+                                .frame(width: 36, height: 36)
+                                .shadow(color: .black.opacity(0.8), radius: 2, y: 1)
+                                .contentShape(Rectangle())
+                        }
+                        .accessibilityLabel("AirPlay 投屏（切原生）")
+                    },
+                    progress: { progressBarWithTimes })
+            }
         }
         .padding(.top, inline ? 8 : max(12, (UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first?.windows.first?.safeAreaInsets.top ?? 0) + 4))
         .padding(.bottom, max(12, geo.safeAreaInsets.bottom + 4))
@@ -456,9 +502,11 @@ private struct FSPlayerTrialView: View {
             }
             .ignoresSafeArea(edges: .all)
             speedPopover
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                .frame(maxWidth: .infinity, maxHeight: .infinity,
+                       alignment: inline ? .bottomTrailing : .topTrailing)
                 .padding(.trailing, 16)
-                .padding(.bottom, 96)
+                .padding(.top, inline ? 0 : 64)
+                .padding(.bottom, inline ? 96 : 0)
                 .transition(.move(edge: .bottom).combined(with: .opacity))
         }
     }
@@ -530,6 +578,53 @@ private struct FSPlayerTrialView: View {
         .transition(.asymmetric(insertion: .move(edge: .top).combined(with: .opacity),
                                 removal: .move(edge: .top).combined(with: .opacity)))
     }
+
+    private var infoLine: String? {
+        var parts: [String] = []
+        let m = holder.player?.monitor
+        if let c = PlaybackInfoFormat.codecDisplay(m?.vcodec) { parts.append(c) }
+        if videoSize.height > 0 { parts.append("\(Int(videoSize.height))p") }
+        let streams = m?.mediaMeta?["streams"] as? [[String: Any]] ?? []
+        let video = streams.first { ($0["type"] as? String) == "video" }
+        if let fps = (video?["fps"] as? NSNumber)?.doubleValue, fps > 0 {
+            parts.append(String(format: "%.0fFPS", fps))
+        }
+        if let br = m?.bitrate, br > 0 {
+            parts.append(String(format: "%.1fmbps", Double(br) / 1_000_000))
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: "  ")
+    }
+
+    private var progressBarWithTimes: some View {
+        HStack(spacing: 10) {
+            Text(fmt(scrubTime ?? pos))
+                .font(.footnote.monospacedDigit()).foregroundStyle(.white)
+                .shadow(color: .black.opacity(0.8), radius: 2, y: 1)
+            progressBar
+            Text(dur > 0 ? fmt(dur) : "--:--")
+                .font(.footnote.monospacedDigit()).foregroundStyle(.white)
+                .shadow(color: .black.opacity(0.8), radius: 2, y: 1)
+        }
+    }
+
+    // 截图真帧：藏控制层截画面层，黑帧再走流抽帧，不存黑图
+    private func captureScreenshot() {
+        showControls = false
+        let at = pos
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 150_000_000)
+            let shot = PlayerScreenshot.windowSnapshot()
+            showControls = true
+            scheduleHide()
+            if let shot, !PlayerScreenshot.isBlack(shot) {
+                PlayerScreenshot.save(shot)
+            } else {
+                PlayerScreenshot.save(
+                    await PlayerScreenshot.frameFromAsset(url: url, headers: headers, at: at))
+            }
+        }
+    }
+
 
     private var centerControls: some View {
         HStack(spacing: 22) {
@@ -687,6 +782,8 @@ private struct FSPlayerTrialView: View {
         case "kernel": return "内核"
         case "skip": return "跳过片头 / 片尾"
         case "tracks": return "字幕 / 音轨"
+        case "audio": return "音轨"
+        case "subtitle": return "字幕"
         case "danmaku": return "弹幕"
         case "settings": return "设置"
         default: return "播放信息"
@@ -779,7 +876,11 @@ private struct FSPlayerTrialView: View {
             Button("重置") { onResetSkip?(); closePanel() }
                 .foregroundStyle(.white)
         case "tracks":
-            tracksPanel
+            tracksPanel(section: "all")
+        case "audio":
+            tracksPanel(section: "audio")
+        case "subtitle":
+            tracksPanel(section: "subtitle")
         case "danmaku":
             Toggle("弹幕开关", isOn: Binding(get: { danmakuOn },
                                             set: { onToggleDanmaku?($0) }))
@@ -789,14 +890,15 @@ private struct FSPlayerTrialView: View {
             Text("字号/搜索/导入在宿主弹幕面板；本页开关与宿主同状态。")
                 .font(.caption).foregroundStyle(.white.opacity(0.6))
         default:
-            tracksPanel
+            tracksPanel(section: "all")
         }
     }
 
     @ViewBuilder
-    private var tracksPanel: some View {
+    private func tracksPanel(section: String) -> some View {
         let subs = tracks.filter { $0.type == "timedtext" }
         let audios = tracks.filter { $0.type == "audio" }
+        if section != "audio" {
         Text("字幕").font(.subheadline.bold()).foregroundStyle(.white)
         if subs.isEmpty && externalSubtitles.isEmpty {
             Text("源文件无内嵌字幕轨，模块也未提供外挂字幕")
@@ -826,8 +928,10 @@ private struct FSPlayerTrialView: View {
             Text("外挂字幕带请求头时 FSPlayer 无法透传，地址需可直达。")
                 .font(.caption).foregroundStyle(.white.opacity(0.6))
         }
+        }
+        if section != "subtitle" {
         Text("音轨").font(.subheadline.bold()).foregroundStyle(.white)
-            .padding(.top, 8)
+            .padding(.top, section == "all" ? 8 : 0)
         if audios.isEmpty {
             Text(tracks.isEmpty ? "轨信息加载中…" : "无可选音轨")
                 .font(.caption).foregroundStyle(.white.opacity(0.6))
@@ -837,6 +941,7 @@ private struct FSPlayerTrialView: View {
                 selectedAudio = track.id
                 holder.player?.exchangeSelectedStream(Int32(track.id))
             }
+        }
         }
     }
 
