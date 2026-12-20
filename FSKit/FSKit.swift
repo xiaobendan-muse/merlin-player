@@ -316,7 +316,7 @@ private struct FSPlayerTrialView: View {
     private func surfaceLayer(width: CGFloat, height: CGFloat) -> some View {
         FSPlayerSurface(holder: holder, url: url, headers: headers, isLive: isLive, startAt: startAt,
                         size: CGSize(width: width, height: height), decryptKey: decryptKey)
-            .id("\(reloadTick)-\(inline ? \"inline\" : \"full\")")
+            .id("\(reloadTick)-\(inline)")
             .frame(width: width, height: height)
             .scaleEffect(x: PictureMode.coverScale(container: CGSize(width: width, height: height), fill: fillMode, aspect: aspectMode).width,
                          y: PictureMode.coverScale(container: CGSize(width: width, height: height), fill: fillMode, aspect: aspectMode).height)
