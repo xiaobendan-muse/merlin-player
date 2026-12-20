@@ -944,7 +944,7 @@ struct CatDetailView: View {
         .background(Theme.bg.ignoresSafeArea())
         .ignoresSafeArea(edges: .top)
         .overlay(alignment: .topLeading) {
-            FloatingBackButton { dismissDetail() }
+            FloatingBackButton(onDark: true) { dismissDetail() }
                 .padding(.leading, 12)
                 .padding(.top, 54)
         }

@@ -237,15 +237,21 @@ struct EpisodeGridSkeleton: View {
     }
 }
 
-// 详情悬浮返回钮（映匣形态）：圆钮悬在背景图上，不占系统顶栏整条
+// 悬浮返回钮：深色/海报页白箭头深玻璃底；浅色页深箭头白底+描边阴影。
+// 旧版一律白箭头 ultraThinMaterial，浅色页（订阅详情等）几乎看不见。
 struct FloatingBackButton: View {
+    var onDark = false
     let action: () -> Void
     var body: some View {
         Button(action: action) {
             Image(systemName: "chevron.left").font(.headline.bold())
-                .foregroundStyle(.white)
+                .foregroundStyle(onDark ? Color.white : Color.primary)
                 .frame(width: 44, height: 44)
-                .background(.ultraThinMaterial, in: Circle())
+                .background(onDark ? Color.black.opacity(0.38)
+                                   : Color.white.opacity(0.94), in: Circle())
+                .overlay(Circle().stroke(Color.black.opacity(onDark ? 0 : 0.12),
+                                         lineWidth: 1))
+                .shadow(color: .black.opacity(0.18), radius: 6, y: 2)
         }
         .buttonStyle(PressableButtonStyle())
         .accessibilityLabel("返回")
@@ -257,8 +263,11 @@ struct FullScreenBackModifier: ViewModifier {
     @Environment(\.dismiss) private var dismiss
     func body(content: Content) -> some View {
         content.overlay(alignment: .topLeading) {
+            // 安全区已让出状态栏，top 只留 8 与导航行对齐；旧版再加 54
+            // 把钮压到卡片上被遮。zIndex 保钮恒在内容之上可点。
             FloatingBackButton { dismiss() }
-                .padding(.leading, 12).padding(.top, 54)
+                .padding(.leading, 12).padding(.top, 8)
+                .zIndex(10)
         }
     }
 }
@@ -1147,7 +1156,7 @@ struct DetailView: View {
                     }
                     .overlay(alignment: .topLeading) {
                         if !isAutoPlay(detail) {
-                            FloatingBackButton { dismissDetail() }
+                            FloatingBackButton(onDark: true) { dismissDetail() }
                                 .padding(.leading, 12)
                                 .padding(.top, 54)
                         }
