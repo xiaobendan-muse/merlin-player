@@ -538,9 +538,10 @@ struct CookieLoginView: UIViewRepresentable {
         }
         private func cookieString(_ webView: WKWebView,
                                   completion: @escaping (String) -> Void) {
+            let domain = cookieDomain
             webView.configuration.websiteDataStore.httpCookieStore.getAllCookies { cookies in
                 let mine = cookies.filter {
-                    NetdiskProvider.isDomain($0.domain, within: cookieDomain)
+                    NetdiskProvider.isDomain($0.domain, within: domain)
                 }
                 completion(mine.map { "\($0.name)=\($0.value)" }.joined(separator: "; "))
             }
