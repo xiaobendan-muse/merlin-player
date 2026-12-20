@@ -1429,6 +1429,7 @@ struct TMDBDetailView: View {
         .navigationBarBackButtonHidden(true)
         .toolbar(.hidden, for: .tabBar)
         .toolbar(.hidden, for: .navigationBar)
+        .statusBarHidden(playerFullscreen)
         .edgeSwipeBack()
         .task(id: item.id) {
             qualityFilter = "全部"  // 画质筛选不跨条目残留
@@ -3342,6 +3343,7 @@ struct EmbyDetailView: View {
         .navigationBarBackButtonHidden(true)
         .toolbar(.hidden, for: .tabBar)
         .toolbar(.hidden, for: .navigationBar)
+        .statusBarHidden(playerFullscreen)
         .edgeSwipeBack()
         .task { await loadEpisodes() }
     }

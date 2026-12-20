@@ -1392,6 +1392,7 @@ struct DetailView: View {
         .navigationBarBackButtonHidden(true)
         .toolbar(.hidden, for: .tabBar)
         .toolbar(.hidden, for: .navigationBar)
+        .statusBarHidden(playerFullscreen)
         .edgeSwipeBack()
         .task { if detail == nil { await load() } }
         .task(id: detail?.title) {
