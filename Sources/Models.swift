@@ -1,5 +1,30 @@
 import Foundation
 
+// 正则编译缓存：集号/大小/徽标/分组在详情 body 与排序比较器里被反复调用，
+// 旧版每次现编译 NSRegularExpression（单次几十~上百微秒），滚动+匹配期
+// body 重算时成千次编译是详情页轻微卡的主因。编译结果按 pattern 缓存复用
+enum RegexCache {
+    private static var cache: [String: NSRegularExpression] = [:]
+    private static let lock = NSLock()
+    static func regex(_ pattern: String) -> NSRegularExpression? {
+        lock.lock(); defer { lock.unlock() }
+        if let hit = cache[pattern] { return hit }
+        guard let re = try? NSRegularExpression(pattern: pattern) else { return nil }
+        cache[pattern] = re
+        return re
+    }
+    static func matches(_ pattern: String, in text: String) -> Bool {
+        guard let re = regex(pattern) else { return false }
+        return re.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil
+    }
+    static func firstRange(_ pattern: String, in text: String) -> Range<String.Index>? {
+        guard let re = regex(pattern),
+              let m = re.firstMatch(in: text, range: NSRange(text.startIndex..., in: text))
+        else { return nil }
+        return Range(m.range, in: text)
+    }
+}
+
 /// 单条坏跳过不整页丢：数组逐条 try，坏的丢弃（旧版一条坏整页空）
 struct Lossy<T: Decodable>: Decodable {
     var value: T?

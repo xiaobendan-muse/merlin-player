@@ -389,6 +389,45 @@ def _install_crypto():
 
 
 # ---------- pyquery 垫片（bs4 选择器面，常用 API） ----------
+def _translate_jquery_pseudo(selector):
+    """剥 jQuery 位置伪类，返回 (css选择器, 后处理函数或None)。"""
+    import re as _re
+    post = None
+    sel = selector.strip()
+    m = _re.search(r":contains\(\s*['\"]([^'\"]*)['\"]\s*\)", sel)
+    if m:
+        needle = m.group(1)
+        sel = (sel[:m.start()] + sel[m.end():]).strip() or "*"
+        prev = post
+        post = lambda els, n=needle, p=prev: [e for e in (p(els) if p else els)
+                                              if n in e.get_text()]
+    for name, fn in (
+        (":first", lambda els: els[:1]),
+        (":last", lambda els: els[-1:]),
+        (":even", lambda els: els[::2]),
+        (":odd", lambda els: els[1::2]),
+    ):
+        if sel.endswith(name):
+            sel = sel[:-len(name)].strip() or "*"
+            prev = post
+            post = lambda els, f=fn, p=prev: f(p(els) if p else els)
+            break
+    m = _re.search(r":(eq|gt|lt)\((-?\d+)\)$", sel)
+    if m:
+        kind, idx = m.group(1), int(m.group(2))
+        sel = sel[:m.start()].strip() or "*"
+        def _pick(els, kind=kind, idx=idx):
+            if kind == "eq":
+                i = idx if idx >= 0 else len(els) + idx
+                return els[i:i + 1] if 0 <= i < len(els) else []
+            if kind == "gt":
+                return els[idx + 1:]
+            return els[:idx] if idx >= 0 else els[:len(els) + idx]
+        prev = post
+        post = lambda els, f=_pick, p=prev: f(p(els) if p else els)
+    return sel, post
+
+
 class _PyQuery:
     def __init__(self, arg=None, _els=None):
         if _els is not None:
@@ -407,12 +446,20 @@ class _PyQuery:
     def __call__(self, selector=None):
         if not selector:
             return _PyQuery(_els=self._els)
+        # jQuery 伪类翻译：soupsieve 不认 :first/:last/:eq/:gt/:lt/:even/:odd/:contains，
+        # 旧版选择器报错被吞成空集（吞错伪装空）。现在翻译后查，
+        # 真不支持的选择器显形抛错，不回空冒充无结果。
+        sel, post = _translate_jquery_pseudo(str(selector))
         out = []
         for el in self._els:
+            if not hasattr(el, "select"):
+                continue
             try:
-                out.extend(el.select(selector))
-            except Exception:
-                pass
+                out.extend(el.select(sel) if sel else [el])
+            except Exception as exc:
+                raise ValueError("pyquery 不支持的选择器 %r：%s" % (selector, exc))
+        if post is not None:
+            out = post(out)
         return _PyQuery(_els=out)
     def __len__(self):
         return len(self._els)
@@ -447,12 +494,22 @@ class _PyQuery:
     def find(self, selector):
         return self(selector)
     def children(self, selector=None):
+        # children(sel) 是过滤直接子元素本身，不是查子元素的后代
+        # （旧版 q(selector) 语义反了：.children("a") 查到孙辈 a）
         out = []
         for e in self._els:
             kids = [c for c in getattr(e, "children", []) if getattr(c, "name", None)]
+            if selector:
+                sel, post = _translate_jquery_pseudo(str(selector))
+                try:
+                    matched = set(map(id, e.select(sel))) if sel else set(map(id, kids))
+                except Exception as exc:
+                    raise ValueError("pyquery 不支持的选择器 %r：%s" % (selector, exc))
+                kids = [c for c in kids if id(c) in matched]
+                if post is not None:
+                    kids = post(kids)
             out.extend(kids)
-        q = _PyQuery(_els=out)
-        return q(selector) if selector else q
+        return _PyQuery(_els=out)
     def parent(self):
         return _PyQuery(_els=[e.parent for e in self._els if getattr(e, "parent", None)])
     def eq(self, i):
@@ -491,13 +548,27 @@ _install_crypto()
 _install_pyquery()
 
 
+def _env_fingerprint(payload):
+    env = payload.get("env") or {}
+    if payload.get("entry") == "__meta" or not env:
+        return "noenv"
+    raw = "\n".join("%s=%s" % (k, env[k]) for k in sorted(env))
+    return hashlib.sha256(raw.encode()).hexdigest()
+
+
 def _load_spider(payload):
     module_id = payload["moduleId"]
     code = payload["code"]
     digest = hashlib.sha256(code.encode()).hexdigest()
     cached = _MODULES.get(module_id)
+    # 顶层捕获 env 的源：meta probe 无 env 先缓存了顶层，常量已定格为空，
+    # 后续真调用必须带 env 重载才活（env 变更/重登录同理）。
+    # meta 本身不触发重载，避免探活把已带 env 的缓存冲掉。
     if cached and cached["hash"] == digest:
-        return cached
+        if payload.get("entry") == "__meta":
+            return cached
+        if cached.get("env_fp") == _env_fingerprint(payload):
+            return cached
     namespace = {"__name__": "feng_py_" + re.sub(r"\W", "_", module_id),
                  "__file__": module_id + ".py"}
     exec(compile(code, module_id + ".py", "exec"), namespace)
@@ -511,7 +582,8 @@ def _load_spider(payload):
         spider._feng_module_id = module_id
     except Exception:
         pass
-    entry = {"hash": digest, "spider": spider, "cache": cache,
+    entry = {"hash": digest, "env_fp": _env_fingerprint(payload),
+             "spider": spider, "cache": cache,
              "ext": payload.get("ext") or "", "inited": False,
              "namespace": namespace}
     _MODULES[module_id] = entry

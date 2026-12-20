@@ -1706,7 +1706,7 @@ struct LibraryView: View {
                 .font(.system(size: 56))
                 .foregroundStyle(Theme.accent)
             Text("点播源是空的").font(.title3.bold())
-            Text("添加 Hamo 协议 JS 模块、猫源或 Emby 服务器，\n用 Aether / 重封装内核播放")
+            Text("添加 Hamo 协议 JS 模块、猫源或 Emby 服务器，\n用 Aether / FSPlayer / 原生内核播放")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)

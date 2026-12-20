@@ -1297,7 +1297,7 @@ struct DetailView: View {
                                 }
                                 .frame(width: geo.size.width, alignment: .leading)
                             }
-                            .refreshable { await load() }
+                            .refreshable { episodeGroup = nil; seasonFilter = nil; await load() }
                             // 全屏时详情层藏干净：不露选集/线路，不吃触摸
                             .opacity(playerFullscreen ? 0 : 1)
                             .allowsHitTesting(!playerFullscreen)
@@ -2267,6 +2267,18 @@ struct PlayerPage: View {
             ZStack(alignment: .center) {
                 Color.black.ignoresSafeArea(edges: inline ? [] : .all)
                 kernelBranch(inline: inline)
+                // 分离音轨三内核都提示（旧版只挂原生，默认 Aether/FS 无声无提示）
+                if resolved?.audio != nil {
+                    VStack {
+                        Text("分离音轨未合流，可能无声")
+                            .font(.caption.bold()).foregroundStyle(.white)
+                            .padding(.horizontal, 10).padding(.vertical, 5)
+                            .background(.orange.opacity(0.9), in: Capsule())
+                        Spacer()
+                    }
+                    .padding(.top, inline ? 44 : 16)
+                    .allowsHitTesting(false)
+                }
                 subtitleOverlay
                 // 弹幕宿主层：三内核共用一份渲染+面板，切内核不丢不重下
                 if currentURL != nil {
@@ -2514,8 +2526,7 @@ struct PlayerPage: View {
                                       currentVariant: currentVariant,
                                       onSelectVariant: { idx in selectVariant(idx) },
                                       onNext: nextEpisodeAction, onPrev: prevEpisodeAction, isLive: isLiveStream,
-                                      notice: resolved?.audio != nil
-                                          ? "分离音轨未合流，可能无声" : nil,
+                                      notice: nil, // 分离音轨提示已上提三内核 overlay
                                       // 错误页手动出口与自动降档同路：分离音轨切重封装合流
                                       // （切 Aether 会被强制路由顶回重封装，是假出口），其余切 Aether；
                                       // 手动点击不走 nativeFallbackURL 一次守卫，自动降过也能再选

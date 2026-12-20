@@ -63,14 +63,8 @@ static BOOL FengPythonInitialize(NSString *bootstrap) {
     return YES;
 }
 
-NSString * _Nullable FengPythonCall(NSString *bootstrap,
-                                    NSString *payloadJSON,
-                                    NSString * _Nullable * _Nullable error) {
-    if (!FengPythonInitialize(bootstrap)) {
-        if (error) *error = FengPythonInitError;
-        return nil;
-    }
-    PyGILState_STATE gil = PyGILState_Ensure();
+// 在当前线程状态（已持有 GIL）里调用 __feng_call
+static NSString *FengPythonCallLocked(NSString *payloadJSON, NSString **failureOut) {
     NSString *result = nil;
     NSString *failure = nil;
 
@@ -96,7 +90,160 @@ NSString * _Nullable FengPythonCall(NSString *bootstrap,
             Py_DECREF(ret);
         }
     }
+    if (failureOut) *failureOut = failure;
+    return result;
+}
+
+NSString * _Nullable FengPythonCall(NSString *bootstrap,
+                                    NSString *payloadJSON,
+                                    NSString * _Nullable * _Nullable error) {
+    if (!FengPythonInitialize(bootstrap)) {
+        if (error) *error = FengPythonInitError;
+        return nil;
+    }
+    PyGILState_STATE gil = PyGILState_Ensure();
+    NSString *failure = nil;
+    NSString *result = FengPythonCallLocked(payloadJSON, &failure);
     PyGILState_Release(gil);
+    if (error) *error = failure;
+    return result;
+}
+
+// MARK: - 每源子解释器
+// 每源保留一个 PyThreadState（子解释器本体），调用时 RestoreThread 取得
+// 共享 GIL、SaveThread 释放；不逐调用建/删 tstate（Clear/Delete 的 GIL
+// 前置条件易踩）。淘汰时 RestoreThread 后 EndInterpreter。
+static NSMutableDictionary<NSString *, NSValue *> *FengSubTStates = nil;
+static NSMutableDictionary<NSString *, NSNumber *> *FengSubInUse = nil;
+static NSMutableArray<NSString *> *FengSubLRU = nil;
+static NSLock *FengSubLock = nil;
+static const NSUInteger FengSubMax = 8;
+
+static void FengSubInitRegistry(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        FengSubTStates = [NSMutableDictionary dictionary];
+        FengSubInUse = [NSMutableDictionary dictionary];
+        FengSubLRU = [NSMutableArray array];
+        FengSubLock = [[NSLock alloc] init];
+    });
+}
+
+// 调用方须持有 GIL 且当前为主解释器线程状态。成功返回子解释器 tstate
+// （已 SaveThread 释放 GIL），失败返回 NULL 且已回到主解释器。
+static PyThreadState *FengCreateSubInterpreter(NSString *bootstrap,
+                                               NSString **failureOut) {
+    PyThreadState *mainTState = PyThreadState_Get();
+    PyThreadState *subTState = Py_NewInterpreter();
+    if (subTState == NULL) {
+        if (failureOut) *failureOut = @"子解释器创建失败（Py_NewInterpreter）";
+        PyThreadState_Swap(mainTState);
+        return NULL;
+    }
+    // 子解释器 os.environ 独立一份：进程级 environ 仍共享，但蜘蛛读的
+    // os.environ 换成本解释器 dict，异源并行注入不串（C getenv 不受影响）。
+    NSString *envIsolation =
+        @"import os as _feng_os\n"
+        @"_feng_os.environ = dict(_feng_os.environ)\n";
+    int rc = PyRun_SimpleString(envIsolation.UTF8String);
+    if (rc == 0) rc = PyRun_SimpleString(bootstrap.UTF8String);
+    if (rc != 0) {
+        if (failureOut) {
+            *failureOut = [NSString stringWithFormat:
+                @"子解释器 bootstrap 失败：%@", FengPythonErrorText()];
+        }
+        Py_EndInterpreter(subTState);
+        PyThreadState_Swap(mainTState);
+        return NULL;
+    }
+    PyEval_SaveThread();  // 释放 GIL，tstate 保留待复用
+    return subTState;
+}
+
+NSString * _Nullable FengPythonCallForModule(NSString *bootstrap,
+                                             NSString *payloadJSON,
+                                             NSString *moduleId,
+                                             NSString * _Nullable * _Nullable error) {
+    if (!FengPythonInitialize(bootstrap)) {
+        if (error) *error = FengPythonInitError;
+        return nil;
+    }
+    FengSubInitRegistry();
+    PyThreadState *tstate = NULL;
+    NSString *createFailure = nil;
+    [FengSubLock lock];
+    NSValue *cached = FengSubTStates[moduleId];
+    if (cached != nil) {
+        tstate = (PyThreadState *)cached.pointerValue;
+        FengSubInUse[moduleId] = @(FengSubInUse[moduleId].integerValue + 1);
+        [FengSubLRU removeObject:moduleId];
+        [FengSubLRU addObject:moduleId];
+    }
+    [FengSubLock unlock];
+    if (tstate == NULL) {
+        PyGILState_STATE gil = PyGILState_Ensure();
+        tstate = FengCreateSubInterpreter(bootstrap, &createFailure);
+        // 创建成功时 GIL 已由 SaveThread 释放；失败时当前是主解释器，
+        // 须 Release 配对 Ensure。两种情况都不能无条件 Release：
+        // 成功路径 GIL 不在本线程，Release 会误放别人的锁。
+        if (tstate == NULL) PyGILState_Release(gil);
+        if (tstate != NULL) {
+            [FengSubLock lock];
+            if (FengSubTStates[moduleId] == nil) {
+                FengSubTStates[moduleId] = [NSValue valueWithPointer:tstate];
+                FengSubInUse[moduleId] = @1;
+                [FengSubLRU addObject:moduleId];
+                // 超上限淘汰最久未用且不在用的子解释器
+                while (FengSubTStates.count > FengSubMax) {
+                    NSString *victim = nil;
+                    for (NSString *candidate in FengSubLRU) {
+                        if (FengSubInUse[candidate].integerValue == 0) {
+                            victim = candidate;
+                            break;
+                        }
+                    }
+                    if (victim == nil) break;
+                    PyThreadState *victimTState =
+                        (PyThreadState *)FengSubTStates[victim].pointerValue;
+                    [FengSubTStates removeObjectForKey:victim];
+                    [FengSubInUse removeObjectForKey:victim];
+                    [FengSubLRU removeObject:victim];
+                    [FengSubLock unlock];
+                    PyEval_RestoreThread(victimTState);
+                    Py_EndInterpreter(victimTState);  // 释放 GIL
+                    [FengSubLock lock];
+                }
+            } else {
+                // 同源 Swift 侧串行，实际不会并发创建；防御性复用已有的，
+                // 多余子解释器直接结束，不泄漏
+                PyThreadState *extra = tstate;
+                tstate = (PyThreadState *)FengSubTStates[moduleId].pointerValue;
+                FengSubInUse[moduleId] = @(FengSubInUse[moduleId].integerValue + 1);
+                [FengSubLock unlock];
+                PyEval_RestoreThread(extra);
+                Py_EndInterpreter(extra);
+                [FengSubLock lock];
+            }
+            [FengSubLock unlock];
+        }
+    }
+    if (tstate == NULL) {
+        // 回退主解释器（显形：error 注明，但结果仍返回）
+        NSString *failure = nil;
+        NSString *result = FengPythonCall(bootstrap, payloadJSON, &failure);
+        if (error) {
+            *error = failure ?: [NSString stringWithFormat:
+                @"子解释器不可用已回退主解释器：%@", createFailure ?: @"未知"];
+        }
+        return result;
+    }
+    PyEval_RestoreThread(tstate);  // 取得共享 GIL
+    NSString *failure = nil;
+    NSString *result = FengPythonCallLocked(payloadJSON, &failure);
+    PyEval_SaveThread();           // 释放 GIL
+    [FengSubLock lock];
+    FengSubInUse[moduleId] = @(MAX(0, FengSubInUse[moduleId].integerValue - 1));
+    [FengSubLock unlock];
     if (error) *error = failure;
     return result;
 }

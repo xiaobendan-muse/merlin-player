@@ -352,7 +352,7 @@ struct AetherTrialView: View {
                             }
                             guard !isLive, dur > 0 else { seekHintText = nil; return }
                             let target = min(max(pos + v.translation.width / 5, 0), dur)
-                            Task { await engine.seek(to: target) }
+                            seekAndResume(target)
                             Task { try? await Task.sleep(nanoseconds: 600_000_000); seekHintText = nil }
                         })
                     .simultaneousGesture(
@@ -442,7 +442,7 @@ struct AetherTrialView: View {
                         }
                         .font(.caption.monospacedDigit()).foregroundStyle(.white.opacity(0.65))
                         if loadElapsed > 15 {
-                            Text("已等待 \(loadElapsed) 秒仍无首帧：源站慢或流形态异常，可切重封装或关闭")
+                            Text("已等待 \(loadElapsed) 秒仍无首帧：源站慢或流形态异常，可切 FSPlayer 或关闭")
                                 .font(.footnote).foregroundStyle(.orange)
                                 .multilineTextAlignment(.center).padding(.horizontal, 32)
                         }
@@ -948,7 +948,7 @@ struct AetherTrialView: View {
             if !isLive {
                 glassButton("gobackward") {
                     pokeControls()
-                    if let engine { let target = max(pos - Double(seekSeconds), 0); Task { await engine.seek(to: target) } }
+                    seekAndResume(max(pos - Double(seekSeconds), 0))
                 }
             }
             Button { togglePlay(); pokeControls() } label: {
@@ -962,7 +962,7 @@ struct AetherTrialView: View {
             if !isLive {
                 glassButton("goforward") {
                     pokeControls()
-                    if let engine { let target = pos + Double(seekSeconds); Task { await engine.seek(to: target) } }
+                    seekAndResume(pos + Double(seekSeconds))
                 }
             }
             if let onNext, !isLive {
@@ -1234,6 +1234,17 @@ struct AetherTrialView: View {
             object: "定时关闭：已暂停播放")
     }
 
+    /// 用户 seek 统一入口：seek 后按 wantsPlayback 恢复播放
+    /// （旧版只有进度条拖动补了恢复，手势/快进/遥控/跳片头 seek 后定住）
+    private func seekAndResume(_ target: Double) {
+        guard let engine else { return }
+        let resume = wantsPlayback
+        Task {
+            await engine.seek(to: target)
+            if resume { engine.play(); playing = true }
+        }
+    }
+
     private func handleRemoteCommand(_ info: [AnyHashable: Any]?) {
         switch info?["command"] as? String {
         case "play": wantsPlayback = true; engine?.play(); playing = true
@@ -1241,9 +1252,9 @@ struct AetherTrialView: View {
         case "toggle":
             if playing { pauseForSleepTimer() }
             else { wantsPlayback = true; engine?.play(); playing = true }
-        case "forward": Task { await engine?.seek(to: pos + 15) }
-        case "backward": Task { await engine?.seek(to: max(0, pos - 15)) }
-        case "seek": Task { await engine?.seek(to: info?["value"] as? Double ?? 0) }
+        case "forward": seekAndResume(pos + 15)
+        case "backward": seekAndResume(max(0, pos - 15))
+        case "seek": seekAndResume(info?["value"] as? Double ?? 0)
         case "next": onNext?()
         case "prev": onPrev?()
         default: break
@@ -1328,7 +1339,7 @@ struct AetherTrialView: View {
                             let introMark = UserDefaults.standard.integer(forKey: "skipIntro." + showKey)
                             if introMark > 0 {
                                 Button("立即跳过片头（跳到 \(introMark / 60):\(String(format: "%02d", introMark % 60))）") {
-                                    Task { await engine?.seek(to: Double(introMark)) }
+                                    seekAndResume(Double(introMark))
                                     closePanel()
                                 }.foregroundStyle(.white)
                             }
@@ -1629,7 +1640,7 @@ struct AetherTrialView: View {
             invalidateLoad()
             engine?.stop()
             failed = true
-            failMsg = "直播播放中断，可重试或手动切 FSPlayer/重封装"
+            failMsg = "直播播放中断，可重试或手动切 FSPlayer/原生"
             return
         }
         invalidateLoad()
@@ -1742,7 +1753,7 @@ struct AetherTrialView: View {
             guard !isLive, dur > 0, let engine else { return }
             let back = PlayerGesturePrefs.doubleTapAction(x: x, width: width) == "seekBack"
             let target = min(max(pos + Double(back ? -seekSeconds : seekSeconds), 0), dur)
-            Task { await engine.seek(to: target) }
+            seekAndResume(target)
             seekHintText = "\(back ? "-" : "+")\(seekSeconds)s  \(fmt(target)) / \(fmt(dur))"
             Task { try? await Task.sleep(nanoseconds: 600_000_000); seekHintText = nil }
         case "fullscreen":
@@ -1845,7 +1856,7 @@ struct AetherTrialView: View {
             }
             if wantsPlayback && engine?.playbackPhase != .playing {
                 failed = true
-                failMsg = "恢复播放失败，可重试或切重封装"
+                failMsg = "恢复播放失败，可重试或切 FSPlayer"
                 playing = false
             }
         }

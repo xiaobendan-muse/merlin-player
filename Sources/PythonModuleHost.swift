@@ -46,20 +46,31 @@ struct ModuleHost {
     }
 }
 
-/// CPython 内嵌宿主：单解释器串行队列，Spider 实例在 Python 侧按模块保留
-/// （init 只跑一次、会话/Cookie 跨入口保留，照 Marco owner 思路的轻量版；
-/// 诚实边界：不是每源独立解释器，硬中断任意 Python 代码做不到，
-/// 超时只放弃等待、队列仍等该调用跑完）。
+/// CPython 内嵌宿主：每源一个子解释器（FengPythonCallForModule）+
+/// 每源一条串行队列，异源并行、一源网络堵死不堵其他源；
+/// Spider 实例在各自子解释器内保留（init 一次、会话跨入口保留）。
+/// 诚实边界：子解释器共享 GIL（own-GIL 下 _ssl/_socket 单相扩展
+/// 无法导入、requests 栈失效），纯 CPU 死循环仍占 GIL；
+/// 硬中断任意 Python 代码做不到，超时只放弃等待。
 final class PythonModuleHost {
     let module: JSModule
     init(module: JSModule) { self.module = module }
 
-    private static let queue = DispatchQueue(label: "feng.python.host")
-    // 熔断：连续超时计数（锁保护）；达阈值后新调用快速失败显形，
-    // 不再往堵死的串行队列里排队。已在跑的 CPython 调用无法硬终止。
+    // 每源一条串行队列：同源保序（会话/Cookie），异源并行进各自子解释器
+    private static let queueLock = NSLock()
+    private static var queues: [String: DispatchQueue] = [:]
+    private static func queue(for moduleId: String) -> DispatchQueue {
+        queueLock.lock(); defer { queueLock.unlock() }
+        if let q = queues[moduleId] { return q }
+        let q = DispatchQueue(label: "feng.python.host.\(moduleId)")
+        queues[moduleId] = q
+        return q
+    }
+    // 熔断按源：连续超时计数+熔断截止（锁保护）。旧版全局熔断误伤健康源、
+    // 成功不清 breakerUntil、排队未执行的无辜调用也计数——三处都改。
     private static let breakerLock = NSLock()
-    private static var consecutiveTimeouts = 0
-    private static var breakerUntil = Date.distantPast
+    private static var timeoutCounts: [String: Int] = [:]
+    private static var breakerUntilByModule: [String: Date] = [:]
     private static var bootstrap: String? = {
         guard let url = Bundle.main.url(forResource: "feng_python_host",
                                         withExtension: "py"),
@@ -244,11 +255,15 @@ final class PythonModuleHost {
             throw JSError.message("Python 调用参数序列化失败")
         }
         let moduleName = module.name
+        let moduleId = module.id
+        // meta/proxy 不受熔断拦（探活与分片拉取不该被业务入口连累）
+        let breakerExempt = entry == "__meta" || entry == "__proxy"
         Self.breakerLock.lock()
-        let breakerOpen = Date() < Self.breakerUntil
+        let breakerOpen = !breakerExempt
+            && Date() < (Self.breakerUntilByModule[moduleId] ?? .distantPast)
         Self.breakerLock.unlock()
         if breakerOpen {
-            throw JSError.message("Python 宿主熔断中（连续超时，解释器可能被某源堵死）；稍后再试，仍不行杀 App 重开")
+            throw JSError.message("Python 源「\(moduleName)」熔断中（本源连续超时）；稍后再试，其他 py 源不受影响")
         }
         return try await withCheckedThrowingContinuation { cont in
             let lock = NSLock()
@@ -260,12 +275,16 @@ final class PythonModuleHost {
                 lock.unlock()
                 cont.resume(with: result)
             }
-            Self.queue.async {
+            var started = false
+            Self.queue(for: moduleId).async {
                 // 排队期间已超时放弃的任务不真执行，防僵尸调用堵队列
-                lock.lock(); let alreadyDone = finished; lock.unlock()
+                lock.lock(); let alreadyDone = finished
+                if !alreadyDone { started = true }
+                lock.unlock()
                 if alreadyDone { return }
                 var error: NSString?
-                let raw = FengPythonCall(bootstrap, payloadJSON, &error)
+                let raw = FengPythonCallForModule(bootstrap, payloadJSON,
+                                                  moduleId, &error)
                 guard let raw else {
                     finish(.failure(JSError.message(
                         "Python 运行时失败：\(error as String? ?? "未知错误")")))
@@ -278,7 +297,12 @@ final class PythonModuleHost {
                     return
                 }
                 if ok {
-                    Self.breakerLock.lock(); Self.consecutiveTimeouts = 0; Self.breakerLock.unlock()
+                    // 成功清本源计数与熔断截止（旧版不清 breakerUntil，
+                    // 健康源恢复后仍被拒满 60 秒）
+                    Self.breakerLock.lock()
+                    Self.timeoutCounts[moduleId] = 0
+                    Self.breakerUntilByModule[moduleId] = nil
+                    Self.breakerLock.unlock()
                     let result = obj["result"] ?? NSNull()
                     if let data = try? JSONSerialization.data(
                             withJSONObject: result, options: [.fragmentsAllowed]),
@@ -295,13 +319,20 @@ final class PythonModuleHost {
                 }
             }
             DispatchQueue.global().asyncAfter(deadline: .now() + timeout) {
-                lock.lock(); let alreadyDone = finished; lock.unlock()
-                if !alreadyDone {
+                lock.lock(); let alreadyDone = finished
+                let didStart = started
+                lock.unlock()
+                // 只数真正执行中超时：排队未跑的无辜调用不计数；
+                // meta/proxy 超时不进熔断账
+                if !alreadyDone && didStart && !breakerExempt {
                     Self.breakerLock.lock()
-                    Self.consecutiveTimeouts += 1
-                    if Self.consecutiveTimeouts >= 3 {
-                        Self.breakerUntil = Date().addingTimeInterval(60)
-                        Self.consecutiveTimeouts = 0
+                    let count = (Self.timeoutCounts[moduleId] ?? 0) + 1
+                    if count >= 3 {
+                        Self.breakerUntilByModule[moduleId] =
+                            Date().addingTimeInterval(60)
+                        Self.timeoutCounts[moduleId] = 0
+                    } else {
+                        Self.timeoutCounts[moduleId] = count
                     }
                     Self.breakerLock.unlock()
                 }

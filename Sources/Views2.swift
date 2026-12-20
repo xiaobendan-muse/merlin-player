@@ -27,6 +27,7 @@ extension View {
 // MARK: - 设置键
 enum SettingsKey {
     static let tmdbKey = "settings.tmdbKey"
+    static let danmakuBase = "settings.danmakuBase"
     static let defaultRate = "settings.defaultRate"
     static let aspectFill = "settings.aspectFill"
     static let rememberProgress = "settings.rememberProgress"
@@ -600,10 +601,18 @@ enum QualityBucket {
             t.range(of: "(?<![a-z0-9])" + p + "(?![a-z0-9])",
                     options: .regularExpression) != nil
         }
-        if tok("4k") || tok("2160p?") || tok("uhd") { return "4K" }
-        if tok("1080p?") || t.contains("蓝光") || t.contains("原盘")
+        // 4K60/1080p60 帧率后缀、3840x2160 等分辨率写法都要认
+        func res(_ p: String) -> Bool {
+            t.range(of: "(?<![a-z0-9])" + p + "(?![a-z])",
+                    options: .regularExpression) != nil
+        }
+        if res("4k") || res("2160p?") || tok("uhd")
+            || t.contains("3840x2160") || t.contains("3840×2160") { return "4K" }
+        if res("1080p?") || t.contains("1920x1080") || t.contains("1920×1080")
+            || t.contains("蓝光") || t.contains("原盘")
             || t.contains("超清") || t.contains("超高清") { return "1080P" }
-        if tok("720p?") || t.contains("高清") { return "720P" }
+        if res("720p?") || t.contains("1280x720") || t.contains("1280×720")
+            || t.contains("高清") { return "720P" }
         return "其他"
     }
     static let order = ["4K", "1080P", "720P", "其他"]
@@ -904,8 +913,20 @@ struct DetailResourceCard: View {
     }
     // 线路名去重：subtitle/detail/title 段落重复只显一遍
     // （如 subtitle=无广①、detail=无广① · 第01集 → detail 只剩第01集）
+    // 徽章已表达的分辨率不在 subtitle/detail 文字里重复（跨字段双 4K）
+    private func stripBadgeTokens(_ text: String) -> String {
+        var out = text
+        for badge in formatBadges where ["4K", "1080P", "720P"].contains(badge) {
+            out = out.replacingOccurrences(
+                of: "(?i)(?<![A-Za-z0-9])" + badge + "(?![A-Za-z])",
+                with: "", options: .regularExpression)
+        }
+        return out.replacingOccurrences(of: "\s{2,}", with: " ",
+                                        options: .regularExpression)
+            .trimmingCharacters(in: .whitespaces)
+    }
     private var cleanSubtitle: String {
-        subtitle == title ? "" : subtitle
+        subtitle == title ? "" : stripBadgeTokens(subtitle)
     }
     private var cleanDetail: String {
         let seen: Set<String> = [title, subtitle]
@@ -914,7 +935,7 @@ struct DetailResourceCard: View {
             .filter { !$0.isEmpty && !seen.contains($0) }
         var uniq: [String] = []
         for part in parts where !uniq.contains(part) { uniq.append(part) }
-        return uniq.joined(separator: " · ")
+        return stripBadgeTokens(uniq.joined(separator: " · "))
     }
     // 徽章分色（照 Marco）：分辨率蓝、动态范围紫、编码青、音轨橙
     private func badgeColor(_ badge: String) -> Color {
@@ -5500,7 +5521,7 @@ struct GlobalSearchView: View {
             .navigationTitle(embedded ? "搜索" : "全局搜索")
             .navigationBarTitleDisplayMode(.inline)
             .navigationBarBackButtonHidden(true)
-            .onAppear { searchFocused = true }
+            .onAppear { if !embedded { searchFocused = true } }
             .toolbar {
                 if !embedded {
                     ToolbarItem(placement: .cancellationAction) {

@@ -2044,135 +2044,7 @@ struct DanmakuPanel: View {
                         Image(systemName: "xmark.circle.fill").foregroundStyle(.white.opacity(0.8))
                     }
                 }
-                ScrollView {
-                    VStack(alignment:.leading, spacing: 12) {
-                        Toggle("弹幕开关", isOn: $controller.isOn).foregroundStyle(.white)
-                        Text("当前 \(controller.items.count) 条 · \(controller.sourceText)")
-                        .font(.caption).foregroundStyle(.white.opacity(0.7))
-                        Text(controller.isLoading ? "匹配中…" : controller.statusText)
-                        .font(.caption).foregroundStyle(.white.opacity(0.7))
-                        if let msg = controller.panelMessage {
-                            Text(msg).font(.caption).foregroundStyle(.orange)
-                        }
-                        HStack {
-                            Text("字号").foregroundStyle(.white)
-                            Slider(value: $controller.fontSize, in: 11...24, step: 1)
-                            Text("\(Int(controller.fontSize))").foregroundStyle(.white)
-                            .font(.caption.monospacedDigit())
-                        }
-                        HStack {
-                            Text("不透明度").foregroundStyle(.white)
-                            Slider(value: $controller.opacity, in: 0.3...1, step: 0.05)
-                            Text("\(Int((controller.opacity * 100).rounded()))%").foregroundStyle(.white)
-                            .font(.caption.monospacedDigit())
-                        }
-                        pickerRow("密度", selection: $controller.density,
-                        labels: ["低", "中", "高", "不限"])
-                        pickerRow("速度", selection: speedBinding,
-                        labels: ["0.5×", "0.75×", "1×", "1.25×", "1.5×"])
-                        pickerRow("区域", selection: $controller.area,
-                        labels: ["全屏", "上半", "上1/3"])
-                        Toggle("顶部/底部固定弹幕", isOn: $controller.fixedOn)
-                        .foregroundStyle(.white)
-                        Toggle("固定弹幕转滚动", isOn: $controller.fixedToScroll)
-                        .foregroundStyle(.white)
-                        sliderRow("延迟显示", value: $controller.delaySeconds,
-                                  range: -10...10, step: 0.5,
-                                  text: String(format: "%.1f秒", controller.delaySeconds))
-                        pickerRow("行数", selection: $controller.laneMode,
-                        labels: ["自动", "手动"])
-                        if controller.laneMode == 1 {
-                            sliderRow("弹幕行数",
-                                      value: Binding(
-                                        get: { Double(controller.laneCountManual) },
-                                        set: { controller.laneCountManual = Int($0) }),
-                                      range: 1...20, step: 1,
-                                      text: "\(controller.laneCountManual)")
-                        }
-                        sliderRow("行间距", value: $controller.laneSpacing,
-                                  range: 0...20, step: 1,
-                                  text: "\(Int(controller.laneSpacing))")
-                        sliderRow("基础速度", value: $controller.speed,
-                                  range: 0.5...2, step: 0.05,
-                                  text: String(format: "%.2f×", controller.speed))
-                        HStack(spacing: 8) {
-                            Text("字体").foregroundStyle(.white)
-                            ScrollView(.horizontal, showsIndicators: false) {
-                                HStack(spacing: 6) {
-                                    ForEach(FontLibraryStore.shared.allChoices,
-                                            id: \.0) { choice in
-                                        Button(choice.1) {
-                                            controller.fontName = choice.0
-                                        }
-                                        .font(.caption.bold())
-                                        .foregroundStyle(.white)
-                                        .padding(.horizontal, 10).padding(.vertical, 6)
-                                        .background(controller.fontName == choice.0
-                                        ? Theme.accent : Color.white.opacity(0.12),
-                                        in: Capsule())
-                                    }
-                                }
-                                .horizontalScrollSnapLayout()
-                            }
-                            .horizontalScrollSnap()
-                        }
-                        Toggle("粗体", isOn: $controller.bold)
-                        .foregroundStyle(.white)
-                        pickerRow("预设", selection: $controller.preset,
-                        labels: ["默认", "描边", "阴影"])
-                        if controller.preset == 1 {
-                            sliderRow("描边大小", value: $controller.strokeSize,
-                                      range: 0...4, step: 0.5,
-                                      text: String(format: "%.1f", controller.strokeSize))
-                            colorRow("描边颜色", selection: $controller.strokeColor)
-                        }
-                        if controller.preset == 2 {
-                            sliderRow("阴影位置", value: $controller.shadowOffset,
-                                      range: 0...6, step: 0.5,
-                                      text: String(format: "%.1f", controller.shadowOffset))
-                            sliderRow("阴影大小", value: $controller.shadowSize,
-                                      range: 0...8, step: 0.5,
-                                      text: String(format: "%.1f", controller.shadowSize))
-                            colorRow("阴影颜色", selection: $controller.shadowColor)
-                        }
-                        Button("重置弹幕设置") { controller.resetDisplaySettings() }
-                        .foregroundStyle(.orange)
-                        TextField("过滤关键词（逗号分隔）", text: $controller.filter)
-                        .textFieldStyle(.roundedBorder)
-                        Divider().overlay(Color.white.opacity(0.2))
-                        HStack {
-                            TextField("搜索弹幕（剧名）", text: $keyword)
-                            .textFieldStyle(.roundedBorder)
-                            Button(controller.searching ? "搜索中" : "搜索") {
-                                controller.search(keyword: keyword)
-                            }
-                            .foregroundStyle(.white)
-                            .disabled(controller.searching)
-                        }
-                        if controller.searching { ProgressView().tint(.white)}
-                        if controller.searchResults.isEmpty {
-                            ForEach(controller.candidates) { anime in
-                                animeRow(anime)
-                            }
-                        }
-                        ForEach(controller.searchResults) { anime in
-                            animeRow(anime)
-                        }
-                        if controller.searchDone, controller.searchResults.isEmpty,
-                        controller.candidates.isEmpty {
-                            Text("无结果时检查猫源弹幕源配置；也可用下方导入地址。")
-                            .font(.caption).foregroundStyle(.white.opacity(0.6))
-                        }
-                        Button("重新匹配") { controller.rematch()}
-                        .foregroundStyle(.white)
-                        Divider().overlay(Color.white.opacity(0.2))
-                        TextField("导入弹幕地址（XML/JSON）", text: $importText)
-                        .textFieldStyle(.roundedBorder)
-                        .textInputAutocapitalization(.never).autocorrectionDisabled()
-                        Button("导入弹幕") { controller.importURL(importText)}
-                        .foregroundStyle(.white)
-                    }
-                }
+                panelScroll
             }
             .padding(18)
             .frame(width: min(320, UIScreen.main.bounds.width - 48))
@@ -2182,6 +2054,138 @@ struct DanmakuPanel: View {
         .transition(.move(edge:.trailing).combined(with:.opacity))
         .onAppear {
             if keyword.isEmpty { keyword = DanmakuTitle.searchKeyword(controller.queryTitle)}
+        }
+    }
+
+    private var panelScroll: some View {
+        ScrollView {
+            VStack(alignment:.leading, spacing: 12) {
+                Toggle("弹幕开关", isOn: $controller.isOn).foregroundStyle(.white)
+                Text("当前 \(controller.items.count) 条 · \(controller.sourceText)")
+                .font(.caption).foregroundStyle(.white.opacity(0.7))
+                Text(controller.isLoading ? "匹配中…" : controller.statusText)
+                .font(.caption).foregroundStyle(.white.opacity(0.7))
+                if let msg = controller.panelMessage {
+                    Text(msg).font(.caption).foregroundStyle(.orange)
+                }
+                HStack {
+                    Text("字号").foregroundStyle(.white)
+                    Slider(value: $controller.fontSize, in: 11...24, step: 1)
+                    Text("\(Int(controller.fontSize))").foregroundStyle(.white)
+                    .font(.caption.monospacedDigit())
+                }
+                HStack {
+                    Text("不透明度").foregroundStyle(.white)
+                    Slider(value: $controller.opacity, in: 0.3...1, step: 0.05)
+                    Text("\(Int((controller.opacity * 100).rounded()))%").foregroundStyle(.white)
+                    .font(.caption.monospacedDigit())
+                }
+                pickerRow("密度", selection: $controller.density,
+                labels: ["低", "中", "高", "不限"])
+                pickerRow("速度", selection: speedBinding,
+                labels: ["0.5×", "0.75×", "1×", "1.25×", "1.5×"])
+                pickerRow("区域", selection: $controller.area,
+                labels: ["全屏", "上半", "上1/3"])
+                Toggle("顶部/底部固定弹幕", isOn: $controller.fixedOn)
+                .foregroundStyle(.white)
+                Toggle("固定弹幕转滚动", isOn: $controller.fixedToScroll)
+                .foregroundStyle(.white)
+                sliderRow("延迟显示", value: $controller.delaySeconds,
+                          range: -10...10, step: 0.5,
+                          text: String(format: "%.1f秒", controller.delaySeconds))
+                pickerRow("行数", selection: $controller.laneMode,
+                labels: ["自动", "手动"])
+                if controller.laneMode == 1 {
+                    sliderRow("弹幕行数",
+                              value: Binding(
+                                get: { Double(controller.laneCountManual) },
+                                set: { controller.laneCountManual = Int($0) }),
+                              range: 1...20, step: 1,
+                              text: "\(controller.laneCountManual)")
+                }
+                sliderRow("行间距", value: $controller.laneSpacing,
+                          range: 0...20, step: 1,
+                          text: "\(Int(controller.laneSpacing))")
+                sliderRow("基础速度", value: $controller.speed,
+                          range: 0.5...2, step: 0.05,
+                          text: String(format: "%.2f×", controller.speed))
+                HStack(spacing: 8) {
+                    Text("字体").foregroundStyle(.white)
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(FontLibraryStore.shared.allChoices,
+                                    id: \.0) { choice in
+                                Button(choice.1) {
+                                    controller.fontName = choice.0
+                                }
+                                .font(.caption.bold())
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 10).padding(.vertical, 6)
+                                .background(controller.fontName == choice.0
+                                ? Theme.accent : Color.white.opacity(0.12),
+                                in: Capsule())
+                            }
+                        }
+                        .horizontalScrollSnapLayout()
+                    }
+                    .horizontalScrollSnap()
+                }
+                Toggle("粗体", isOn: $controller.bold)
+                .foregroundStyle(.white)
+                pickerRow("预设", selection: $controller.preset,
+                labels: ["默认", "描边", "阴影"])
+                if controller.preset == 1 {
+                    sliderRow("描边大小", value: $controller.strokeSize,
+                              range: 0...4, step: 0.5,
+                              text: String(format: "%.1f", controller.strokeSize))
+                    colorRow("描边颜色", selection: $controller.strokeColor)
+                }
+                if controller.preset == 2 {
+                    sliderRow("阴影位置", value: $controller.shadowOffset,
+                              range: 0...6, step: 0.5,
+                              text: String(format: "%.1f", controller.shadowOffset))
+                    sliderRow("阴影大小", value: $controller.shadowSize,
+                              range: 0...8, step: 0.5,
+                              text: String(format: "%.1f", controller.shadowSize))
+                    colorRow("阴影颜色", selection: $controller.shadowColor)
+                }
+                Button("重置弹幕设置") { controller.resetDisplaySettings() }
+                .foregroundStyle(.orange)
+                TextField("过滤关键词（逗号分隔）", text: $controller.filter)
+                .textFieldStyle(.roundedBorder)
+                Divider().overlay(Color.white.opacity(0.2))
+                HStack {
+                    TextField("搜索弹幕（剧名）", text: $keyword)
+                    .textFieldStyle(.roundedBorder)
+                    Button(controller.searching ? "搜索中" : "搜索") {
+                        controller.search(keyword: keyword)
+                    }
+                    .foregroundStyle(.white)
+                    .disabled(controller.searching)
+                }
+                if controller.searching { ProgressView().tint(.white)}
+                if controller.searchResults.isEmpty {
+                    ForEach(controller.candidates) { anime in
+                        animeRow(anime)
+                    }
+                }
+                ForEach(controller.searchResults) { anime in
+                    animeRow(anime)
+                }
+                if controller.searchDone, controller.searchResults.isEmpty,
+                controller.candidates.isEmpty {
+                    Text("无结果时检查猫源弹幕源配置；也可用下方导入地址。")
+                    .font(.caption).foregroundStyle(.white.opacity(0.6))
+                }
+                Button("重新匹配") { controller.rematch()}
+                .foregroundStyle(.white)
+                Divider().overlay(Color.white.opacity(0.2))
+                TextField("导入弹幕地址（XML/JSON）", text: $importText)
+                .textFieldStyle(.roundedBorder)
+                .textInputAutocapitalization(.never).autocorrectionDisabled()
+                Button("导入弹幕") { controller.importURL(importText)}
+                .foregroundStyle(.white)
+            }
         }
     }
 
@@ -2261,5 +2265,15 @@ struct DanmakuPanel: View {
             ? Theme.accent : Color.white.opacity(0.12),
             in: RoundedRectangle(cornerRadius: Theme.Radius.m))
         }
+    }
+}
+
+extension View {
+    // 横向 chips 滚动吸附（朋友原版面板依赖，iOS 17 scrollTarget）
+    func horizontalScrollSnap() -> some View {
+        scrollTargetBehavior(.viewAligned)
+    }
+    func horizontalScrollSnapLayout() -> some View {
+        scrollTargetLayout()
     }
 }
