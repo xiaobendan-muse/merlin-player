@@ -145,7 +145,8 @@ final class NativePlayerCoordinator: NSObject, ObservableObject, AVPictureInPict
         failureFired = false
         pendingStartAt = startAt
         errorText = nil
-        currentTime = 0
+        // 进度显示先种子续播位，不闪 0:00（照映匣起播先定位）
+        currentTime = startAt > 5 ? Int(startAt) : 0
         totalTime = knownDuration > 0 ? Int(knownDuration) : 0
         naturalSize = .zero
         let asset: AVURLAsset
@@ -220,7 +221,15 @@ final class NativePlayerCoordinator: NSObject, ObservableObject, AVPictureInPict
                 Task { @MainActor in self?.updateTimes() }
             }
         }
-        play()
+        // 有续播点：先定位再出声（旧版立即 play，0 秒先播一点再跳续播位）；
+        // applyPendingStartAt 在 ready/updateTimes 里 seek 落地后才 play。
+        // 无续播点正常从 0 起播。
+        if pendingStartAt > 5 {
+            isPaused = true
+            applyPendingStartAt()
+        } else {
+            play()
+        }
     }
 
     // 已产出可 seek 末端（EVENT 清单随产出增长）；规矩 VOD 回总时长，
@@ -248,11 +257,26 @@ final class NativePlayerCoordinator: NSObject, ObservableObject, AVPictureInPict
     // updateTimes 每 0.5 秒重试，追上才 seek 并清。
     private func applyPendingStartAt() {
         guard pendingStartAt > 5, player.currentItem != nil else { return }
+        let total = player.currentItem?.duration.seconds ?? 0
+        // 续播点接近结尾不误跳：放弃定位正常起播
+        if total.isFinite, total > 0, pendingStartAt >= total - 10 {
+            pendingStartAt = 0
+            if wantsPlayback { play() }
+            return
+        }
         let end = seekableEnd
         if end > 0 && pendingStartAt > max(0, end - 1) { return }
         let target = pendingStartAt
         pendingStartAt = 0
-        seek(time: target)
+        // seek 完成才 play，定位前不出 0 秒画面/声音
+        player.seek(to: CMTime(seconds: target, preferredTimescale: 600),
+                    toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.wantsPlayback else { return }
+                self.currentTime = Int(target)
+                self.play()
+            }
+        }
     }
 
     private func refreshTotalTime() {

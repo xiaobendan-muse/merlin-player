@@ -600,7 +600,9 @@ struct AetherTrialView: View {
                     if isReady && !scrubbing {
                         // 节流：值没变不写 @State（暂停/缓冲时免 2fps 空转重绘）；
                         // onTime 只在整秒变化时回调（宿主弹幕/进度本就按秒用）
-                        if abs(engine.currentTime - pos) > 0.01 { pos = engine.currentTime }
+                        if didStart || startAt <= 5 {
+                            if abs(engine.currentTime - pos) > 0.01 { pos = engine.currentTime }
+                        }
                         if abs(engine.sourceTime - cueTime) > 0.01 { cueTime = engine.sourceTime }
                         if abs(engine.duration - dur) > 0.01 { dur = engine.duration }
                         if Int(pos) != lastSentSecond { lastSentSecond = Int(pos); onTime?(pos) }
@@ -610,6 +612,11 @@ struct AetherTrialView: View {
                             reportedVideoSize = true
                             videoSize = size
                             onVideoSize?(size)
+                        }
+                        if !didStart && dur == 0 && loadElapsed > 15 && wantsPlayback {
+                            // 时长久探不到：放弃先定位，正常起播不困死黑屏
+                            didStart = true
+                            engine.play(); playing = true
                         }
                         if !didStart && dur > 0 {
                             // 干扰重建续播位置优先于初始 startAt（同 URL 才认，防切集串位）
@@ -622,6 +629,7 @@ struct AetherTrialView: View {
                                     didStart = true
                                     resumeStartAt = 0
                                     resumeURL = nil
+                                    if wantsPlayback { engine.play(); playing = true }
                                 } else {
                                     await engine.seek(to: effectiveStart)
                                 }
@@ -629,6 +637,7 @@ struct AetherTrialView: View {
                                 didStart = true
                                 resumeStartAt = 0
                                 resumeURL = nil
+                                if wantsPlayback && !playing { engine.play(); playing = true }
                             }
                         }
                         if !didSkipOutro && !didEnd && skipOutro > 0 && dur > skipOutro + 30 && pos > 5 && pos >= dur - skipOutro {
@@ -1406,7 +1415,14 @@ struct AetherTrialView: View {
             guard gen == loadGeneration, loadingURL == url else { return }
             readyURL = url
             engine.setRate(rate)
-            engine.play()
+            // 有续播点先定位再出声：pollLoop seek 落地后才 play，
+            // 旧版这里立即 play，0 秒先播一点再跳（大老板截图 0:00→0:51）
+            let resumeTarget = (resumeURL == url && resumeStartAt > 5) ? resumeStartAt : startAt
+            if isLive || resumeTarget <= 5 {
+                engine.play()
+            } else {
+                playing = false
+            }
             applyGravity()
             applyRemoteBuffer(engine)
         } catch {
@@ -1508,7 +1524,7 @@ struct AetherTrialView: View {
         showSpeed = false
         panel = nil
         scrubTime = nil
-        pos = 0
+        pos = startAt > 5 ? startAt : 0
         dur = 0
         scrubbing = false
         loadStart = Date()

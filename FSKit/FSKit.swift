@@ -288,7 +288,7 @@ private struct FSPlayerTrialView: View {
     }
 
     private func surfaceLayer(width: CGFloat, height: CGFloat) -> some View {
-        FSPlayerSurface(holder: holder, url: url, headers: headers, isLive: isLive)
+        FSPlayerSurface(holder: holder, url: url, headers: headers, isLive: isLive, startAt: startAt)
             .id(reloadTick)
             .frame(width: PictureMode.box(container: CGSize(width: width, height: height),
                                            fill: fillMode, aspect: aspectMode).width,
@@ -1113,6 +1113,12 @@ private struct FSPlayerTrialView: View {
             if abs(p.currentPlaybackTime - target) <= 2 {
                 didSeekStart = true
                 retryResumeAt = 0
+                if wantsPlayback { p.play(); playing = true; onPlayingChange(true) }
+            } else if dur > 0 && target >= dur - 10 {
+                // 续播点接近结尾不误跳：放弃定位正常起播
+                didSeekStart = true
+                retryResumeAt = 0
+                if wantsPlayback { p.play(); playing = true; onPlayingChange(true) }
             } else {
                 p.currentPlaybackTime = target
             }
@@ -1346,7 +1352,12 @@ private struct FSPlayerTrialView: View {
             var d = p.duration
             if d > 36_000 { d /= 1000 }
             if d > 0 { dur = d }
-            if !scrubbing { pos = p.currentPlaybackTime }
+            if !scrubbing {
+                // 未定位完成前进度显示保持续播位，不闪 0:00
+                let seekTarget = retryResumeAt > 5 ? retryResumeAt : startAt
+                pos = (!didSeekStart && !isLive && seekTarget > 5)
+                    ? seekTarget : p.currentPlaybackTime
+            }
             let nowPlaying = p.isPlaying()
             if nowPlaying != playing {
                 playing = nowPlaying
@@ -1395,6 +1406,7 @@ private struct FSPlayerSurface: UIViewRepresentable {
     let url: URL
     let headers: [String: String]
     let isLive: Bool
+    var startAt: Double = 0
 
     func makeUIView(context: Context) -> UIView {
         let container = UIView()
@@ -1433,7 +1445,8 @@ private struct FSPlayerSurface: UIViewRepresentable {
                 videoView.bottomAnchor.constraint(equalTo: container.bottomAnchor)
             ])
         }
-        player.shouldAutoplay = true
+        // 有续播点先定位再出声：关 autoplay，seekStartIfNeeded 落地后 play
+        player.shouldAutoplay = isLive || startAt <= 5
         // autoResumeOnForeground 头文件协议有声明但 Swift 导入不存在（CI 实锤），删之；回前台续播走宿主中断恢复链
         player.prepareToPlay()
         return container
