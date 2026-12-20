@@ -421,7 +421,7 @@ private struct FSPlayerTrialView: View {
                 }
                 .foregroundStyle(.white)
                 .padding(.horizontal, 16).padding(.vertical, 10)
-                .background(.ultraThinMaterial, in: Capsule())
+                .background(Color.black.opacity(0.22), in: Capsule())
             }
         }
         .zIndex(2)
@@ -560,7 +560,7 @@ private struct FSPlayerTrialView: View {
                     if let info = infoText {
                         Text(info).font(.caption2.monospacedDigit()).lineLimit(1).fixedSize()
                             .padding(.horizontal, 10).padding(.vertical, 5)
-                            .background(.ultraThinMaterial, in: Capsule())
+                            .background(Color.black.opacity(0.22), in: Capsule())
                             .foregroundStyle(.white)
                     }
                     Text(clockText).font(.subheadline.monospacedDigit())
@@ -715,7 +715,7 @@ private struct FSPlayerTrialView: View {
                             .foregroundStyle(.white).lineLimit(1).minimumScaleFactor(0.8)
                             .padding(.horizontal, 10).padding(.vertical, 6)
                             .frame(width: 140)
-                            .background(.regularMaterial, in: Capsule())
+                            .background(Color.black.opacity(0.22), in: Capsule())
                             .offset(x: min(max(knobX - 70, 0), max(0, geo.size.width - 140)), y: -30)
                     }
                 }
@@ -733,7 +733,7 @@ private struct FSPlayerTrialView: View {
             Text(dur > 0 ? "\(fmt(scrubTime ?? pos)) / \(fmt(dur))" : "--:-- / --:--")
                 .font(.footnote.monospacedDigit()).foregroundStyle(.white)
                 .padding(.horizontal, 10).padding(.vertical, 5)
-                .background(.ultraThinMaterial, in: Capsule())
+                .background(Color.black.opacity(0.22), in: Capsule())
             Spacer()
             if !isLive {
                 Button { pokeControls(); setSpeed(!showSpeed) } label: {
@@ -1031,7 +1031,7 @@ private struct FSPlayerTrialView: View {
         Text(text).font(.footnote.bold()).foregroundStyle(.white).lineLimit(1).fixedSize()
             .padding(.horizontal, 10).padding(.vertical, 5)
             .frame(minHeight: 30)
-            .background(.ultraThinMaterial, in: Capsule())
+            .background(Color.black.opacity(0.22), in: Capsule())
             .overlay(Capsule().stroke(.white.opacity(0.25), lineWidth: 0.5))
             .contentShape(Rectangle())
     }
