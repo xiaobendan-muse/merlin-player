@@ -5289,10 +5289,8 @@ struct AddCatView: View {
             .navigationTitle("猫源")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                if !embedded {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button("关闭") { dismiss() }
-                    }
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭") { dismiss() }
                 }
             }
             .fullScreenCover(isPresented: $showConfig) {
@@ -5504,8 +5502,10 @@ struct GlobalSearchView: View {
             .navigationBarBackButtonHidden(true)
             .onAppear { searchFocused = true }
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("关闭") { dismiss() }
+                if !embedded {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("关闭") { dismiss() }
+                    }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
