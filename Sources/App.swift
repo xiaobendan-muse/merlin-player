@@ -658,7 +658,7 @@ struct ModuleHomeView: View {
                                 }
                             }
                         }
-                        .padding(.horizontal, 16).padding(.vertical, 10)
+                        .padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 4)
                     }
                     .background(Theme.card)
                     }
@@ -680,7 +680,7 @@ struct ModuleHomeView: View {
                                     }
                                 }
                             }
-                            .padding(.horizontal, 16).padding(.bottom, 10)
+                            .padding(.horizontal, 16).padding(.bottom, 4)
                         }
                         .background(Theme.card)
                     }
@@ -718,7 +718,7 @@ struct ModuleHomeView: View {
                                 }
                             }
                         }
-                        .padding(.horizontal, 16).padding(.bottom, 10)
+                        .padding(.horizontal, 16).padding(.bottom, 4)
                             }
                         }
                         .background(Theme.card)
@@ -788,7 +788,7 @@ struct ModuleHomeView: View {
                                             }.padding(.horizontal, 16)
                                         }
                                     }
-                                    .padding(.top, 12)
+                                    .padding(.top, 4)
                                 }
                             }
                         }
@@ -799,7 +799,7 @@ struct ModuleHomeView: View {
                                 Text("\(items.count)").font(.subheadline).foregroundStyle(.secondary)
                                 Spacer()
                             }
-                            .padding(.horizontal, 16).padding(.top, 12)
+                            .padding(.horizontal, 16).padding(.top, 4)
                         }
                         LazyVGrid(columns: [GridItem(.flexible(), spacing: 12),
                                             GridItem(.flexible(), spacing: 12),
@@ -817,7 +817,7 @@ struct ModuleHomeView: View {
                                 }
                             }
                         }
-                        .padding(16)
+                        .padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 16)
                         if loading { ProgressView().padding(.bottom, 20) }
                         else if hasMore {
                             // 页脚兜底：自动触发失效时用户可手动续拉，不停在第一页；
