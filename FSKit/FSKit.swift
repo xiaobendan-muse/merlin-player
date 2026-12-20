@@ -248,7 +248,7 @@ private struct FSPlayerTrialView: View {
                     GestureLockOverlay { gestureLocked = false; showControls = true; scheduleHide() }
                         .zIndex(30)
                 }
-                if let panel { panelView(panel, width: geo.size.width).offset(y: inline && panel == "episodes" ? 330 : 0) // 内嵌选集下沉详情区 }
+                if let panel { panelView(panel, width: geo.size.width).offset(y: inline && panel == "episodes" ? 330 : 0) } // 内嵌选集下沉详情区
                 if showSpeed && showControls { speedLayer(geo: geo) }
             }
             .animation(FSTheme.Motion.base, value: showControls)
