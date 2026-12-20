@@ -285,6 +285,8 @@ final class PythonModuleHost {
                 var error: NSString?
                 let raw = FengPythonCallForModule(bootstrap, payloadJSON,
                                                   moduleId, &error)
+                // 回退主解释器等显形信息不许吞：成功也留日志
+                if let error, raw != nil { NSLog("[PythonHost] %@", error as String) }
                 guard let raw else {
                     finish(.failure(JSError.message(
                         "Python 运行时失败：\(error as String? ?? "未知错误")")))

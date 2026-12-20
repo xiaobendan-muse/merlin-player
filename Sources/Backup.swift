@@ -69,7 +69,7 @@ enum BackupService {
                 // 朋友原版细节：默认（不含敏感）导出时订阅 URL 去 query/
                 // fragment/user/password，防 token 查询串随备份外泄；
                 // 勾选含敏感才保留完整地址。模块内 subscriptionURL 同理。
-                backup.files[name] = includeSensitive ? text : Self.stripURLSecrets(text)
+                backup.files[name] = includeSensitive ? text : Self.stripURLSecrets(text, fileName: name)
             }
         }
         let all = UserDefaults.standard.dictionaryRepresentation()
@@ -80,7 +80,9 @@ enum BackupService {
             // F-08：默认不带敏感项（环境变量/Cookie/TMDB Key/模块配置凭据）
             if !includeSensitive,
                key.hasPrefix("env.custom.") || key.hasPrefix("cookie.")
-               || key == "settings.tmdbKey" { continue }
+               || key.hasPrefix("moduleConfig.")
+               || key == "settings.tmdbKey" || key == "settings.danmakuBase"
+               || key == "catBase" { continue }
             if let data = try? PropertyListSerialization.data(
                 fromPropertyList: value, format: .binary, options: 0) {
                 backup.defaults[key] = data.base64EncodedString()
@@ -103,25 +105,30 @@ enum BackupService {
         return backup
     }
 
-    /// 把 JSON 文本里所有 http(s) URL 的 query/fragment/账号密码剥掉
-    static func stripURLSecrets(_ text: String) -> String {
-        guard let re = try? NSRegularExpression(
-            pattern: #"https?:(?:\\/|/)[^\s"']+"#) else { return text }
-        var out = text
-        let matches = re.matches(in: text, range: NSRange(text.startIndex..., in: text))
-        for m in matches.reversed() {
-            guard let r = Range(m.range, in: text) else { continue }
-            let raw = String(text[r]).replacingOccurrences(of: "\\/", with: "/")
-            guard var c = URLComponents(string: raw),
+    /// 字段级剥订阅 URL 密钥（2号复核 P0）：只动 subscriptions.json 的
+    /// url 与 modules.json 的 subscriptionURL 字段，绝不全文正则——模块
+    /// code 字符串里的 URL 被剥会吞转义引号、JSON 提前终止、恢复全丢。
+    /// 解析失败原样返回（宁可不剥，不许剥坏）。
+    static func stripURLSecrets(_ text: String, fileName: String) -> String {
+        let field: String
+        switch fileName {
+        case "subscriptions.json": field = "url"
+        case "modules.json": field = "subscriptionURL"
+        default: return text
+        }
+        guard let obj = try? JSONSerialization.jsonObject(with: Data(text.utf8)),
+              var list = obj as? [[String: Any]] else { return text }
+        for i in list.indices {
+            guard let raw = list[i][field] as? String,
+                  var c = URLComponents(string: raw),
                   c.query != nil || c.fragment != nil || c.user != nil || c.password != nil
             else { continue }
             c.query = nil; c.fragment = nil; c.user = nil; c.password = nil
-            if let clean = c.string {
-                let wasEscaped = String(text[r]).contains("\\/")
-                out.replaceSubrange(Range(m.range, in: out)!,
-                                    with: wasEscaped ? clean.replacingOccurrences(of: "/", with: "\\/") : clean)
-            }
+            if let clean = c.string { list[i][field] = clean }
         }
+        guard let data = try? JSONSerialization.data(
+                withJSONObject: list, options: [.sortedKeys]),
+              let out = String(data: data, encoding: .utf8) else { return text }
         return out
     }
 

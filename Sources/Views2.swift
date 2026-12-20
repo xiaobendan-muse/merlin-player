@@ -3,6 +3,7 @@ import AetherKit
 import FSKit
 import WebKit
 import MediaPlayer
+import UniformTypeIdentifiers
 
 // 详情页右滑返回兜底：系统边缘手势会被 ScrollView 吃掉时，左边缘右滑手动 dismiss
 struct EdgeSwipeBack: ViewModifier {
@@ -603,15 +604,18 @@ enum QualityBucket {
         }
         // 4K60/1080p60 帧率后缀、3840x2160 等分辨率写法都要认
         func res(_ p: String) -> Bool {
-            t.range(of: "(?<![a-z0-9])" + p + "(?![a-z])",
+            // 后缀只许帧率档（4k60/1080p60）或编码紧跟（4KHEVC）；
+            // 216060 这类裸数字拼接不认，防误判
+            t.range(of: "(?<![a-z0-9])" + p
+                    + "(?=(24|25|30|48|50|60|120)(?![0-9])|hevc|h265|h\\.265|x265|av1|(?![a-z0-9]))",
                     options: .regularExpression) != nil
         }
-        if res("4k") || res("2160p?") || tok("uhd")
+        if res("4k") || (res("2160p") || tok("2160")) || tok("uhd")
             || t.contains("3840x2160") || t.contains("3840×2160") { return "4K" }
-        if res("1080p?") || t.contains("1920x1080") || t.contains("1920×1080")
+        if (res("1080p") || tok("1080")) || t.contains("1920x1080") || t.contains("1920×1080")
             || t.contains("蓝光") || t.contains("原盘")
             || t.contains("超清") || t.contains("超高清") { return "1080P" }
-        if res("720p?") || t.contains("1280x720") || t.contains("1280×720")
+        if (res("720p") || tok("720")) || t.contains("1280x720") || t.contains("1280×720")
             || t.contains("高清") { return "720P" }
         return "其他"
     }
@@ -918,7 +922,8 @@ struct DetailResourceCard: View {
         var out = text
         for badge in formatBadges where ["4K", "1080P", "720P"].contains(badge) {
             out = out.replacingOccurrences(
-                of: "(?i)(?<![A-Za-z0-9])" + badge + "(?![A-Za-z])",
+                of: "(?i)(?<![A-Za-z0-9])" + badge
+                    + "(24|25|30|48|50|60|120)?(?![A-Za-z0-9])",
                 with: "", options: .regularExpression)
         }
         return out.replacingOccurrences(of: #"\s{2,}"#, with: " ",
@@ -2453,11 +2458,16 @@ struct PlaybackSettingsView: View {
     @AppStorage(SettingsKey.doubleTapRight) private var doubleTapRight = "seekForward"
     @AppStorage(SettingsKey.brightnessVolumeGesture) private var brightnessVolumeGesture = true
     @State private var query = ""
+    @AppStorage(SettingsKey.danmakuBase) private var danmakuBase = ""
+    @State private var danmakuProbe = ""
+    @State private var showFontImporter = false
+    @ObservedObject private var fontLibrary = FontLibraryStore.shared
 
     // 设置搜索（照 Marco 分组+搜索）：按组关键词过滤，空搜全显
     private func show(_ keywords: String) -> Bool {
         // 搜完整项名也要命中：query 含任一关键词 token 即算（旧版只查
         // keywords 含 query，搜「进入详情自动播放」整名无结果）
+        let query = query.trimmingCharacters(in: .whitespaces)
         if query.isEmpty { return true }
         if keywords.localizedCaseInsensitiveContains(query) { return true }
         return keywords.split(separator: " ").contains {
@@ -2542,7 +2552,7 @@ struct PlaybackSettingsView: View {
                         .font(.caption2).foregroundStyle(.secondary)
                 }
             }
-            if show("画面 全屏方向 横屏 竖屏 画中画 控件隐藏 缓冲") {
+            if show("画面 全屏方向 横屏 竖屏 画中画 控件自动隐藏 控件 隐藏 缓冲") {
                 Section("画面与控件") {
                     Picker("全屏方向", selection: $fullscreenDirection) {
                         Text("自动").tag("auto")
@@ -2573,6 +2583,27 @@ struct PlaybackSettingsView: View {
                 Section("广告与弹幕") {
                     Toggle("跳过广告片段（AdSkip）", isOn: $adSkip)
                     Toggle("显示弹幕", isOn: $danmakuOn)
+                    TextField("弹幕 API 基址（留空走猫源，可填多个逗号分隔）",
+                              text: $danmakuBase)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled()
+                    Button("测试弹幕基址连通") {
+                        Task { danmakuProbe = await DanmakuSearch.probe(
+                            base: danmakuBase.components(separatedBy: ",").first ?? "") }
+                    }
+                    if !danmakuProbe.isEmpty {
+                        Text(danmakuProbe).font(.caption).foregroundStyle(.secondary)
+                    }
+                    Button("导入弹幕字体（ttf/otf）") { showFontImporter = true }
+                    ForEach(fontLibrary.imported) { font in
+                        HStack {
+                            Text(font.displayName)
+                            Spacer()
+                            Button("删除", role: .destructive) { fontLibrary.delete(font) }
+                        }
+                    }
+                    if let err = fontLibrary.lastError {
+                        Text(err).font(.caption).foregroundStyle(.orange)
+                    }
                     Toggle("显示网速 / 视频信息", isOn: $showVideoInfo)
                 }
             }
@@ -2594,6 +2625,10 @@ struct PlaybackSettingsView: View {
         .navigationTitle("播放")
         .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $query, prompt: "搜索设置")
+        .fileImporter(isPresented: $showFontImporter,
+                      allowedContentTypes: [.data]) { result in
+            if case .success(let url) = result { fontLibrary.importFont(from: url) }
+        }
     }
 }
 
@@ -2617,6 +2652,7 @@ struct SettingsView: View {
     private func show(_ keywords: String) -> Bool {
         // 搜完整项名也要命中：query 含任一关键词 token 即算（旧版只查
         // keywords 含 query，搜「进入详情自动播放」整名无结果）
+        let query = query.trimmingCharacters(in: .whitespaces)
         if query.isEmpty { return true }
         if keywords.localizedCaseInsensitiveContains(query) { return true }
         return keywords.split(separator: " ").contains {

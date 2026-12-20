@@ -147,6 +147,8 @@ enum DanmakuSearch {
     private static func getJSON(_ urlString: String, timeout: TimeInterval) async -> [String: Any]? {
         guard let url = URL(string: urlString) else { return nil }
         var req = URLRequest(url: url)
+        // 猫源核心路由须 X-Cat-Token（2号复核 P0：移植丢了适配）
+        if urlString.hasPrefix(CatNode.base) { CatNode.authorize(&req) }
         req.timeoutInterval = timeout
         guard let (data, resp) = try? await URLSession.shared.data(for: req),
         (resp as? HTTPURLResponse)?.statusCode == 200,
@@ -213,7 +215,7 @@ enum DanmakuSearch {
             var notes: [String] = []
             // 1) 弹幕设置 urls（真源）
             for path in ["/website/danmu/setting", "/danmu/setting"] {
-                guard let obj = await getJSON("http://127.0.0.1:9988" + path, timeout: 5) else { continue }
+                guard let obj = await getJSON(CatNode.base + path, timeout: 5) else { continue }
                 let data = (obj["data"] as? [String: Any]) ?? obj
                 let urls = data["urls"] as? [[String: Any]] ?? []
                 for u in urls {
@@ -226,7 +228,7 @@ enum DanmakuSearch {
             }
             // 2) config danmuSearchUrl 兜底（老脚本若给的是真 API 基址才认，/fe 前端页丢弃）
             if found.isEmpty,
-            let obj = await getJSON("http://127.0.0.1:9988/config", timeout: 5) {
+            let obj = await getJSON(CatNode.base + "/config", timeout: 5) {
                 let video = obj["video"] as? [String: Any]
                 if let b = normalizeBase((video?["danmuSearchUrl"] as? String) ?? (obj["danmuSearchUrl"] as? String)) {
                     found.append(b)
@@ -674,7 +676,7 @@ final class DanmakuController: ObservableObject {
         }
         if version < 1 {
             migrateDouble("danmakuSize", old: 14, new: defaultFontSize)
-            migrateDouble("danmakuOpacity", old: 0.85, new: defaultOpacity)
+            migrateDouble("danmakuOpacity", old: 1.0, new: defaultOpacity) // 本宿主旧默认 1.0
             migrateDouble("danmakuSpeed", old: 0.8, new: defaultSpeed)
             if (d.object(forKey: "danmakuBold") as? Bool ?? false) == false {
                 d.set(true, forKey: "danmakuBold")
@@ -715,6 +717,15 @@ final class DanmakuController: ObservableObject {
         shadowOffset = d.object(forKey: "danmakuShadowOffset") as? Double ?? 1
         shadowSize = d.object(forKey: "danmakuShadowSize") as? Double ?? 2
         shadowColor = d.object(forKey: "danmakuShadowColor") as? Int ?? 0
+        // 内核面板改透明度/字号/区域即时生效（移植丢了观察者，补回）
+        NotificationCenter.default.addObserver(
+            forName: Notification.Name("DanmakuSettingsChanged"),
+            object: nil, queue: .main) { [weak self] _ in
+            let d = UserDefaults.standard
+            self?.area = d.object(forKey: "danmakuArea") as? Int ?? 1
+            self?.opacity = d.object(forKey: "danmakuOpacity") as? Double ?? Self.defaultOpacity
+            self?.fontSize = d.object(forKey: "danmakuSize") as? Double ?? Self.defaultFontSize
+        }
     }
 
     var episodeNumber: Int { episodeIndex + 1}

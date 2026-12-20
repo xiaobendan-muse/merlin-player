@@ -439,12 +439,12 @@ struct NetdiskDetailView: View {
                         .disabled(verifying || paste.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     if !status.isEmpty { Text(status).font(.footnote) }
                 }
-                if !current.isEmpty {
-                    Section {
-                        Button("退出登录（清除并同步变量）", role: .destructive) {
-                            NetdiskProvider.syncSave(provider, cookie: "")
-                            provider.clearWebSession { }
-                            onSaved(); dismiss()
+                Section {
+                    Button("退出登录（清除并同步变量）", role: .destructive) {
+                        NetdiskProvider.syncSave(provider, cookie: "")
+                        // 等 WebView 会话删完再走，防马上重进把旧 Cookie 写回
+                        provider.clearWebSession {
+                            DispatchQueue.main.async { onSaved(); dismiss() }
                         }
                     }
                 }

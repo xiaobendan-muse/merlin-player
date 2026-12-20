@@ -421,7 +421,8 @@ def _translate_jquery_pseudo(selector):
                 i = idx if idx >= 0 else len(els) + idx
                 return els[i:i + 1] if 0 <= i < len(els) else []
             if kind == "gt":
-                return els[idx + 1:]
+                i = idx if idx >= 0 else len(els) + idx
+                return els[i + 1:]
             return els[:idx] if idx >= 0 else els[:len(els) + idx]
         prev = post
         post = lambda els, f=_pick, p=prev: f(p(els) if p else els)
@@ -450,7 +451,26 @@ class _PyQuery:
         # 旧版选择器报错被吞成空集（吞错伪装空）。现在翻译后查，
         # 真不支持的选择器显形抛错，不回空冒充无结果。
         sel, post = _translate_jquery_pseudo(str(selector))
+        # 非末尾位置伪类（如 div:first span）：左段选+后处理，再在结果内查右段
+        import re as _re2
+        m = _re2.search(r":(first|last|even|odd|eq\(-?\d+\)|gt\(-?\d+\)|lt\(-?\d+\))(?=\s*[ >+~])", sel)
+        if m and post is None:
+            left = sel[:m.start()].strip() or "*"
+            pseudo = sel[m.start():m.end()]
+            rest = sel[m.end():].strip()
+            base = self(left + pseudo)
+            if rest.startswith(">"):
+                return base.children(rest[1:].strip() or None)
+            return base(rest)
         out = []
+        if not self._els:
+            # 空集也要验选择器合法性，坏选择器不许静默空
+            try:
+                import soupsieve as _sv
+                _sv.compile(sel)
+            except Exception as exc:
+                raise ValueError("pyquery 不支持的选择器 %r：%s" % (selector, exc))
+            return _PyQuery(_els=[])
         for el in self._els:
             if not hasattr(el, "select"):
                 continue
