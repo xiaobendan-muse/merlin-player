@@ -950,7 +950,7 @@ struct ModuleHomeView: View {
         do {
             // 协议 1.2.0 栏目布局：supportSections 模块以 scene=home 取 sections
             let r: HomeResult = try await host.call("home", params: [
-                "scene": module.supportSections == true ? "home" : "module",
+                "scene": module.supportSections == true ? "home" : "library", // 协议1.2.0字面 home/library
                 "extra": [:]])
             guard gen == generation else { return }
             categories = r.categories

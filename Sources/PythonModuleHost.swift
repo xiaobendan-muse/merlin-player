@@ -161,11 +161,14 @@ final class PythonModuleHost {
             }
         }
         for name in ["uc", "xunlei", "quark", "baidu", "aliyun", "pan115",
-                     "pan123", "tianyi", "woniu", "pikpak"] where out[name] == nil
-            && (module.code.contains("\"\(name)\"")
-                || module.code.contains("'\(name)'")) {
-            if let v = SecureStore.get("cookie.\(name)"), !v.isEmpty {
-                out[name] = v
+                     "pan123", "tianyi", "woniu", "pikpak"] {
+            guard let v = SecureStore.get("cookie.\(name)"), !v.isEmpty else { continue }
+            // 短键与 _cookie 长键都认：只存 cookie.pan115 的用户，
+            // 蜘蛛读 pan115_cookie 也要拿得到（4号遗留）
+            for key in [name, "\(name)_cookie"] where out[key] == nil
+                && (module.code.contains("\"\(key)\"")
+                    || module.code.contains("'\(key)'")) {
+                out[key] = v
             }
         }
         return out

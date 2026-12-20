@@ -101,10 +101,12 @@ private struct FSTrack: Identifiable {
 
 private final class FSPlayerHolder {
     var player: FSPlayer?
+    var contentURLString: String?
     func shutdown() {
         player?.stop()
         player?.shutdown()
         player = nil
+        contentURLString = nil
     }
 }
 
@@ -1563,7 +1565,9 @@ private struct FSPlayerSurface: UIViewRepresentable {
         container.backgroundColor = .black
         // 切全屏/切回重挂画面层：已有播放器只把它的画面 view 摘下重挂新容器，
         // 不重建不重连，进度原样（retry 已先 shutdown 清 player，不会误复用）。
-        if let existing = holder.player, let videoView = existing.view {
+        // 复用必须比对 content URL：换集/换源 URL 变了不许复用旧播放器
+        if let existing = holder.player, holder.contentURLString == url.absoluteString,
+           let videoView = existing.view {
             videoView.removeFromSuperview()
             videoView.translatesAutoresizingMaskIntoConstraints = false
             container.addSubview(videoView)
@@ -1603,8 +1607,10 @@ private struct FSPlayerSurface: UIViewRepresentable {
                 options.setFormatOptionValue(cookie, forKey: "cookies")
             }
         }
+        holder.shutdown()
         let player = FSPlayer(content: url.absoluteString, options: options)
         holder.player = player
+        holder.contentURLString = url.absoluteString
         if let videoView = player.view {
             videoView.translatesAutoresizingMaskIntoConstraints = false
             container.addSubview(videoView)
