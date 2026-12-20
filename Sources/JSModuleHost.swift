@@ -218,7 +218,7 @@ final class JSModuleHost {
                 panCookies["189"] = panCookies["tianyi"]
                 var envObj: [String: Any]
                 if let paths = module.envPaths {
-                    // 按声明注入：未声明不注入，无值给 null
+                    // 只按声明注入（安全：不认代码内标记串，伪造标记拿不到全量 env/网盘 Cookie；probe 期 envPaths=nil 注入为空，顶层代码无从外发凭据）
                     var cookies: [String: Any] = [:]
                     var custom: [String: Any] = [:]
                     for p in paths {
@@ -233,20 +233,17 @@ final class JSModuleHost {
                             }
                             cookies[parts[1]] = (v?.isEmpty == false) ? v! : NSNull()
                         } else {
-                            let v = SecureStore.get("env.custom.\(parts[1])")
+                            var v = SecureStore.get("env.custom.\(parts[1])")
+                            if v?.isEmpty != false {
+                                // 网盘页填的 cookie.xxx 与 env.custom.xxx_cookie 同源回落
+                                let base = parts[1].hasSuffix("_cookie")
+                                    ? String(parts[1].dropLast(7)) : parts[1]
+                                v = panCookies[base]
+                            }
                             custom[parts[1]] = (v?.isEmpty == false) ? v! : NSNull()
                         }
                     }
-                    if module.code.contains("Fengplayer drpy") {
-                        for (k, v) in SecureStore.allCustomEnv() { custom[k] = v }
-                        for (k, v) in panCookies where cookies[k] == nil { cookies[k] = v }
-                    }
                     envObj = ["cookies": cookies, "custom": custom]
-                } else if module.code.contains("Fengplayer drpy") {
-                    // drpy ENV.get 任意键：注入全部 env.custom.* + 网盘 Cookie
-                    var custom: [String: Any] = [:]
-                    for (k, v) in SecureStore.allCustomEnv() { custom[k] = v }
-                    envObj = ["cookies": panCookies, "custom": custom]
                 } else {
                     // 未声明 env 的模块不注入任何 Cookie（P0-1：旧版给全部八家）
                     envObj = ["cookies": [String: Any](), "custom": [String: Any]()]
@@ -741,9 +738,37 @@ final class JSModuleHost {
         return n.int64Value
     }
 
+    /// SSRF 堵：模块 $http 不许打回环/内网（含猫源本地服务）。
+    /// 首跳（makeRequest）与每一跳重定向（delegate）共用同一判定。
+    static func isBlockedHost(_ rawHost: String) -> Bool {
+        var host = rawHost.lowercased()
+        if host.hasSuffix(".") { host = String(host.dropLast()) }
+        if host == "localhost" || host.hasSuffix(".local") || host.hasSuffix(".localhost") {
+            return true
+        }
+        // IPv6 回环/链路本地/唯一本地/IPv4 映射回环
+        if host == "::1" || host == "::" || host.hasPrefix("fe80:")
+            || host.hasPrefix("fc") && host.contains(":")
+            || host.hasPrefix("fd") && host.contains(":")
+            || host.hasPrefix("::ffff:127.") || host.hasPrefix("::ffff:0:") {
+            return true
+        }
+        // 整数/十六进制 IPv4 形态（2130706433、0x7f000001 等绕过点分判定）
+        if let n = UInt32(host) { return n >> 24 == 127 || n >> 24 == 10 || n >> 24 == 0 }
+        if host.hasPrefix("0x"), let n = UInt32(host.dropFirst(2), radix: 16) {
+            return n >> 24 == 127 || n >> 24 == 10 || n >> 24 == 0
+        }
+        let parts = host.split(separator: ".").compactMap { Int($0) }
+        guard parts.count == 4, host.split(separator: ".").count == 4 else { return false }
+        let (a, b) = (parts[0], parts[1])
+        return a == 127 || a == 10 || a == 0
+            || (a == 192 && b == 168)
+            || (a == 172 && (16...31).contains(b))
+            || (a == 169 && b == 254)
+            || (a == 100 && (64...127).contains(b))
+    }
+
     /// $http 与 $http.download 共用请求构造：params 拼 query、headers、data 编码。
-    /// data 为字符串 + dataEncoding:"base64" 时解码为二进制体（shim 把
-    /// Uint8Array/ArrayBuffer 转成此形态过桥）；base64 无效直接报错不静默发空体。
     private static func makeRequest(_ o: [String: Any], method: String? = nil) throws -> URLRequest {
         guard let rawURL = o["url"] as? String, !rawURL.isEmpty else {
             throw JSError.message("URL 无效")
@@ -777,13 +802,7 @@ final class JSModuleHost {
             comps.queryItems = items
         }
         guard let url = comps.url, let host = url.host?.lowercased() else { throw JSError.message("URL 无效") }
-        // SSRF 堵：模块 $http 不许打回环/内网（含 9989 猫源服务）
-        let blocked = host == "localhost" || host.hasSuffix(".local")
-            || host.hasPrefix("127.") || host.hasPrefix("10.") || host.hasPrefix("192.168.")
-            || host == "::1" || host.hasPrefix("169.254.")
-            || (host.hasPrefix("172.") && (Int(host.split(separator: ".").dropFirst().first ?? "") ?? 0) >= 16
-                && (Int(host.split(separator: ".").dropFirst().first ?? "") ?? 0) <= 31)
-        if blocked { throw JSError.message("不许访问内网地址") }
+        if Self.isBlockedHost(host) { throw JSError.message("不许访问内网地址") }
         var req = URLRequest(url: url)
         req.httpMethod = (method ?? (o["method"] as? String ?? "GET")).uppercased()
         // timeout 下限 0.1 秒：抢速亚秒探活可做（旧版钳 1 秒起）
@@ -832,7 +851,23 @@ final class JSModuleHost {
 
     // 模块请求放行自签/过期/域名不符证书（站方证书常抽风，黄果镜像即是；
     // 只放模块 $http/req/download，不动 App 自身请求）
-    private final class ModuleTLSDelegate: NSObject, URLSessionDelegate {
+    private final class ModuleTLSDelegate: NSObject, URLSessionDelegate, URLSessionTaskDelegate {
+        // 重定向逐跳复查：外站 307/308 跳回环/内网不跟随（回 3xx 原响应给模块），
+        // 否则首跳 SSRF 判定可被一跳重定向绕过打本地猫源服务写 profile。
+        func urlSession(_ session: URLSession, task: URLSessionTask,
+                        willPerformHTTPRedirection response: HTTPURLResponse,
+                        newRequest request: URLRequest,
+                        completionHandler: @escaping (URLRequest?) -> Void) {
+            guard let url = request.url,
+                  let scheme = url.scheme?.lowercased(),
+                  scheme == "http" || scheme == "https",
+                  let host = url.host, !host.isEmpty,
+                  !JSModuleHost.isBlockedHost(host) else {
+                completionHandler(nil)
+                return
+            }
+            completionHandler(request)
+        }
         func urlSession(_ session: URLSession,
                         didReceive challenge: URLAuthenticationChallenge,
                         completionHandler: @escaping (URLSession.AuthChallengeDisposition,

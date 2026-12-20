@@ -66,6 +66,20 @@ enum DrpyAdapter {
                 }
             }
         }
+        // 网盘 Cookie 声明：只认代码里字面引用（$env.cookies.x / cookies.x /
+        // ENV.get("x") / cfg("x")），宿主只按声明注入，不再全量给八家。
+        for pan in ["uc", "xunlei", "quark", "baidu", "aliyun", "ali",
+                    "pan115", "pan123", "123", "tianyi", "189"] {
+            let pats = ["cookies." + pan, "cookies[\"" + pan + "\"]",
+                        "cookies['" + pan + "']",
+                        "\"" + pan + "_cookie\"", "'" + pan + "_cookie'",
+                        "\"" + pan + "\"", "'" + pan + "'"]
+            // 裸名引号形态太宽（普通字符串误报），只取前五种明确引用
+            if pats.prefix(5).contains(where: { code.contains($0) }),
+               !envKeys.contains("cookies." + pan) {
+                envKeys.append("cookies." + pan)
+            }
+        }
         let envJSON = "[" + envKeys.map { jsonString($0) }.joined(separator: ",") + "]"
         return """
         // Fengplayer drpy 适配层生成：原模块逻辑未改，只翻译入口与返回形态
