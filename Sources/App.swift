@@ -570,7 +570,8 @@ struct ModuleHomeView: View {
                             chip("推荐", active: homeMode, slideId: "chip-cat") {
                                 Task { await loadHome() }
                             }
-                            ForEach(categories) { c in
+                            // 去重：壳自带「推荐」chip，分类里同名（豆瓣 recommended）不再重复出
+                            ForEach(categories.filter { $0.name != "推荐" }) { c in
                                 chip(c.name, active: !homeMode && selected?.id == c.id, slideId: "chip-cat") {
                                     selected = c
                                     selectedChild = nil
