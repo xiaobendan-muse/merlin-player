@@ -285,7 +285,7 @@ struct AetherTrialView: View {
                     // 退全屏画面全黑修复：旋转改尺寸后 Metal 层可能失效黑屏
                     // （进度照走、控件照显）。方向翻转只重建画面层视图、
                     // 引擎与进度不动，画面层重新挂载恢复出图。
-                    .id(geo.size.width > geo.size.height ? "aether-surface-land" : "aether-surface-port")
+                    .id((geo.size.width > geo.size.height ? "aether-land" : "aether-port") + (inline ? "-inline" : "-full"))
                     .frame(width: geo.size.width, height: geo.size.height)
                     .scaleEffect(x: pictureScale(container: geo.size, engine: engine).x
                                     * PictureMode.coverScale(container: geo.size, fill: fillMode, aspect: aspectMode).width,
@@ -872,7 +872,8 @@ struct AetherTrialView: View {
                     pokeControls()
                     openSettings(page: "danmaku")
                 } label: {
-                    Text("弹").font(.headline.bold()).foregroundStyle(.white)
+                    Text("D").font(.headline.bold())
+                        .overlay(RoundedRectangle(cornerRadius: 5).stroke(.white.opacity(0.9), lineWidth: 1.5).frame(width: 22, height: 22)).foregroundStyle(.white)
                         .frame(width: 30, height: 30)
                         .shadow(color: .black.opacity(0.8), radius: 2, y: 1)
                         .contentShape(Rectangle())

@@ -149,7 +149,8 @@ struct RexOverlay: View {
                 }
                 airPlayButton
                 Button { onInteract(); onPanel("danmaku") } label: {
-                    Text("弹").font(.headline.bold()).foregroundStyle(.white)
+                    Text("D").font(.headline.bold())
+                        .overlay(RoundedRectangle(cornerRadius: 5).stroke(.white.opacity(0.9), lineWidth: 1.5).frame(width: 22, height: 22)).foregroundStyle(.white)
                         .frame(width: 30, height: 30)
                         .shadow(color: .black.opacity(0.8), radius: 2, y: 1)
                         .contentShape(Rectangle())

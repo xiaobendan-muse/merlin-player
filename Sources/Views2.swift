@@ -4300,7 +4300,7 @@ struct MerlinPlayerView: View {
         ZStack {
             GeometryReader { geo in
                 NativePlayerLayerView(coordinator: coordinator)
-                    .id(url.absoluteString)
+                    .id(url.absoluteString + (inline ? "-inline" : "-full"))
                     .frame(width: geo.size.width, height: geo.size.height)
                     .scaleEffect(x: PictureMode.coverScale(container: geo.size, fill: coordinator.fillMode, aspect: coordinator.aspectMode).width,
                                  y: PictureMode.coverScale(container: geo.size, fill: coordinator.fillMode, aspect: coordinator.aspectMode).height)

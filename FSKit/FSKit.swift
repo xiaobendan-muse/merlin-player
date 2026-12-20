@@ -316,7 +316,7 @@ private struct FSPlayerTrialView: View {
     private func surfaceLayer(width: CGFloat, height: CGFloat) -> some View {
         FSPlayerSurface(holder: holder, url: url, headers: headers, isLive: isLive, startAt: startAt,
                         size: CGSize(width: width, height: height), decryptKey: decryptKey)
-            .id(reloadTick)
+            .id("\(reloadTick)-\(inline ? \"inline\" : \"full\")")
             .frame(width: width, height: height)
             .scaleEffect(x: PictureMode.coverScale(container: CGSize(width: width, height: height), fill: fillMode, aspect: aspectMode).width,
                          y: PictureMode.coverScale(container: CGSize(width: width, height: height), fill: fillMode, aspect: aspectMode).height)
@@ -583,7 +583,8 @@ private struct FSPlayerTrialView: View {
                         pokeControls()
                         openSettings(page: "danmaku")
                     } label: {
-                        Text("弹").font(.subheadline.bold()).foregroundStyle(.white)
+                        Text("D").font(.headline.bold())
+                            .overlay(RoundedRectangle(cornerRadius: 5).stroke(.white.opacity(0.9), lineWidth: 1.5).frame(width: 22, height: 22)).foregroundStyle(.white)
                             .frame(width: 30, height: 30)
                             .contentShape(Rectangle())
                     }
@@ -1558,6 +1559,22 @@ private struct FSPlayerSurface: UIViewRepresentable {
     func makeUIView(context: Context) -> UIView {
         let container = UIView()
         container.backgroundColor = .black
+        // 切全屏/切回重挂画面层：已有播放器只把它的画面 view 摘下重挂新容器，
+        // 不重建不重连，进度原样（retry 已先 shutdown 清 player，不会误复用）。
+        if let existing = holder.player, let videoView = existing.view {
+            videoView.removeFromSuperview()
+            videoView.translatesAutoresizingMaskIntoConstraints = false
+            container.addSubview(videoView)
+            NSLayoutConstraint.activate([
+                videoView.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+                videoView.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+                videoView.topAnchor.constraint(equalTo: container.topAnchor),
+                videoView.bottomAnchor.constraint(equalTo: container.bottomAnchor)
+            ])
+            container.setNeedsLayout()
+            container.layoutIfNeeded()
+            return container
+        }
         let options = FSOptions.byDefault()
         // 伪装分片（.png 等）放行：研究实锤默认不支持，必须三项全开
         options.setFormatOptionValue("ALL", forKey: "allowed_extensions")
