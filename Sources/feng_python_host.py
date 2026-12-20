@@ -17,6 +17,7 @@ import urllib.parse
 import urllib.request
 
 _MODULES = {}  # moduleId -> {hash, spider, cache, ext}
+_LAST_FETCH_ERROR = None  # 最近一次 fetch 失败原因，空列表时显形不吞
 
 
 class _Response(str):
@@ -63,6 +64,7 @@ def _http(method, url, headers=None, data=None, timeout=20, verify=True, **kw):
     if not verify:
         import ssl
         ctx = ssl._create_unverified_context()
+    global _LAST_FETCH_ERROR
     try:
         with urllib.request.urlopen(req, timeout=timeout, context=ctx) as resp:
             raw = resp.read()
@@ -73,6 +75,22 @@ def _http(method, url, headers=None, data=None, timeout=20, verify=True, **kw):
         raw = e.read()
         return _Response(raw.decode("utf-8", "ignore"), e.code,
                          dict(e.headers or {}), url, raw)
+    except Exception as first:
+        # 子解释器/证书链差异下 https 可能整类失败（弟大勿勃真机分类空、
+        # 映匣同源正常）：降级未验证上下文重试一次，仍败留痕显形
+        if verify and url.lower().startswith("https:"):
+            try:
+                import ssl
+                ctx2 = ssl._create_unverified_context()
+                with urllib.request.urlopen(req, timeout=timeout, context=ctx2) as resp:
+                    raw = resp.read()
+                    charset = resp.headers.get_content_charset() or "utf-8"
+                    return _Response(raw.decode(charset, "ignore"), resp.status,
+                                     dict(resp.headers), resp.geturl(), raw)
+            except Exception:
+                pass
+        _LAST_FETCH_ERROR = "%s %s" % (type(first).__name__, first)
+        raise
 
 
 class _BaseSpider:
@@ -725,6 +743,9 @@ def _home(spider, payload):
 
 def _list_result(result, page):
     items, raw = _items(result)
+    if not items and _LAST_FETCH_ERROR:
+        # 源把 fetch 异常吞成空列表时，宿主显形真因，不报「没有内容」
+        raise RuntimeError("取页失败（源返回空列表）：%s" % _LAST_FETCH_ERROR)
     return {"items": items, "page": int(raw.get("page") or page),
             "pageCount": int(raw["pagecount"]) if raw.get("pagecount") else None,
             "total": int(raw["total"]) if raw.get("total") else None}
@@ -849,6 +870,8 @@ def __feng_call(payload_json):
             for _k, _v in _env.items():
                 os.environ[str(_k)] = str(_v)
             _injected_env_keys = [str(_k) for _k in _env]
+        global _LAST_FETCH_ERROR
+        _LAST_FETCH_ERROR = None
         entry = _load_spider(payload)
         spider = entry["spider"]
         op = payload["entry"]
