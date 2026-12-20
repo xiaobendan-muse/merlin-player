@@ -248,7 +248,7 @@ private struct FSPlayerTrialView: View {
             .animation(FSTheme.Motion.base, value: showSpeed)
             .animation(FSTheme.Motion.drawer, value: panel)
             .animation(FSTheme.Motion.fast, value: seekHintText)
-            .ignoresSafeArea(edges: .all)
+            .ignoresSafeArea(edges: inline ? [] : .all)
         }
         .sheet(isPresented: $showSettingsSheet, onDismiss: { scheduleHide() }) {
             settingsPanel
@@ -491,7 +491,7 @@ private struct FSPlayerTrialView: View {
             }
         }
         .padding(.top, inline ? 8 : max(12, (UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first?.windows.first?.safeAreaInsets.top ?? 0) + 4))
-        .padding(.bottom, max(12, geo.safeAreaInsets.bottom + 4))
+        .padding(.bottom, inline ? 2 : max(12, geo.safeAreaInsets.bottom + 4))
         .padding(.leading, max(12, geo.safeAreaInsets.leading + 4))
         .padding(.trailing, max(12, geo.safeAreaInsets.trailing + 4))
         .background(
@@ -679,7 +679,7 @@ private struct FSPlayerTrialView: View {
                     Circle().fill(.white).frame(width: 12, height: 12)
                         .offset(x: knobX - 6)
                 }
-                .frame(height: 44)
+                .frame(height: inline ? 30 : 44)
                 .contentShape(Rectangle())
                 .gesture(DragGesture(minimumDistance: 0)
                     .onChanged { v in

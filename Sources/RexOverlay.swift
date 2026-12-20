@@ -292,7 +292,7 @@ struct RexOverlay: View {
                     Circle().fill(.white).frame(width: 12, height: 12)
                         .offset(x: knobX - 6)
                 }
-                .frame(height: 44)
+                .frame(height: inline ? 30 : 44)
                 .contentShape(Rectangle())
                 .gesture(DragGesture(minimumDistance: 0)
                     .onChanged { v in
