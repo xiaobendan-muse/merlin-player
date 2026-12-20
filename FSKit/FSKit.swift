@@ -590,14 +590,7 @@ private struct FSPlayerTrialView: View {
                     }
                     .accessibilityLabel("弹幕")
                 }
-                // 齿轮开设置面板（竖屏底部弹屏/横屏右侧栏，照映匣），不再弹系统菜单
-                Button { pokeControls(); openSettings() } label: {
-                    Image(systemName: "gearshape").font(.headline.bold()).foregroundStyle(.white)
-                        .frame(width: 30, height: 30)
-                        .shadow(color: .black.opacity(0.8), radius: 2, y: 1)
-                        .contentShape(Rectangle())
-                }
-                .accessibilityLabel("设置")
+            // 设置只留底栏 … 一个入口，顶栏齿轮已撤（重复）
             }
             .frame(width: geo.size.width, height: 44)
         }
