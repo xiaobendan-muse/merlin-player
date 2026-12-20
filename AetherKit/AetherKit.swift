@@ -449,7 +449,11 @@ struct AetherTrialView: View {
                 PlaybackInfoOverlay(lines: infoOverlayLines)
                     .task(id: url) {
                         if probeInfo == nil {
-                            probeInfo = await InfoStreamProbe.probe(url: url, headers: headers)
+                            // 探流延后，不抢起播带宽
+                            try? await Task.sleep(nanoseconds: 2_500_000_000)
+                            if !Task.isCancelled {
+                                probeInfo = await InfoStreamProbe.probe(url: url, headers: headers)
+                            }
                         }
                     }
                     .padding(.leading, 12).padding(.top, 10)

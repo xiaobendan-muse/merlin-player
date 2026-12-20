@@ -1212,6 +1212,9 @@ struct DetailView: View {
         .task(id: detail?.title) {
             // 豆瓣评分+匹配条目：源没给豆瓣分时按标题查豆瓣建议接口
             guard let d = detail, d.doubanRating == nil, doubanFetched == nil else { return }
+            // 详情先出、豆瓣后查：延迟 2 秒不抢解析带宽
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            if Task.isCancelled { return }
             var comps = URLComponents(string: "https://movie.douban.com/j/subject_suggest")!
             comps.queryItems = [URLQueryItem(name: "q", value: d.title)]
             var req = URLRequest(url: comps.url!)
@@ -1226,6 +1229,7 @@ struct DetailView: View {
                              URLQueryItem(name: "page_limit", value: "20"),
                              URLQueryItem(name: "page_start", value: "0")]
             var r2 = URLRequest(url: c2.url!)
+            r2.timeoutInterval = 5
             r2.setValue("https://movie.douban.com/explore", forHTTPHeaderField: "Referer")
             r2.setValue(req.value(forHTTPHeaderField: "User-Agent") ?? "", forHTTPHeaderField: "User-Agent")
             struct Resp: Decodable { struct Sub: Decodable { var title: String?; var rate: String? }

@@ -74,10 +74,19 @@ struct PosterImage: View {
     }
     /// 预取一批封面（并发拉，不串行）：列表出数据后调用
     static func prefetch(_ urls: [String?], moduleId: String = "") {
-        for u in urls.prefix(60) {
-            guard let u, let parsed = parse(u) else { continue }
-            Task(priority: .utility) {
-                _ = await fetchImage(key: moduleId + "|" + "|" + u, url: parsed.url, headers: parsed.headers)
+        // 限并发 6 批跑，不抢解析/起播带宽（旧版 60 张齐发卡解析地址）
+        let list = Array(urls.prefix(36))
+        Task(priority: .utility) {
+            for chunk in stride(from: 0, to: list.count, by: 6) {
+                await withTaskGroup(of: Void.self) { g in
+                    for u in list[chunk..<min(chunk + 6, list.count)] {
+                        guard let u, let parsed = parse(u) else { continue }
+                        g.addTask {
+                            _ = await fetchImage(key: moduleId + "|" + "|" + u,
+                                                 url: parsed.url, headers: parsed.headers)
+                        }
+                    }
+                }
             }
         }
     }
