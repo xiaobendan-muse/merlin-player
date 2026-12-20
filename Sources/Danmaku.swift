@@ -144,11 +144,21 @@ enum DanmakuSearch {
     /// 最近一次基址来源诊断（面板明说，不静默）。
     private(set) static var lastSourceDescription = "未探测"
 
+    /// X-Cat-Token 只发给猫源本机动态端口：按 URL 解析 host/port 精确判，
+    /// 不用 hasPrefix 字符串前缀（127.0.0.1:99880 之类前缀撞口会漏 token
+    /// 给同机其他服务，用户手填基址同理）。
+    private static func isCatNodeURL(_ url: URL) -> Bool {
+        guard let host = url.host?.lowercased(),
+              ["127.0.0.1", "localhost", "::1"].contains(host),
+              url.port == CatNode.port else { return false }
+        return true
+    }
+
     private static func getJSON(_ urlString: String, timeout: TimeInterval) async -> [String: Any]? {
         guard let url = URL(string: urlString) else { return nil }
         var req = URLRequest(url: url)
         // 猫源核心路由须 X-Cat-Token（2号复核 P0：移植丢了适配）
-        if urlString.hasPrefix(CatNode.base) { CatNode.authorize(&req) }
+        if isCatNodeURL(url) { CatNode.authorize(&req) }
         req.timeoutInterval = timeout
         guard let (data, resp) = try? await URLSession.shared.data(for: req),
         (resp as? HTTPURLResponse)?.statusCode == 200,
@@ -186,7 +196,7 @@ enum DanmakuSearch {
         comps?.queryItems = [URLQueryItem(name: "keyword", value: "test")]
         guard let url = comps?.url else { return "地址不合法：拼不出搜索接口" }
         var req = URLRequest(url: url)
-        if url.absoluteString.hasPrefix(CatNode.base) { CatNode.authorize(&req) }
+        if isCatNodeURL(url) { CatNode.authorize(&req) }
         req.timeoutInterval = 8
         do {
             let (data, resp) = try await URLSession.shared.data(for: req)

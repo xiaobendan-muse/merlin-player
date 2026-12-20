@@ -115,6 +115,8 @@ struct MediaLibraryView: View {
                         }
                         .buttonStyle(.plain)
                     }
+                    // 网盘媒体库入口保留：这是媒体库网格的直达口，
+                    // 与设置页顶部配置入口分工不同，不算重复
                     if matches("网盘") {
                         NavigationLink {
                             NetdiskView()

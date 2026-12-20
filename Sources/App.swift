@@ -512,6 +512,7 @@ struct MerlinPlayerApp: App {
     @StateObject private var store = ModuleStore()
     @StateObject private var embyStore = EmbyStore()
     @AppStorage("appearance.mode") private var appearanceMode = "system"
+    @Environment(\.scenePhase) private var scenePhase
     var body: some Scene {
         WindowGroup {
             RootView()
@@ -523,6 +524,15 @@ struct MerlinPlayerApp: App {
                 }
                 .environmentObject(store)
                 .environmentObject(embyStore)
+                .onChange(of: scenePhase) { phase in
+                    // PiP 退页小窗回 App 恢复：播放页已退场时页内
+                    // handleScenePhaseActive 不会再跑，App 层补续播；
+                    // 只续播不拆小窗（原页已不在导航栈，stop 会 teardown）
+                    guard phase == .active,
+                          let c = NativePiPSession.shared.coordinator,
+                          c.isPiPActive, c.wantsPlayback, c.isPaused else { return }
+                    c.play()
+                }
         }
     }
 }
@@ -702,6 +712,28 @@ struct ImportView: View {
 }
 
 // MARK: - 模块首页
+extension Category {
+    /// 严格推荐判定：只认名字（推荐/首页/精选）或 id=recommend(ed)。
+    /// id=home/index 常是普通分类（电影/电视剧）的站方 id，旧口径误判
+    /// 为推荐、落地落错分类且 chip 误标，故此处收紧（Models 旧口径不用）。
+    var isRecommendedStrict: Bool {
+        let n = name.trimmingCharacters(in: .whitespaces)
+        if n.contains("推荐") || n == "首页" || n == "精选" { return true }
+        let i = id.lowercased()
+        return i == "recommend" || i == "recommended"
+    }
+    static func landingStrict(in categories: [Category]) -> (Category, Category?)? {
+        if let top = categories.first(where: { $0.isRecommendedStrict }) {
+            return (top, nil)
+        }
+        for parent in categories {
+            if let child = parent.children?.first(where: { $0.isRecommendedStrict }) {
+                return (parent, child)
+            }
+        }
+        return categories.first.map { ($0, nil) }
+    }
+}
 /// capabilities 声明了且无 search 时不显搜索框（点了必报错的死入口）
 struct SearchableGate: ViewModifier {
     let enabled: Bool
@@ -772,10 +804,12 @@ struct ModuleHomeView: View {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 8) {
                             chip("推荐", active: homeMode, slideId: "chip-cat") {
-                                Task { await loadHome() }
+                                // 回推荐归一：重置筛选/子分类/落地分类，
+                                // 不保留上个分类的筛选态串到推荐
+                                Task { await loadHome(resetToLanding: true) }
                             }
-                            // 去重：壳自带「推荐」chip，分类里同名（豆瓣 recommended）不再重复出
-                            ForEach(categories.filter { $0.name != "推荐" }) { c in
+                            // 去重：壳自带「推荐」chip，站方推荐类分类不再重复出
+                            ForEach(categories.filter { !$0.isRecommendedStrict }) { c in
                                 chip(c.name, active: !homeMode && selected?.id == c.id, slideId: "chip-cat") {
                                     selected = c
                                     selectedChild = nil
@@ -1030,9 +1064,12 @@ struct ModuleHomeView: View {
             await loadCategory(reset: true)
         }
     }
-    private func loadHome() async {
+    private func loadHome(resetToLanding: Bool = false) async {
         generation += 1; let gen = generation
         loading = true; error = nil; searching = false; homeMode = true
+        if resetToLanding {
+            filters = [:]; filterExpanded = false; selectedChild = nil
+        }
         do {
             // 协议 1.2.0 栏目布局：supportSections 模块以 scene=home 取 sections
             let r: HomeResult = try await host.call("home", params: [
@@ -1057,18 +1094,23 @@ struct ModuleHomeView: View {
             items = dedupe(r.items)
             page = 1
             // 每次刷新按 id 重绑选中分类：旧对象 filters/children 过时会导致筛选行消失
-            // 落地统一推荐优先、无推荐首分类（五类宿主同口径）：
-            // 旧版恒选首分类，久久网打开落日本无码、续拉也接错分类
-            if let keep = r.categories.first(where: { $0.id == selected?.id }), !items.isEmpty {
+            // 落地统一推荐优先、无推荐首分类（五类宿主同口径，严格判定）：
+            // 旧版恒选首分类，久久网打开落日本无码、续拉也接错分类。
+            // keep 不以 items 非空为条件：手动选的冷门分类刷新时 home
+            // 条目为空也不弹回推荐；只有点推荐 chip（resetToLanding）
+            // 或首次落地才选 landing。
+            if !resetToLanding,
+               let keep = r.categories.first(where: { $0.id == selected?.id }) {
                 selected = keep
                 selectedChild = keep.children?.first { $0.id == selectedChild?.id }
-            } else if let landing = Category.landing(in: r.categories) {
+            } else if let landing = Category.landingStrict(in: r.categories) {
                 selected = landing.0
                 selectedChild = landing.1
             } else {
                 selected = nil; selectedChild = nil
             }
-            if filters.isEmpty { seedFilterDefaults() }
+            if resetToLanding { seedFilterDefaults() }
+            else if filters.isEmpty { seedFilterDefaults() }
             // home 按协议无 page（只回推荐第一批，如半糖 home 恒 50 条），
             // 有分类时首页可续拉：滚到底/页脚走 continueHome 接首分类分页；
             // 无分类的模块 home 即全部，协议无分页入口，hasMore=false 明说边界
@@ -1076,7 +1118,7 @@ struct ModuleHomeView: View {
             if items.isEmpty, selected != nil, homeSections.isEmpty {
                 // home 无条目：落推荐分类（无推荐才首分类，landing 已选好）；
                 // 落推荐分类时保持 homeMode，推荐 chip 高亮不丢
-                let landingIsRec = (selectedChild ?? selected)?.isRecommendedLanding == true
+                let landingIsRec = (selectedChild ?? selected)?.isRecommendedStrict == true
                 loading = false
                 await loadCategory(reset: true, keepHomeMode: landingIsRec)
                 return
@@ -1338,6 +1380,10 @@ struct DetailView: View {
     // 豆瓣等无源详情匹配到其他源后在本页窗内播，不再跳源详情页
     @State private var matchedPlayback: (module: JSModule, item: Item, detail: DetailResult)? = nil
     @State private var matchedLoadingId: String? = nil
+    // 自动播已起播锁存：中途关自动播开关不拆正在播的窗
+    @State private var inlinePlayStarted = false
+    @State private var matchTask: Task<Void, Never>? = nil
+    @State private var didAutoMatchPlay = false
 
     var body: some View {
         ZStack {
@@ -1492,16 +1538,32 @@ struct DetailView: View {
     }
     private func isAutoPlay(_ d: DetailResult) -> Bool {
         // 都自动播不分单集剧集（用户定版）：episodeIndex 已由
-        // restoreSelection 定位续播集、无历史为第1集
-        (forceInlinePlay || AutoPlayPref.enabled)
+        // restoreSelection 定位续播集、无历史为第1集。
+        // inlinePlayStarted 锁存：已起播后关自动播开关不拆正在播的窗。
+        (forceInlinePlay || inlinePlayStarted || AutoPlayPref.enabled)
             && d.sources.indices.contains(sourceIndex)
             && d.sources[sourceIndex].episodes.indices.contains(episodeIndex)
+    }
+
+    /// 选中线路/集归一：首线路集空换第一条有集线路，集下标钳进范围
+    private func normalizeSelection(_ d: DetailResult) {
+        if d.sources.indices.contains(sourceIndex),
+           !d.sources[sourceIndex].episodes.isEmpty {
+            episodeIndex = min(max(episodeIndex, 0),
+                               d.sources[sourceIndex].episodes.count - 1)
+            return
+        }
+        if let si = d.sources.firstIndex(where: { !$0.episodes.isEmpty }) {
+            sourceIndex = si
+            episodeIndex = min(max(episodeIndex, 0),
+                               d.sources[si].episodes.count - 1)
+        }
     }
 
     private func header(_ d: DetailResult, containerSize: CGSize) -> some View {
         // 豆瓣匹配源在本窗播；源详情自动播放/点播也在本窗，同一套形态
         if let matched = matchedPlayback,
-           let source = matched.detail.sources.first,
+           let source = matched.detail.sources.first(where: { !$0.episodes.isEmpty }),
            let episode = source.episodes.first {
             return AnyView(
                 PlayerPage(module: matched.module, detail: matched.detail,
@@ -1649,7 +1711,27 @@ struct DetailView: View {
             HStack(spacing: 8) {
                 ForEach(Array(d.sources.enumerated()), id: \.offset) { idx, source in
                     Button {
+                        // 换线按集名/集号对位，不只沿用 index（线路起始集
+                        // 偏移时 index 对位会错集）；对不上才钳 index
+                        let cur = d.sources.indices.contains(sourceIndex)
+                            && d.sources[sourceIndex].episodes.indices.contains(episodeIndex)
+                            ? d.sources[sourceIndex].episodes[episodeIndex] : nil
                         sourceIndex = idx
+                        if let cur, !source.episodes.isEmpty {
+                            if let ei = source.episodes.firstIndex(where: {
+                                $0.name == cur.name
+                            }) {
+                                episodeIndex = ei
+                            } else if let n = DanmakuTitle.episodeNumber(in: cur.name),
+                                      let ei = source.episodes.firstIndex(where: {
+                                          DanmakuTitle.episodeNumber(in: $0.name) == n
+                                      }) {
+                                episodeIndex = ei
+                            } else {
+                                episodeIndex = min(episodeIndex,
+                                                   source.episodes.count - 1)
+                            }
+                        }
                     } label: {
                         HStack(spacing: 4) {
                             if idx == sourceIndex {
@@ -1844,15 +1926,27 @@ struct DetailView: View {
                         .foregroundStyle(.secondary)
                 }
             } else if matchResults.isEmpty {
-                Text(matchDone ? "其他源没搜到同名条目，可点「换源」手动找"
-                               : "准备匹配其他源…")
-                    .font(.subheadline).foregroundStyle(.secondary)
+                HStack(spacing: 12) {
+                    Text(matchDone ? "其他源没搜到同名条目，可点「换源」手动找"
+                                   : "准备匹配其他源…")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                    if matchDone {
+                        Button("重试匹配") {
+                            matchTask?.cancel()
+                            matchDone = false
+                            matchTask = Task { await runMatch(d) }
+                        }
+                        .font(.subheadline.bold())
+                    }
+                }
             }
             ForEach(matchResults, id: \.0.id) { pair in
                 VStack(alignment: .leading, spacing: 8) {
                     Text(pair.0.name).font(.subheadline.bold())
                     ForEach(pair.1.prefix(6)) { found in
                         Button {
+                            // 手动选定后自动播不再抢
+                            didAutoMatchPlay = true
                             matchedLoadingId = pair.0.id + "|" + found.id
                             Task {
                                 var params: [String: Any] = ["itemId": found.id, "extra": [:]]
@@ -1893,33 +1987,111 @@ struct DetailView: View {
                 }
             }
         }
-        .task(id: d.id + d.title) {
-            guard !matchDone, !matchLoading else { return }
-            matchLoading = true
-            let title = d.title
-            let modules = store.enabledModules.filter {
-                $0.id != module.id && $0.supportSearch != false
-                    && ($0.capabilities == nil || $0.capabilities?.contains("search") == true)
+        .task(id: d.id + d.title) { await runMatch(d) }
+        .onDisappear { matchTask?.cancel() }
+    }
+
+    /// 无源（豆瓣等）匹配：走滑窗（旧版 4 个一批屏障等最慢者），
+    /// nt 长度守卫（空挡、1 字 exact 不误杀、loose 两侧 >=2）、
+    /// 年份排序；匹配全完成后才自动播，exact 超 3 条继续试下一条
+    /// （封顶 12 防无上限串行 detail），手动选定后不抢。
+    private func runMatch(_ d: DetailResult) async {
+        guard !matchDone, !matchLoading else { return }
+        let title = d.title.trimmingCharacters(in: .whitespaces)
+        func norm(_ t: String) -> String {
+            var v = t.lowercased()
+            for sep in ["：", ":", "·", "-", "—", "(", "（"] {
+                if let r = v.range(of: sep) { v = String(v[..<r.lowerBound]) }
             }
-            var out: [(JSModule, [Item])] = []
-            for chunkStart in stride(from: 0, to: modules.count, by: 4) {
-            let chunk = Array(modules[chunkStart..<min(chunkStart + 4, modules.count)])
-            await withTaskGroup(of: (JSModule, [Item])?.self) { group in
-                for m in chunk {
-                    group.addTask {
-                        let host = ModuleHost(module: m)
-                        guard let r: ListResult = try? await host.call(
-                            "search", params: ["keyword": title, "page": 1, "extra": [:]],
-                            timeout: 10), !r.items.isEmpty else { return nil }
-                        return (m, r.items)
-                    }
-                }
-                for await v in group { if let v { out.append(v) } }
-            }
-            }
-            matchResults = out.sorted { $0.0.name < $1.0.name }
-            matchLoading = false
+            return v.components(separatedBy: CharacterSet.alphanumerics.inverted).joined()
+        }
+        let target = norm(title)
+        guard !title.isEmpty, !target.isEmpty else {
             matchDone = true
+            return
+        }
+        matchLoading = true
+        let modules = store.enabledModules.filter {
+            $0.id != module.id && $0.supportSearch != false
+                && ($0.capabilities == nil || $0.capabilities?.contains("search") == true)
+        }
+        let year = d.year.flatMap(Int.init)
+        func yearRank(_ it: Item) -> Int {
+            let text = it.title + " " + (it.status ?? "") + " " + (it.summary ?? "")
+            let iy = text.range(of: #"(19|20)\d{2}"#, options: .regularExpression)
+                .flatMap { Int(text[$0]) }
+            guard let y = year, let iy else { return 1 }
+            return abs(iy - y) <= 1 ? 0 : 2
+        }
+        // 候选池：(模块, 条目, 是否 exact, 年份档)
+        var candidates: [(JSModule, Item, Bool, Int)] = []
+        await slidingWindowSearch(modules: modules) { m in
+            let t0 = Date()
+            let cold = MatchLatency.isCold(m)
+            if Task.isCancelled { return nil as (JSModule, [Item], [(Item, Bool, Int)])? }
+            guard let r: ListResult = try? await ModuleHost(module: m).call(
+                "search", params: ["keyword": title, "page": 1, "extra": [:]],
+                timeout: MatchLatency.searchTimeout(m))
+            else {
+                MatchLatency.recordSearch(m, seconds: 12, wasCold: cold,
+                                          cancelled: Task.isCancelled)
+                return nil
+            }
+            MatchLatency.recordSearch(m,
+                seconds: Date().timeIntervalSince(t0), wasCold: cold,
+                cancelled: Task.isCancelled)
+            if Task.isCancelled { return nil }
+            var scored: [(Item, Bool, Int)] = []
+            for it in r.items {
+                let nt = norm(it.title)
+                if nt == target {
+                    scored.append((it, true, yearRank(it)))
+                } else if nt.count >= 2, target.count >= 2,
+                          nt.contains(target) || target.contains(nt) {
+                    scored.append((it, false, yearRank(it)))
+                }
+            }
+            scored.sort {
+                if $0.1 != $1.1 { return $0.1 && !$1.1 }
+                if $0.2 != $1.2 { return $0.2 < $1.2 }
+                return abs(norm($0.0.title).count - target.count)
+                    < abs(norm($1.0.title).count - target.count)
+            }
+            return scored.isEmpty ? nil : (m, scored.map { $0.0 }, scored)
+        } onResult: { _, result in
+            guard let result else { return }
+            if !matchResults.contains(where: { $0.0.id == result.0.id }) {
+                matchResults.append((result.0, result.1))
+                matchResults.sort { $0.0.name < $1.0.name }
+            }
+            for s in result.2 { candidates.append((result.0, s.0, s.1, s.2)) }
+        }
+        matchLoading = false
+        if Task.isCancelled { return }
+        matchDone = true
+        // 等匹配完成才自动播（都自动播不分单集剧集）；exact 先、年份近先，
+        // exact 超 3 条续试（封顶 12），再试 loose 封顶 6
+        guard AutoPlayPref.enabled, !didAutoMatchPlay,
+              matchedPlayback == nil, matchedLoadingId == nil else { return }
+        let ordered = candidates.sorted {
+            if $0.2 != $1.2 { return $0.2 && !$1.2 }
+            if $0.3 != $1.3 { return $0.3 < $1.3 }
+            return $0.0.name < $1.0.name
+        }
+        var exactTried = 0, looseTried = 0
+        for cand in ordered {
+            if Task.isCancelled || didAutoMatchPlay { return }
+            if cand.2 { exactTried += 1; if exactTried > 12 { continue } }
+            else { looseTried += 1; if looseTried > 6 { continue } }
+            var params: [String: Any] = ["itemId": cand.1.id, "extra": [:]]
+            params["ref"] = cand.1.ref?.foundation ?? [:]
+            if let detail: DetailResult = try? await ModuleHost(module: cand.0)
+                .call("detail", params: params, timeout: 15),
+               detail.sources.contains(where: { !$0.episodes.isEmpty }) {
+                didAutoMatchPlay = true
+                matchedPlayback = (cand.0, cand.1, detail)
+                return
+            }
         }
     }
 
@@ -2029,6 +2201,12 @@ struct DetailView: View {
         if gen == detailGen, let detail {
             restoreSelection(detail)
             applySwitchSourceHandoff(detail)
+            normalizeSelection(detail)
+            if AutoPlayPref.enabled || forceInlinePlay,
+               detail.sources.indices.contains(sourceIndex),
+               detail.sources[sourceIndex].episodes.indices.contains(episodeIndex) {
+                inlinePlayStarted = true
+            }
         }
         if gen == detailGen { loading = false }
     }
@@ -2271,10 +2449,7 @@ struct PlayerPage: View {
                         Text("选集").font(.subheadline.bold())
                         LazyVGrid(columns: [GridItem(.adaptive(minimum: 96), spacing: 10)], spacing: 10) {
                             ForEach(source.episodes) { ep in
-                                Button(ep.name) {
-                                    episode = ep
-                                    Task { await resolve() }
-                                }
+                                Button(ep.name) { switchEpisode(to: ep) }
                                 .font(.subheadline)
                                 .lineLimit(1)
                                 .frame(maxWidth: .infinity)
@@ -2326,14 +2501,11 @@ struct PlayerPage: View {
         }
         .onChange(of: externalEpisode) { _, newEp in
             guard newEp.id != episode.id || newEp.name != episode.name else { return }
-            episode = newEp
-            Task { await resolve() }
+            switchEpisode(to: newEp)
         }
         .onChange(of: externalSource) { _, newSource in
             guard newSource.id != source.id else { return }
-            source = newSource
-            episode = externalEpisode
-            Task { await resolve() }
+            switchEpisode(to: externalEpisode, source: newSource)
         }
         .onAppear {
             // 卡顿记忆：本线路某内核卡过，下次直达替代内核跳过卡顿档；
@@ -2516,8 +2688,7 @@ struct PlayerPage: View {
                             currentEpisode: source.episodes.firstIndex { $0.id == episode.id } ?? 0,
                             onSelectEpisode: { idx in
                                 guard source.episodes.indices.contains(idx) else { return }
-                                episode = source.episodes[idx]
-                                Task { await resolve() }
+                                switchEpisode(to: source.episodes[idx])
                             },
                             variantLabels: (resolved?.variants ?? []).map { $0.label },
                             currentVariant: currentVariant,
@@ -2590,8 +2761,7 @@ struct PlayerPage: View {
                                             currentEpisode: source.episodes.firstIndex { $0.id == episode.id } ?? 0,
                                             onSelectEpisode: { idx in
                                                 guard source.episodes.indices.contains(idx) else { return }
-                                                episode = source.episodes[idx]
-                                                Task { await resolve() }
+                                                switchEpisode(to: source.episodes[idx])
                                             },
                                             variantLabels: (resolved?.variants ?? []).map { $0.label },
                                             currentVariant: currentVariant,
@@ -2701,8 +2871,7 @@ struct PlayerPage: View {
                                       currentEpisode: source.episodes.firstIndex { $0.id == episode.id } ?? 0,
                                       onSelectEpisode: { idx in
                                           guard source.episodes.indices.contains(idx) else { return }
-                                          episode = source.episodes[idx]
-                                          Task { await resolve() }
+                                          switchEpisode(to: source.episodes[idx])
                                       },
                                       variantLabels: (resolved?.variants ?? []).map { $0.label },
                                       currentVariant: currentVariant,
@@ -2778,23 +2947,47 @@ struct PlayerPage: View {
                 }
     }
 
+    /// 手动切集/切线统一入口：tried 账清零（旧集试过的线路/档位
+    /// 不许带到新集，否则新集还没试就被判全败），再 resolve
+    private func switchEpisode(to ep: DetailResult.Episode,
+                               source newSource: DetailResult.Source? = nil) {
+        if let newSource { source = newSource }
+        episode = ep
+        triedSourceIds = []
+        triedVariantIdx = []
+        terminalError = nil
+        Task { await resolve() }
+    }
+
+    /// 换线对位：集名 exact > 集号 > index 钳制，不只用 index
+    private func alignedEpisode(in newSource: DetailResult.Source)
+        -> DetailResult.Episode? {
+        if let hit = newSource.episodes.first(where: { $0.name == episode.name }) {
+            return hit
+        }
+        if let n = DanmakuTitle.episodeNumber(in: episode.name),
+           let hit = newSource.episodes.first(where: {
+               DanmakuTitle.episodeNumber(in: $0.name) == n
+           }) {
+            return hit
+        }
+        let idx = source.episodes.firstIndex { $0.id == episode.id } ?? 0
+        return newSource.episodes.indices.contains(idx)
+            ? newSource.episodes[idx]
+            : newSource.episodes.last
+    }
+
     private var prevEpisodeAction: (() -> Void)? {
         guard let idx = source.episodes.firstIndex(where: { $0.id == episode.id }),
               idx > 0 else { return nil }
-        return {
-            episode = source.episodes[idx - 1]
-            Task { await resolve() }
-        }
+        return { switchEpisode(to: source.episodes[idx - 1]) }
     }
 
     private var nextEpisodeAction: (() -> Void)? {
         // 手动下一集恒可用；自动连播开关只管播完自动跳（各内核触发处查）
         guard let idx = source.episodes.firstIndex(where: { $0.id == episode.id }),
               idx + 1 < source.episodes.count else { return nil }
-        return {
-            episode = source.episodes[idx + 1]
-            Task { await resolve() }
-        }
+        return { switchEpisode(to: source.episodes[idx + 1]) }
     }
 
     // http/https 绝对地址，或宿主 $file 发放的本地文件（HamoFileCache 目录内，
@@ -2896,24 +3089,31 @@ struct PlayerPage: View {
                 return
             }
         }
+        advanceToNextSource(reason: "三内核都连不上\(url.host.map { "（\($0)）" } ?? "")")
+    }
+
+    /// 换下一条未试线路（集名对位）；全试完显终局错误并清 tried 账，
+    /// 重试/手动换线从干净账开始。resolve 失败与三内核全败共用。
+    private func advanceToNextSource(reason: String) {
         triedSourceIds.insert(source.id)
-        let epIdx = source.episodes.firstIndex { $0.id == episode.id } ?? 0
         if let next = detail.sources.first(where: {
             !triedSourceIds.contains($0.id) && !$0.episodes.isEmpty
-        }) {
+        }), let ep = alignedEpisode(in: next) {
             source = next
-            episode = next.episodes[min(epIdx, next.episodes.count - 1)]
+            episode = ep
             fsFailedURL = nil; nativeFallbackURL = nil; aetherFailedURL = nil
             triedVariantIdx = []
             kernel = "auto"; kernelManuallySet = false
             NotificationCenter.default.post(
                 name: Notification.Name("MerlinToast"),
-                object: "当前线路连不上，自动换线：\(next.name)")
+                object: "当前线路\(reason)，自动换线：\(next.name)")
             Task { await resolve() }
             return
         }
-        terminalError = "播放失败：三内核都连不上\(url.host.map { "（\($0)）" } ?? "")，"
+        terminalError = "播放失败：\(reason)，"
             + "已试 \(triedSourceIds.count) 条线路。可重试或手动换线。"
+        triedSourceIds = []
+        triedVariantIdx = []
     }
 
     private func resolve() async {
@@ -2994,6 +3194,7 @@ struct PlayerPage: View {
                     currentURL = cleaned
                 } else {
                     error = "网页嗅探未找到播放地址"
+                    advanceToNextSource(reason: "网页嗅探未找到播放地址")
                 }
             } else if let variants = r.variants, variants.indices.contains(currentVariant),
                       let url = Self.playURL(variants[currentVariant].url) {
@@ -3012,8 +3213,15 @@ struct PlayerPage: View {
                 currentURL = cleaned
             } else {
                 error = "播放地址无效"
+                advanceToNextSource(reason: "播放地址无效")
             }
-        } catch { if gen == resolveGen { self.error = error.localizedDescription } }
+        } catch {
+            if gen == resolveGen {
+                self.error = error.localizedDescription
+                // 换线后 resolve 仍失败继续推进下一线，不停在失败线
+                advanceToNextSource(reason: "解析失败")
+            }
+        }
         if gen == resolveGen { loading = false }
     }
 }

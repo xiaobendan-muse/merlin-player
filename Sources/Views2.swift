@@ -64,11 +64,16 @@ enum AutoPlayPref {
 // 单源超时由调用方给8秒；结果增量回调；任务取消即停补位。
 enum MatchLatency {
     private static let key = "matchLatency.v1"
+    // 滑窗 20 并发完成回调在各任务里记账，读-改-写无锁会互相覆盖丢账；
+    // load/record/prioritized 共用一把锁串行化
+    private static let lock = NSLock()
     static func load() -> [String: Double] {
-        (UserDefaults.standard.dictionary(forKey: key) as? [String: Double]) ?? [:]
+        lock.lock(); defer { lock.unlock() }
+        return (UserDefaults.standard.dictionary(forKey: key) as? [String: Double]) ?? [:]
     }
     static func record(id: String, seconds: Double) {
-        var all = load()
+        lock.lock(); defer { lock.unlock() }
+        var all = (UserDefaults.standard.dictionary(forKey: key) as? [String: Double]) ?? [:]
         let old = all[id]
         all[id] = old.map { $0 * 0.6 + seconds * 0.4 } ?? seconds
         if all.count > 600 { // 防无限涨：只留最快的600
@@ -83,8 +88,10 @@ enum MatchLatency {
         module.kind == "python" && !PythonModuleHost.isWarmed(moduleId: module.id)
             ? 12 : 8
     }
-    static func recordSearch(_ module: JSModule, seconds: Double, wasCold: Bool) {
-        if wasCold { return }
+    static func recordSearch(_ module: JSModule, seconds: Double, wasCold: Bool,
+                             cancelled: Bool = false) {
+        // 取消（退页/新搜索顶掉旧搜索）不记沉底：不是源慢，是用户走了
+        if wasCold || cancelled { return }
         record(id: module.id, seconds: seconds)
     }
     static func isCold(_ module: JSModule) -> Bool {
@@ -106,6 +113,7 @@ func slidingWindowSearch<T: Sendable>(
     work: @escaping @Sendable (JSModule) async -> T,
     onResult: @escaping @MainActor (JSModule, T) -> Void
 ) async {
+    if Task.isCancelled { return }
     var queue = MatchLatency.prioritized(modules)
     var running = 0
     var runningPy = 0
@@ -1243,7 +1251,7 @@ struct SourceHomeView: View {
                         return (idx, m, [])
                     }
                     if !r.items.isEmpty { return (idx, m, r.items) }
-                    if let first = Category.landing(in: r.categories).map({ $0.1 ?? $0.0 }),
+                    if let first = Category.landingStrict(in: r.categories).map({ $0.1 ?? $0.0 }),
                        let list: ListResult = try? await host.call("category", params: [
                            "categoryId": first.id, "page": 1, "filters": [:], "extra": [:]]) {
                         return (idx, m, list.items)
@@ -1296,6 +1304,12 @@ struct TMDBDetailView: View {
     @State private var inlineEmbyPlayback: (server: EmbyServer, item: EmbyItem)? = nil
     @State private var playerFullscreen = false
     @State private var didAutoPlay = false
+    // Emby 匹配单独记完成态：自动播等模块+Emby 两路都完成/选定，
+    // 不在首个匹配到时抢跑（后面可能有更高画质/Emby 直达）
+    @State private var embyMatching = true
+    // 用户手动选过集/季（未起播时只定位）：不再触发自动播逻辑抢播
+    @State private var manualEpisodePick = false
+    @State private var matchTask: Task<Void, Never>? = nil
     private var tmdbKey: String { SecureStore.get(SettingsKey.tmdbKey) ?? "" }
     // 切季/首载集数加载期：selectedEpisode 已清、episodes 未到，
     // 资源区只显骨架，不按未选集展开全部集数刷屏
@@ -1383,6 +1397,10 @@ struct TMDBDetailView: View {
                                     ForEach(seasons) { s in
                                         Button(s.name ?? "第\(s.season_number)季") {
                                             guard selectedSeason != s.season_number else { return }
+                                            if inlineModulePlayback == nil
+                                                && inlineEmbyPlayback == nil {
+                                                manualEpisodePick = true
+                                            }
                                             selectedSeason = s.season_number
                                             episodeGroup = nil
                                             selectedEpisode = nil
@@ -1488,8 +1506,11 @@ struct TMDBDetailView: View {
                             Text("没有模块匹配到《\(item.displayTitle)》")
                                 .font(.subheadline).foregroundStyle(.secondary)
                             Button("重试匹配") {
+                                // 取消旧搜索再开新一轮，旧滑窗不继续占源/记沉底
+                                matchTask?.cancel()
                                 matchGen += 1; searchedModules = 0; matching = true
-                                Task {
+                                embyMatching = true
+                                matchTask = Task {
                                     async let a: Void = matchEmby()
                                     async let b: Void = matchModules()
                                     _ = await (a, b)
@@ -1552,9 +1573,9 @@ struct TMDBDetailView: View {
             async let b: Void = matchModules()
             _ = await (a, b)
         }
-        .onChange(of: matches.count) { _, _ in tryAutoPlay() }
-        .onChange(of: embyMatches.count) { _, _ in tryAutoPlay() }
-        .onChange(of: selectedEpisode?.id) { _, _ in tryAutoPlay() }
+        // 不挂 matches/selectedEpisode 的 onChange 抢跑：自动播只在
+        // 两路匹配都完成、或首载集数选定后由 tryAutoPlay 判定一次
+        .onDisappear { matchTask?.cancel() }
     }
 
 
@@ -1587,12 +1608,16 @@ struct TMDBDetailView: View {
         }
     }
 
-    // 进详情自动播（用户定版不分单集剧集）：资源一到即播续播/首集，
-    // 只自动一次，用户手动停/换集后不抢
+    // 进详情自动播（用户定版不分单集剧集）：等模块+Emby 匹配都完成、
+    // 集数选定后才播续播/首集（首个匹配就播会抢跑低画质/错线路）；
+    // 只自动一次，用户手动选集/停/换集后不抢。
+    // selectedEpisode 为 nil 不挡死：集数已加载完仍无选中（无集数数据）
+    // 时按首集/电影候选播，集数还在加载才等。
     private func tryAutoPlay() {
-        guard AutoPlayPref.enabled, !didAutoPlay,
+        guard AutoPlayPref.enabled, !didAutoPlay, !manualEpisodePick,
+              !matching, !embyMatching,
               inlineModulePlayback == nil, inlineEmbyPlayback == nil,
-              !item.isTV || selectedEpisode != nil,
+              !episodesLoading,
               firstPlayable != nil || !embyMatches.isEmpty else { return }
         didAutoPlay = true
         startFirstPlayable()
@@ -1611,6 +1636,10 @@ struct TMDBDetailView: View {
     private func selectEpisode(_ ep: TMDBEpisodeInfo) {
         guard selectedEpisode?.id != ep.id else { return }
         // 点集只过滤已匹配资源，不清空不全量重搜（旧版每点一集重搜全部模块，慢且闪空）
+        // 未起播时手动选集只定位、不触发自动播；已在播时换集照常
+        if inlineModulePlayback == nil && inlineEmbyPlayback == nil {
+            manualEpisodePick = true
+        }
         selectedEpisode = ep
         // 已在本窗播放时选集直接换集，不跳页；未起播只定位资源
         if inlineModulePlayback != nil || inlineEmbyPlayback != nil {
@@ -1891,9 +1920,9 @@ struct TMDBDetailView: View {
         let d: TMDBTVDetail? = await tmdbGet("tv/\(item.id)")
         seasons = (d?.seasons ?? []).filter { $0.season_number > 0 }
         selectedSeason = seasons.first?.season_number ?? 1
-        await loadEpisodes()
+        await loadEpisodes(initial: true)
     }
-    private func loadEpisodes() async {
+    private func loadEpisodes(initial: Bool = false) async {
         seasonGen += 1
         let gen = seasonGen
         episodesLoaded = false
@@ -1907,10 +1936,15 @@ struct TMDBDetailView: View {
                 episodes.first { $0.episode_number == n }
             } ?? episodes.first
         }
+        // 首载选定集后判定自动播（匹配可能已先完成）；手动切季不走这里
+        if initial { tryAutoPlay() }
     }
 
     private func matchEmby() async {
         let gen = matchGen
+        defer {
+            if gen == matchGen { embyMatching = false; tryAutoPlay() }
+        }
         guard MatchScope.includesEmby() else { return }
         var found = 0, total = 0
         for server in embyStore.servers {
@@ -1919,12 +1953,18 @@ struct TMDBDetailView: View {
             var items = ((try? await client.byTmdbId(item.id)) ?? []).filter { ($0.type == "Series") == item.isTV }
             total += items.count
             if items.isEmpty {
-                let searched = (try? await client.search(item.displayTitle)) ?? []
+                // 空名不发空搜索；归一为空时 hasPrefix("") 恒真会全命中，必须挡。
+                // 1 字正名只认 exact，前缀放宽两侧都须 >=2 字
+                let title = item.displayTitle.trimmingCharacters(in: .whitespaces)
+                let target = normalize(title)
+                let searched = target.isEmpty ? []
+                    : ((try? await client.search(title)) ?? [])
                 total += searched.count
-                let target = normalize(item.displayTitle)
                 items = searched.filter {
                     let n = normalize($0.Name)
-                    return n == target || n.hasPrefix(target) || target.hasPrefix(n)
+                    if n == target { return !target.isEmpty }
+                    guard n.count >= 2, target.count >= 2 else { return false }
+                    return n.hasPrefix(target) || target.hasPrefix(n)
                 }
                 if !item.year.isEmpty {
                     items = items.filter { $0.ProductionYear == nil || abs(($0.ProductionYear ?? 0) - (Int(item.year) ?? 0)) <= 1 }
@@ -1964,26 +2004,32 @@ struct TMDBDetailView: View {
         let enabled = store.enabledModules.filter {
             MatchScope.includes(moduleId: $0.id) && $0.supportSearch != false
         }
-        guard !enabled.isEmpty else { matching = false; return }
         let gen = matchGen
+        // 空名不向全模块发空搜索
+        let title = item.displayTitle.trimmingCharacters(in: .whitespaces)
+        guard !enabled.isEmpty, !title.isEmpty else {
+            if gen == matchGen { matching = false; tryAutoPlay() }
+            return
+        }
         matching = true
-        let title = item.displayTitle
         let year = item.year
         let normalizeTitle = normalize(title)
         await slidingWindowSearch(modules: enabled) { module in
             let t0 = Date()
             let host = ModuleHost(module: module)
             let cold = MatchLatency.isCold(module)
+            if Task.isCancelled { return nil as (JSModule, DetailResult, Item)? }
             guard let r: ListResult = try? await host.call(
                 "search", params: ["keyword": title, "page": 1, "extra": [:]],
                 timeout: MatchLatency.searchTimeout(module))
             else {
-                // 超时/失败沉底；py 冷启动不沉底
-                MatchLatency.recordSearch(module, seconds: 12, wasCold: cold)
+                // 超时/失败沉底；py 冷启动、取消不沉底
+                MatchLatency.recordSearch(module, seconds: 12, wasCold: cold,
+                                          cancelled: Task.isCancelled)
                 return nil as (JSModule, DetailResult, Item)?
             }
-            MatchLatency.recordSearch(module, seconds: Date().timeIntervalSince(t0),
-                                      wasCold: cold)
+            // detail 试探耗时一并记账（旧版只记 search，detail 慢源不沉底）：
+            // 统一在出口按 t0 总耗时记一次
             func norm(_ t: String) -> String {
                 var v = t.lowercased()
                 for sep in ["：", ":", "·", "-", "—", "(", "（"] {
@@ -1991,13 +2037,19 @@ struct TMDBDetailView: View {
                 }
                 return v.components(separatedBy: CharacterSet.alphanumerics.inverted).joined()
             }
-            // 两侧长度守卫：结果名归一为空/1字时 contains("") 恒真全命中，必须挡
-            guard normalizeTitle.count >= 2 else { return nil }
+            // 长度守卫：归一为空挡掉（contains("") 恒真）；1 字正名 exact
+            // 不误杀，只挡 loose 放宽（两侧都 >=2 字才算包含）
+            guard !normalizeTitle.isEmpty else {
+                MatchLatency.recordSearch(module,
+                    seconds: Date().timeIntervalSince(t0), wasCold: cold,
+                    cancelled: Task.isCancelled)
+                return nil
+            }
             let exact = r.items.filter { norm($0.title) == normalizeTitle }
-            // 豆瓣标题常带季/别名后缀：放宽互相包含，两侧都 >=2 字才算
             let loose = r.items.filter { it in
                 let nt = norm(it.title)
-                guard nt.count >= 2, nt != normalizeTitle else { return false }
+                guard nt.count >= 2, normalizeTitle.count >= 2,
+                      nt != normalizeTitle else { return false }
                 return nt.contains(normalizeTitle) || normalizeTitle.contains(nt)
             }
             // 年份作排序键不硬拒：同名翻拍年份近者先试，无年份居中
@@ -2009,22 +2061,31 @@ struct TMDBDetailView: View {
                 guard let y = Int(year), let iy else { return 1 }
                 return abs(iy - y) <= 1 ? 0 : 2
             }
-            // exact 全试（不截 prefix(3) 丢第4条），loose 按年份+接近度排序后试3条
+            // exact 封顶试 6 条（年份近者先；旧版全试，同名多条时 detail
+            // 串行试探无上限拖死匹配），loose 按年份+接近度排序后试 3 条
             let looseSorted = loose.sorted {
                 let a = yearRank($0), b = yearRank($1)
                 if a != b { return a < b }
                 return abs(norm($0.title).count - normalizeTitle.count)
                     < abs(norm($1.title).count - normalizeTitle.count)
             }
-            for hit in exact.sorted(by: { yearRank($0) < yearRank($1) })
+            var found: (JSModule, DetailResult, Item)? = nil
+            for hit in Array(exact.sorted(by: { yearRank($0) < yearRank($1) }).prefix(6))
                 + Array(looseSorted.prefix(3)) {
+                if Task.isCancelled { break }
                 var params: [String: Any] = ["itemId": hit.id, "extra": [:]]
                 params["ref"] = hit.ref?.foundation ?? [:]
+                // 首线路集空不算命中：须有任一线路带集，继续试下一条
                 guard let detail: DetailResult = try? await host.call("detail", params: params, timeout: 8),
-                      !detail.sources.isEmpty else { continue }
-                return (module, detail, hit)
+                      detail.sources.contains(where: { !$0.episodes.isEmpty })
+                else { continue }
+                found = (module, detail, hit)
+                break
             }
-            return nil
+            MatchLatency.recordSearch(module,
+                seconds: Date().timeIntervalSince(t0), wasCold: cold,
+                cancelled: Task.isCancelled)
+            return Task.isCancelled ? nil : found
         } onResult: { _, result in
             guard gen == matchGen else { return }
             searchedModules += 1
@@ -2032,7 +2093,7 @@ struct TMDBDetailView: View {
                 matches.append(result)
             }
         }
-        if gen == matchGen { matching = false }
+        if gen == matchGen { matching = false; tryAutoPlay() }
     }
 }
 
@@ -2661,16 +2722,7 @@ struct PlaybackSettingsView: View {
 
     var body: some View {
         Form {
-            if show("网盘 115 夸克 百度 UC 阿里 天翼 迅雷 pikpak cookie 登录") {
-                Section("网盘") {
-                    NavigationLink {
-                        NetdiskView()
-                    } label: {
-                        Label("网盘配置中心（115 / 夸克 / 百度等）",
-                              systemImage: "externaldrive.fill")
-                    }
-                }
-            }
+            // 网盘入口只在设置页顶部（媒体库网格另有入口），播放设置不重复
             if show("自动播放 下一集 详情小窗 auto") {
                 Section("自动播放") {
                     Toggle("进入详情自动播放（顶部小窗）", isOn: $autoPlayOnDetail)
@@ -3505,7 +3557,7 @@ struct EmbyDetailView: View {
                                             Button {
                                                 selectedEpisodeId = ep.Id
                                                 selectedVariantId = nil
-                                                inlinePlay = true
+                                                Task { await startInlinePlay(ep: ep) }
                                             } label: {
                                                 VStack(alignment: .leading, spacing: 8) {
                                                     PosterImage(urlString: client.imageURL(item: ep),
@@ -3636,7 +3688,11 @@ struct EmbyDetailView: View {
                 playLabel: isSeries && selectedEpisode == nil
                     ? (loading ? "加载集数中…" : "暂无集数") : "播放",
                 canPlay: !isSeries || selectedEpisode != nil,
-                onPlay: { inlinePlay = true })
+                onPlay: {
+                    if let ep = isSeries ? selectedEpisode : item {
+                        Task { await startInlinePlay(ep: ep) }
+                    }
+                })
         }
     }
 
@@ -3646,7 +3702,7 @@ struct EmbyDetailView: View {
         Button {
             selectedEpisodeId = ep.Id
             selectedVariantId = nil
-            inlinePlay = true
+            Task { await startInlinePlay(ep: ep) }
         } label: {
             Label(label, systemImage: "play.fill")
                 .font(.headline).frame(maxWidth: .infinity).padding(.vertical, 16)
@@ -3670,6 +3726,17 @@ struct EmbyDetailView: View {
                                } ?? episodeLabel(ep))
         }
         .buttonStyle(PressableButtonStyle())
+    }
+
+    /// 起播前等版本列表到位选最高画质：旧版 inlinePlay 先置位，
+    /// 版本后到时 mediaSourceId 仍是 nil 的默认版、窗 id 不变不重解析
+    private func startInlinePlay(ep: EmbyItem) async {
+        await loadVariants(epId: ep.Id)
+        guard (isSeries ? selectedEpisode : item)?.Id == ep.Id else { return }
+        if variantsForId == ep.Id {
+            selectedVariantId = sortedVariants.first?.id
+        }
+        inlinePlay = true
     }
 
     private func loadVariants(epId: String) async {
@@ -3722,7 +3789,7 @@ resolveInitialURL: { try await client.playbackURL(itemId: item.Id, mediaSourceId
         let seriesId = item.type == "Episode" ? item.SeriesId : item.Id
         guard isSeries, let seriesId else {
             loading = false
-            if AutoPlayPref.enabled { inlinePlay = true }
+            if AutoPlayPref.enabled { await startInlinePlay(ep: item) }
             return
         }
         loading = true
@@ -3748,7 +3815,9 @@ resolveInitialURL: { try await client.playbackURL(itemId: item.Id, mediaSourceId
             selectedEpisodeId = seasonEpisodes.first?.Id ?? episodes.first?.Id
         }
         // 剧集同样自动播（用户定版）：续播集已定位选中，无历史首集
-        if AutoPlayPref.enabled, selectedEpisode != nil { inlinePlay = true }
+        if AutoPlayPref.enabled, let ep = selectedEpisode {
+            await startInlinePlay(ep: ep)
+        }
     }
 
     private var resumeEpisode: EmbyItem? {
@@ -3910,6 +3979,7 @@ struct DirectPlayerPage: View {
         terminalError = "播放失败：三内核都连不上"
             + (URL(string: activeURL)?.host.map { "（\($0)）" } ?? "")
             + "。可重试或换线。"
+        triedVariantIdx = []
     }
     // 直连页只有 Emby/猫源点播，isLive 不靠标题猜（含「直播」二字的片名会误判）。
     // isLiveInput 目前无调用方传 true（Emby/猫源三处均默认 false），保留入参供将来直播直连，
@@ -4568,6 +4638,9 @@ extension DirectPlayerPage {
         selectGen += 1
         let gen = selectGen
         epIndex = idx
+        // 切集重置 tried 账：旧集试过的档不带到新集
+        triedVariantIdx = []
+        terminalError = nil
         aetherTime = 0   // 弹幕时钟随切集归零，旧集时刻不串新集窗口
         // 清晰度串台修复：旧集档位作废（标签/下标都不沿用），本集只有 resolve 回的单 url
         variantIndex = nil
@@ -4654,6 +4727,7 @@ struct MerlinPlayerView: View {
     var isFavorite: Bool? = nil
     var onToggleFavorite: (() -> Void)? = nil
     @Environment(\.scenePhase) private var scenePhase
+    @State private var wasBackgrounded = false
     @State private var skippedIntro = false
     @State private var skippedOutro = false
     @State private var autoNextFired = false
@@ -5063,12 +5137,19 @@ struct MerlinPlayerView: View {
             }
         }
         .onChange(of: scenePhase) { phase in
-            // BUG-21：切后台/锁屏快照，回前台按意图续播原位置（与通知同口径幂等）
+            // inactive（控制中心/PiP 转场/来电横幅）不快照不误停；
+            // 只有真进 background 才快照，回 active 才恢复
             switch phase {
-            case .background, .inactive:
+            case .background:
+                wasBackgrounded = true
                 coordinator.handleScenePhaseBackground()
             case .active:
-                coordinator.handleScenePhaseActive()
+                if wasBackgrounded {
+                    wasBackgrounded = false
+                    coordinator.handleScenePhaseActive()
+                }
+            case .inactive:
+                break
             @unknown default:
                 break
             }
@@ -5803,6 +5884,7 @@ struct GlobalSearchView: View {
     @State private var searched = 0
     @State private var searchFailed = 0
     @State private var searchGen = 0
+    @State private var searchTask: Task<Void, Never>?
     @State private var showSearchScope = false
     @AppStorage("search.history") private var searchHistoryJSON = "[]"
     @FocusState private var searchFocused: Bool
@@ -5849,7 +5931,7 @@ struct GlobalSearchView: View {
                                 .submitLabel(.search)
                                 .textInputAutocapitalization(.never)
                                 .autocorrectionDisabled()
-                                .onSubmit { Task { await search() } }
+                                .onSubmit { startSearch() }
                             if !keyword.isEmpty {
                                 Button { keyword = "" } label: {
                                     Image(systemName: "xmark.circle.fill")
@@ -5873,7 +5955,7 @@ struct GlobalSearchView: View {
                                         ForEach(searchHistory, id: \.self) { word in
                                             Button(word) {
                                                 keyword = word
-                                                Task { await search() }
+                                                startSearch()
                                             }
                                             .font(.subheadline)
                                             .padding(.horizontal, 12).padding(.vertical, 6)
@@ -5987,6 +6069,12 @@ struct GlobalSearchView: View {
             .fullScreenCover(isPresented: $showSearchScope) { SearchScopeView().fullScreenBack(floating: false) }
         }
     }
+    /// 新搜索先取消旧滑窗（旧版只挡回填，旧搜索继续占源记沉底）
+    private func startSearch() {
+        searchTask?.cancel()
+        searchTask = Task { await search() }
+    }
+
     private func search() async {
         let kw = keyword.trimmingCharacters(in: .whitespaces)
         searchGen += 1; let gen = searchGen
@@ -6032,10 +6120,11 @@ struct GlobalSearchView: View {
                     "search", params: ["keyword": kw, "page": 1, "extra": [:]],
                     timeout: MatchLatency.searchTimeout(module))
                 MatchLatency.recordSearch(module, seconds: Date().timeIntervalSince(t0),
-                                          wasCold: cold)
+                                          wasCold: cold, cancelled: Task.isCancelled)
                 return r.items.isEmpty ? nil : (module, r.items, false)
             } catch {
-                MatchLatency.recordSearch(module, seconds: 12, wasCold: cold)
+                MatchLatency.recordSearch(module, seconds: 12, wasCold: cold,
+                                          cancelled: Task.isCancelled)
                 return (module, [Item](), true)
             }
         } onResult: { _, result in
@@ -6046,7 +6135,7 @@ struct GlobalSearchView: View {
                 else { results.append((result.0, result.1)) }
             }
         }
-        if gen == searchGen {
+        if gen == searchGen, !Task.isCancelled {
             embyResults = await embyTask.value
             searching = false
         } else { embyTask.cancel() }

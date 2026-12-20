@@ -217,6 +217,31 @@ final class ModuleStore: ObservableObject {
         saveSubscriptions()
     }
 
+    /// 离线/DNS 类错误：本机网络问题不等于订阅坏，不标红（DNS 解析
+    /// 失败同理豁免，cannotConnectToHost 是真连不上主机、不豁免）。
+    static func isOfflineOrDNSError(_ error: Error) -> Bool {
+        let code: URLError.Code?
+        if let urlError = error as? URLError {
+            code = urlError.code
+        } else {
+            let ns = error as NSError
+            code = ns.domain == NSURLErrorDomain
+                ? URLError.Code(rawValue: ns.code) : nil
+        }
+        guard let code else { return false }
+        return [.notConnectedToInternet, .cancelled, .dataNotAllowed,
+                .networkConnectionLost,
+                .cannotFindHost, .dnsLookupFailed].contains(code)
+    }
+
+    /// 离线/DNS 豁免时只推进 probeAt（防进页反复探），不改既有
+    /// probeOK/probeError/lastError——旧异常不藏、新离线不红。
+    private func advanceProbeAt(id: String) {
+        guard let i = subscriptions.firstIndex(where: { $0.id == id }) else { return }
+        subscriptions[i].probeAt = Date()
+        saveSubscriptions()
+    }
+
     /// 真探活：实拉订阅地址验 HTTP 200 + 内容是可解析的订阅清单，
     /// 结果落盘三态（正常/异常+原因/未验）。超时/失败都记异常原因，不假绿。
     func probeSubscription(_ sub: SubscriptionRecord) async {
@@ -228,10 +253,10 @@ final class ModuleStore: ObservableObject {
             }
             setProbe(id: sub.id, ok: true, error: nil)
         } catch {
-            // 离线/取消不记异常（对照映匣审计）：断网不把全订阅判死
-            if let code = (error as? URLError)?.code,
-               [.notConnectedToInternet, .cancelled, .dataNotAllowed,
-                .networkConnectionLost].contains(code) {
+            // 离线/DNS/取消不记异常（对照映匣审计）：断网不把全订阅
+            // 判死；推进 probeAt 防反复进页反复探
+            if Self.isOfflineOrDNSError(error) {
+                advanceProbeAt(id: sub.id)
                 return
             }
             let msg = (error as? URLError)?.code == .timedOut
@@ -284,6 +309,16 @@ final class ModuleStore: ObservableObject {
             }
             return summary
         } catch {
+            // 手动更新遇离线/DNS 不标红：只记尝试时间+推进 probeAt，
+            // 不写 lastError/probe 异常（错误仍抛给 UI 当场提示）
+            if Self.isOfflineOrDNSError(error) {
+                if let i = subscriptions.firstIndex(where: { $0.id == sub.id }) {
+                    subscriptions[i].lastAttemptAt = Date()
+                    saveSubscriptions()
+                }
+                advanceProbeAt(id: sub.id)
+                throw error
+            }
             if let i = subscriptions.firstIndex(where: { $0.id == sub.id }) {
                 subscriptions[i].lastError = Self.humanImportError(error)
                 subscriptions[i].lastAttemptAt = Date()

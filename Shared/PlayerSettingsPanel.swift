@@ -82,6 +82,104 @@ enum PlayerPrefs {
     static var startsMuted: Bool {
         UserDefaults.standard.object(forKey: "settings.startsMuted") as? Bool ?? false
     }
+    // 倍速按剧键：只认「 · 」集名分隔，剧名内含裸「·」不截断（旧版按裸·
+    // 截首段，不同剧同首段串速）；空标题/空剧名回 nil，读写都不落盘。
+    static func showSpeedKey(title: String) -> String? {
+        let head = title.components(separatedBy: " · ").first ?? title
+        let key = head.trimmingCharacters(in: .whitespaces)
+        return key.isEmpty ? nil : key
+    }
+    static func savedShowRate(title: String) -> Double? {
+        guard let key = showSpeedKey(title: title) else { return nil }
+        if let v = UserDefaults.standard.object(forKey: "speed." + key) as? Double {
+            return v
+        }
+        // 旧键迁移读：旧版按裸·截首段存的，同键不重复查
+        let legacy = title.components(separatedBy: "·").first?
+            .trimmingCharacters(in: .whitespaces) ?? ""
+        if !legacy.isEmpty, legacy != key {
+            return UserDefaults.standard.object(forKey: "speed." + legacy) as? Double
+        }
+        return nil
+    }
+    static func rememberShowRate(title: String, rate: Float) {
+        guard let key = showSpeedKey(title: title) else { return }
+        UserDefaults.standard.set(Double(rate), forKey: "speed." + key)
+    }
+    // 开始静音会话交接（三内核共用 UserDefaults，本文件编进三个 target，
+    // 静态变量跨 framework 不共享，只能落盘交接）：切内核/切集新视图先 claim
+    // 上一视图的静音态（用户已取消静音不重新静音、仍静音则继承），退场视图
+    // 延迟恢复系统音量，新视图 claim 后旧视图不再恢复，防恢复覆盖新会话。
+    struct StartMuteState {
+        var muted: Bool
+        var savedVolume: Float?
+        var source: String
+    }
+    private static let muteOwnerKey = "muteSession.owner"
+    private static let muteAtKey = "muteSession.at"
+    private static let muteAliveKey = "muteSession.alive"
+    private static let muteMutedKey = "muteSession.muted"
+    private static let muteSavedKey = "muteSession.savedVolume"
+    private static let muteSourceKey = "muteSession.source"
+    static func claimStartMute(owner: String) -> StartMuteState? {
+        let ud = UserDefaults.standard
+        let prevOwner = ud.string(forKey: muteOwnerKey)
+        let at = ud.double(forKey: muteAtKey)
+        let age = Date().timeIntervalSince1970 - at
+        // 上一视图还活着（切集/切内核新旧视图重叠）或刚退场 3 秒内：继承
+        let inherit = prevOwner != nil && prevOwner != owner
+            && ((ud.bool(forKey: muteAliveKey) && age < 15) || age < 3)
+        let state = inherit ? StartMuteState(
+            muted: ud.bool(forKey: muteMutedKey),
+            savedVolume: ud.object(forKey: muteSavedKey) as? Double != nil
+                ? Float(ud.double(forKey: muteSavedKey)) : nil,
+            source: ud.string(forKey: muteSourceKey) ?? "") : nil
+        ud.set(owner, forKey: muteOwnerKey)
+        ud.set(true, forKey: muteAliveKey)
+        ud.set(Date().timeIntervalSince1970, forKey: muteAtKey)
+        if state == nil {
+            ud.set(false, forKey: muteMutedKey)
+            ud.removeObject(forKey: muteSavedKey)
+        }
+        return state
+    }
+    static func updateStartMute(owner: String, muted: Bool,
+                                savedVolume: Float?, source: String) {
+        let ud = UserDefaults.standard
+        guard ud.string(forKey: muteOwnerKey) == owner else { return }
+        ud.set(muted, forKey: muteMutedKey)
+        if let savedVolume {
+            ud.set(Double(savedVolume), forKey: muteSavedKey)
+        } else {
+            ud.removeObject(forKey: muteSavedKey)
+        }
+        ud.set(source, forKey: muteSourceKey)
+        ud.set(Date().timeIntervalSince1970, forKey: muteAtKey)
+    }
+    static func touchStartMute(owner: String) {
+        let ud = UserDefaults.standard
+        guard ud.string(forKey: muteOwnerKey) == owner else { return }
+        ud.set(Date().timeIntervalSince1970, forKey: muteAtKey)
+    }
+    // 退场：先登记交接态，1.2 秒内无新视图 claim 才真恢复（restore 由调用方
+    // 做，内含「用户已改音量不覆盖」判定）；被 claim 则旧视图什么都不做。
+    static func releaseStartMute(owner: String, muted: Bool,
+                                 savedVolume: Float?, source: String,
+                                 restore: @escaping @MainActor () -> Void) {
+        let ud = UserDefaults.standard
+        guard ud.string(forKey: muteOwnerKey) == owner else { return }
+        updateStartMute(owner: owner, muted: muted,
+                        savedVolume: savedVolume, source: source)
+        ud.set(false, forKey: muteAliveKey)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
+            let ud = UserDefaults.standard
+            guard ud.string(forKey: muteOwnerKey) == owner,
+                  !ud.bool(forKey: muteAliveKey) else { return }
+            MainActor.assumeIsolated { restore() }
+            ud.removeObject(forKey: muteOwnerKey)
+            ud.removeObject(forKey: muteAtKey)
+        }
+    }
     // 后台声音：开=进后台不暂停、不自动 PiP；关=维持原自动 PiP/暂停口径
     static var backgroundSound: Bool {
         UserDefaults.standard.object(forKey: "settings.backgroundSound") as? Bool ?? false

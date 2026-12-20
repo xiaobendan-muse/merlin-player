@@ -105,32 +105,42 @@ enum BackupService {
         return backup
     }
 
-    /// 字段级剥订阅 URL 密钥（2号复核 P0）：只动 subscriptions.json 的
-    /// url 与 modules.json 的 subscriptionURL 字段，绝不全文正则——模块
-    /// code 字符串里的 URL 被剥会吞转义引号、JSON 提前终止、恢复全丢。
-    /// 解析失败原样返回（宁可不剥，不许剥坏）。
+    /// 字段级剥订阅 URL 密钥（2号复核 P0）：只动 url/subscriptionURL/
+    /// sourceURL/ext/icon 字段，绝不全文正则——模块 code 字符串里的 URL
+    /// 被剥会吞转义引号、JSON 提前终止、恢复全丢。
+    /// fail-closed：JSON 解析/再序列化失败回空数组 JSON，绝不回原文
+    /// （原文可能带 token 查询串）；字段值解析不成 URL 直接剥掉该字段。
     static func stripURLSecrets(_ text: String, fileName: String) -> String {
-        let field: String
         switch fileName {
-        case "subscriptions.json": field = "url"
-        case "modules.json": field = "subscriptionURL" // sourceURL 下方同剥
+        case "subscriptions.json", "modules.json": break
         default: return text
         }
         guard let obj = try? JSONSerialization.jsonObject(with: Data(text.utf8)),
-              var list = obj as? [[String: Any]] else { return text }
+              var list = obj as? [[String: Any]] else { return "[]" }
         for i in list.indices {
-            for f in [field, "sourceURL"] {
-                guard let raw = list[i][f] as? String,
-                      var c = URLComponents(string: raw),
-                      c.query != nil || c.fragment != nil || c.user != nil || c.password != nil
-                else { continue }
+            for f in ["url", "subscriptionURL", "sourceURL", "ext", "icon"] {
+                guard let raw = list[i][f] as? String else {
+                    // 非字符串形态无法核 URL 结构，fail-closed 剥字段
+                    if list[i][f] != nil { list[i].removeValue(forKey: f) }
+                    continue
+                }
+                guard var c = URLComponents(string: raw) else {
+                    list[i].removeValue(forKey: f)
+                    continue
+                }
+                guard c.query != nil || c.fragment != nil
+                        || c.user != nil || c.password != nil else { continue }
                 c.query = nil; c.fragment = nil; c.user = nil; c.password = nil
-                if let clean = c.string { list[i][f] = clean }
+                if let clean = c.string {
+                    list[i][f] = clean
+                } else {
+                    list[i].removeValue(forKey: f)
+                }
             }
         }
         guard let data = try? JSONSerialization.data(
                 withJSONObject: list, options: [.sortedKeys]),
-              let out = String(data: data, encoding: .utf8) else { return text }
+              let out = String(data: data, encoding: .utf8) else { return "[]" }
         return out
     }
 

@@ -222,24 +222,63 @@ final class PythonModuleHost {
     // 回环地址归一：spider 按 TVBox 本地服务拼 127.0.0.1:<旧端口>/proxy?do=py&…
     // 或自起清洗服务带 url= 直链参数，旧端口在本机无服务必 -1004 连不上。
     // proxy 形态转本机 PythonProxyServer 注册；带嵌入直链的取直链。
+    // query 必须原样透传：旧版 queryItems 解码后用 .urlQueryAllowed 重编码，
+    // 该集合不转义 &/=，嵌套签名里 %26 解成 & 后被拆成新参数、签名当场作废。
+    // 原样串里 %26 仍是值内字符，注册侧按 & 切分才不会误拆。
     private func normalizeLoopback(_ raw: String) async throws -> String? {
         guard let u = URL(string: raw), let host = u.host,
               host == "127.0.0.1" || host == "localhost" else { return nil }
+        // 原始 query 子串（? 后、# 前）逐字保留，不解码不重编码
+        var rawQuery = ""
+        if let q = raw.firstIndex(of: "?") {
+            let rest = raw[raw.index(after: q)...]
+            rawQuery = String(rest.split(separator: "#", maxSplits: 1,
+                                         omittingEmptySubsequences: false).first ?? "")
+        }
         let items = URLComponents(url: u, resolvingAgainstBaseURL: false)?
             .queryItems ?? []
-        if u.path.contains("proxy") {
-            let q = items.map { item -> String in
-                let v = item.value?.addingPercentEncoding(
-                    withAllowedCharacters: .urlQueryAllowed) ?? ""
-                return item.name + "=" + v
-            }.joined(separator: "&")
+        let isPyProxy = u.path.contains("proxy")
+            || items.contains { $0.name == "do" && $0.value == "py" }
+        if isPyProxy {
+            // 已带 do=py 不重复拼；无 query 时只给 do=py
+            let proxyURL = rawQuery.isEmpty ? "proxy://do=py"
+                : (rawQuery == "do=py" || rawQuery.hasPrefix("do=py&")
+                   ? "proxy://" + rawQuery
+                   : "proxy://do=py&" + rawQuery)
             return try await PythonProxyServer.shared.register(
-                module: module, proxyURL: "proxy://do=py&" + q)
+                module: module, proxyURL: proxyURL)
         }
         for item in items where ["url", "u", "src"].contains(item.name) {
             if let v = item.value, v.hasPrefix("http") { return v }
         }
+        // 自起 /play 清单：路径段里嵌百分号编码的直链时解出来用；
+        // 只有本机 id 的 /play/<id>.m3u8 无从还原（旧端口无服务），
+        // 交 localProxy 按 path 参数试（spider 的 localProxy 常认 type/url，
+        // 认不了会在播放器显形，不静默回死地址冒充可用）
+        let segments = u.path.split(separator: "/").map(String.init)
+        for seg in segments {
+            if let decoded = seg.removingPercentEncoding,
+               decoded.hasPrefix("http://") || decoded.hasPrefix("https://") {
+                return decoded
+            }
+        }
+        if segments.first == "play" || u.path.contains("/play") {
+            let tail = segments.dropFirst().joined(separator: "/")
+            var q = "do=py&type=play&path=" + tail
+            if !rawQuery.isEmpty { q += "&" + rawQuery }
+            return try await PythonProxyServer.shared.register(
+                module: module, proxyURL: "proxy://" + q)
+        }
         return nil
+    }
+
+    /// proxy:// / 回环单址归一（主链、档位、字幕、音轨、弹幕共用）
+    private func rewriteOneURL(_ url: String) async throws -> String? {
+        if url.hasPrefix("proxy://") {
+            return try await PythonProxyServer.shared.register(
+                module: module, proxyURL: url)
+        }
+        return try await normalizeLoopback(url)
     }
 
     private func rewriteProxyURLs(_ json: String) async throws -> String {
@@ -247,25 +286,40 @@ final class PythonModuleHost {
                 || json.contains("localhost"),
               var obj = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any]
         else { return json }
-        if let url = obj["url"] as? String, url.hasPrefix("proxy://") {
-            obj["url"] = try await PythonProxyServer.shared.register(module: module, proxyURL: url)
-            obj["parse"] = "0"
-        } else if let url = obj["url"] as? String,
-                  let fixed = try await normalizeLoopback(url) {
+        if let url = obj["url"] as? String,
+           let fixed = try await rewriteOneURL(url) {
             obj["url"] = fixed
             obj["parse"] = "0"
         }
         if var variants = obj["variants"] as? [[String: Any]] {
             for i in variants.indices {
-                if let url = variants[i]["url"] as? String, url.hasPrefix("proxy://") {
-                    variants[i]["url"] = try await PythonProxyServer.shared
-                        .register(module: module, proxyURL: url)
-                } else if let url = variants[i]["url"] as? String,
-                          let fixed = try await normalizeLoopback(url) {
+                if let url = variants[i]["url"] as? String,
+                   let fixed = try await rewriteOneURL(url) {
                     variants[i]["url"] = fixed
                 }
             }
             obj["variants"] = variants
+        }
+        // 字幕/音轨/弹幕同为回环或 proxy:// 时一并归一：旧版只改主链与档位，
+        // 字幕音轨仍指旧端口必连不上（无声/无字幕且不报错）
+        if var subs = obj["subtitles"] as? [[String: Any]] {
+            for i in subs.indices {
+                if let url = subs[i]["url"] as? String,
+                   let fixed = try await rewriteOneURL(url) {
+                    subs[i]["url"] = fixed
+                }
+            }
+            obj["subtitles"] = subs
+        }
+        if var audio = obj["audio"] as? [String: Any],
+           let url = audio["url"] as? String,
+           let fixed = try await rewriteOneURL(url) {
+            audio["url"] = fixed
+            obj["audio"] = audio
+        }
+        if let danmaku = obj["danmaku"] as? String,
+           let fixed = try await rewriteOneURL(danmaku) {
+            obj["danmaku"] = fixed
         }
         guard let data = try? JSONSerialization.data(withJSONObject: obj),
               let text = String(data: data, encoding: .utf8) else { return json }
@@ -407,10 +461,28 @@ final class PythonProxyServer {
             throw JSError.message("Python 本地代理起不来，proxy:// 地址无法播放")
         }
         var params: [String: Any] = [:]
-        if let comps = URLComponents(string: proxyURL) {
-            for item in comps.queryItems ?? [] where item.name != "do" {
-                params[item.name] = item.value ?? ""
-            }
+        // proxy://do=py&k=v 形态无 ?，URLComponents.queryItems 恒 nil，
+        // 旧版 params 恒空、localProxy 拿不到任何参数。手动按 & 切原始串：
+        // 值内 %26/%3D 在切分时仍是编码形态不会误拆，切完再逐值解码，
+        // 解出的 &/= 只进值本身。兼容 proxy://?k=v 与 proxy://host?k=v。
+        var rawParams = proxyURL
+        if let schemeEnd = rawParams.range(of: "://") {
+            rawParams = String(rawParams[schemeEnd.upperBound...])
+        }
+        if let q = rawParams.firstIndex(of: "?") {
+            rawParams = String(rawParams[rawParams.index(after: q)...])
+        }
+        if let hash = rawParams.firstIndex(of: "#") {
+            rawParams = String(rawParams[..<hash])
+        }
+        for pair in rawParams.split(separator: "&", omittingEmptySubsequences: true) {
+            let kv = pair.split(separator: "=", maxSplits: 1,
+                                omittingEmptySubsequences: false)
+            guard let rawKey = kv.first, !rawKey.isEmpty else { continue }
+            let key = String(rawKey).removingPercentEncoding ?? String(rawKey)
+            if key == "do" { continue }
+            let rawValue = kv.count > 1 ? String(kv[1]) : ""
+            params[key] = rawValue.removingPercentEncoding ?? rawValue
         }
         let token = UUID().uuidString.replacingOccurrences(of: "-", with: "")
         lock.lock()

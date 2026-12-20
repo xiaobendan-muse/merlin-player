@@ -2,6 +2,7 @@ import SwiftUI
 import AVFoundation
 import AVKit
 import AetherKit
+import MediaPlayer
 
 // MARK: - 原生 AVPlayer 协调器（替代旧软解内核的 AVPlayer 档与重封装本地 HLS 呈现）
 //
@@ -61,15 +62,45 @@ final class NativePlayerCoordinator: NSObject, ObservableObject, AVPictureInPict
     @Published var volume: Float = 1 {
         didSet {
             player.volume = volume
-            if volume > 0, isMutedUser { isMutedUser = false; player.isMuted = false }
+            if volume > 0, isMutedUser {
+                isMutedUser = false
+                restoreInheritedSystemVolume()
+                syncMuteSession()
+            }
+            applyMute()
         }
     }
-    // 开始静音：会话首载读一次，换集/重建不重读；喇叭钮/音量手势取消
+    // 开始静音：会话首载读一次，换集/重建不重读；喇叭钮/音量手势取消。
+    // 切内核继承上一内核静音态（PlayerPrefs 交接），不重新静音。
     @Published var isMutedUser = false
     private var didApplyStartMute = false
+    private let muteOwner = UUID().uuidString
+    // 从 Aether/FS 切来时系统音量已被压 0：记原音量，取消静音/退场时恢复，
+    // 否则 player 解静音了系统仍 0，永久无声。
+    private var inheritedSavedVolume: Float?
+    // 有效静音 = 用户静音 或 续播定位未落地；所有解静音路径都走这里，
+    // 定位中点喇叭/调音量/点播放都不许提前出 0 秒声。
+    private func applyMute() {
+        player.isMuted = isMutedUser || pendingStartAt > 5 || resumeSeekInFlight
+    }
+    private func syncMuteSession() {
+        PlayerPrefs.updateStartMute(owner: muteOwner, muted: isMutedUser,
+                                    savedVolume: inheritedSavedVolume,
+                                    source: "native")
+    }
+    private func restoreInheritedSystemVolume() {
+        guard let saved = inheritedSavedVolume else { return }
+        inheritedSavedVolume = nil
+        // 用户已用硬件键把音量拉起来：不覆盖用户新音量
+        if AVAudioSession.sharedInstance().outputVolume <= 0.01 {
+            NativeSystemVolume.set(saved > 0.01 ? saved : 0.5)
+        }
+    }
     func toggleMute() {
         isMutedUser.toggle()
-        player.isMuted = isMutedUser
+        if !isMutedUser { restoreInheritedSystemVolume() }
+        applyMute()
+        syncMuteSession()
     }
 
     let player: AVPlayer = {
@@ -90,6 +121,15 @@ final class NativePlayerCoordinator: NSObject, ObservableObject, AVPictureInPict
     private var failureFired = false
     private var pendingStartAt: Double = 0
     private var resumeSeekInFlight = false  // 续播定位中：play() 不许提前解静音出0秒声
+    // 续播定位代次：同 item 多次定位/用户 seek/换 item 后，旧 seek 回调
+    // 不许清新标志、解静音、误播、覆盖进度显示。
+    private var resumeSeekGeneration = 0
+    private func cancelResumeSeek() {
+        resumeSeekGeneration += 1
+        resumeSeekInFlight = false
+        pendingStartAt = 0
+        applyMute()
+    }
     private var updateTick = 0
     // BUG-21 外界干扰续播：用户意图与系统暂停分离。play()/pause() 改意图；
     // 系统中断/切后台只改真实状态，恢复时按意图+快照补播，不从头不报错。
@@ -154,13 +194,17 @@ final class NativePlayerCoordinator: NSObject, ObservableObject, AVPictureInPict
         stopAetherPiPSession()
         // 同 URL 换 headers（令牌续期/Cookie 变更）必须重载,旧版只比 URL 会拿旧头播到失败
         if loadedURL == url && loadedHeaders == headers {
-            // 同 URL 重入：不重载，但 startAt 要生效（旧版直接 return 丢续播点）
+            // 同 URL 重入：不重载，但 startAt 要生效（旧版直接 return 丢续播点）。
+            // 无论哪支都先作废旧定位代次：旧回调不清新标志、不解新静音；
+            // startAt<=5 或已在目标附近则取消待定位并解续播静音，防永久无声。
+            let targetChanged = pendingStartAt != startAt
+            cancelResumeSeek()
+            if player.currentItem?.status != .failed { failureFired = false }
             if startAt > 5, abs(player.currentTime().seconds - startAt) > 3 {
                 pendingStartAt = startAt
-                player.isMuted = true  // 同URL重入续播同样先静音定位
+                if targetChanged { lastSeekAt = Date() }
+                applyMute()  // 同URL重入续播同样先静音定位
                 applyPendingStartAt()
-            } else if pendingStartAt <= 5 && !resumeSeekInFlight {
-                player.isMuted = isMutedUser  // 重入不清旧静音会永久无声
             }
             if player.currentItem?.status == .failed { retryPlayback() } else { play() }
             return
@@ -168,7 +212,14 @@ final class NativePlayerCoordinator: NSObject, ObservableObject, AVPictureInPict
         loadedURL = url
         loadedHeaders = headers
         failureFired = false
+        // 换 item 清续播标志并作废旧回调代次：旧 seek 回调 item 不符直接
+        // return 不清标志，新集无续播点时标志残留会让 play() 永不解静音。
+        resumeSeekGeneration += 1
+        resumeSeekInFlight = false
         pendingStartAt = startAt
+        // 续播定位从 load 起计 seek 宽限（等产出/等 ready 期间看门狗不误降），
+        // 只在 load 记一次，updateTimes 重试不每轮刷新拖长宽限。
+        if startAt > 5 { lastSeekAt = Date() }
         errorText = nil
         // 进度显示先种子续播位，不闪 0:00（照映匣起播先定位）
         currentTime = startAt > 5 ? Int(startAt) : 0
@@ -192,10 +243,19 @@ final class NativePlayerCoordinator: NSObject, ObservableObject, AVPictureInPict
         player.volume = volume
         if !didApplyStartMute {
             didApplyStartMute = true
-            isMutedUser = PlayerPrefs.startsMuted
+            if let inherited = PlayerPrefs.claimStartMute(owner: muteOwner) {
+                // 切内核继承：用户已取消静音不重新静音；仍静音保持静音
+                isMutedUser = inherited.muted
+                if inherited.muted, inherited.source != "native" {
+                    inheritedSavedVolume = inherited.savedVolume
+                }
+            } else {
+                isMutedUser = PlayerPrefs.startsMuted
+            }
+            syncMuteSession()
         }
         // 开始静音或续播 seek 落地前静音，防先出 0 秒声
-        player.isMuted = isMutedUser || startAt > 5
+        applyMute()
         player.automaticallyWaitsToMinimizeStalling = false
 
         statusObservation?.invalidate()
@@ -211,6 +271,12 @@ final class NativePlayerCoordinator: NSObject, ObservableObject, AVPictureInPict
                     self.applyPendingStartAt()
                 case .failed:
                     self.isPaused = true
+                    // 失败作废续播定位并解续播静音：seek 回调可能永不来，
+                    // 标志残留会让重试/切内核后永久无声。
+                    self.resumeSeekGeneration += 1
+                    self.resumeSeekInFlight = false
+                    self.pendingStartAt = 0
+                    self.applyMute()
                     if self.interruptionMonitor.suppressesWatchdog {
                         // 干扰/断网中失败先记账，恢复时退避重建，不立刻降档/困死
                         self.pendingFailureDuringInterruption = true
@@ -288,11 +354,14 @@ final class NativePlayerCoordinator: NSObject, ObservableObject, AVPictureInPict
     // updateTimes 每 0.5 秒重试，追上才 seek 并清。
     private func applyPendingStartAt() {
         guard pendingStartAt > 5, player.currentItem != nil else { return }
-        let total = player.currentItem?.duration.seconds ?? 0
+        let itemTotal = player.currentItem?.duration.seconds ?? 0
+        // EVENT 清单 item 时长 indefinite，近结尾判定须并入 demuxer 已知
+        // 总时长，否则续播点永远等不到 seekable 追上、静音暂停困死。
+        let total = max(itemTotal.isFinite ? itemTotal : 0, knownDuration)
         // 续播点接近结尾不误跳：放弃定位正常起播
-        if total.isFinite, total > 0, pendingStartAt >= total - 10 {
+        if total > 0, pendingStartAt >= total - 10 {
             pendingStartAt = 0
-            player.isMuted = isMutedUser  // 近结尾放弃定位也须解续播静音
+            applyMute()  // 近结尾放弃定位也须解续播静音
             if wantsPlayback { play() }
             return
         }
@@ -301,18 +370,22 @@ final class NativePlayerCoordinator: NSObject, ObservableObject, AVPictureInPict
         let target = pendingStartAt
         pendingStartAt = 0
         resumeSeekInFlight = true
+        resumeSeekGeneration += 1
+        let generation = resumeSeekGeneration
         lastSeekAt = Date()  // 续播定位同样计 seek 宽限，看门狗不误降
         let item = player.currentItem
-        // seek 完成才 play，定位前不出 0 秒画面/声音
+        applyMute()
+        // seek 完成才 play，定位前不出 0 秒画面/声音；代次校验挡旧回调
         player.seek(to: CMTime(seconds: target, preferredTimescale: 600),
                     toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
             Task { @MainActor in
-                guard let self, self.player.currentItem === item else { return }
+                guard let self, self.player.currentItem === item,
+                      generation == self.resumeSeekGeneration else { return }
                 self.resumeSeekInFlight = false
                 self.lastSeekAt = Date()  // 宽限从定位落地起算，长 seek 不吃宽限
                 self.currentTime = Int(target)
                 // 用户定位期间暂停：不误播，但必须解静音，之后 play 不永久无声
-                self.player.isMuted = self.isMutedUser
+                self.applyMute()
                 if self.wantsPlayback { self.play() }
             }
         }
@@ -360,9 +433,13 @@ final class NativePlayerCoordinator: NSObject, ObservableObject, AVPictureInPict
         applyPendingStartAt()
         // 降档切原生后自动续播兜底：意图在播、已ready、却暂停且无待定位
         // （seek完成回调丢失等）时补play；用户主动暂停wantsPlayback=false不误播
-        if wantsPlayback, pendingStartAt <= 5, item.status == .readyToPlay,
+        if wantsPlayback, pendingStartAt <= 5, !resumeSeekInFlight,
+           item.status == .readyToPlay,
            player.timeControlStatus == .paused, errorText == nil {
             play()
+        }
+        if updateTick % 10 == 0, didApplyStartMute {
+            PlayerPrefs.touchStartMute(owner: muteOwner)
         }
         // PiP/退页后视图 task 已取消，进度由 coordinator 自己落盘（每约 5 秒）
         if updateTick % 10 == 0, !isLivePlayback, !progressKey.isEmpty,
@@ -419,10 +496,15 @@ final class NativePlayerCoordinator: NSObject, ObservableObject, AVPictureInPict
             retryPlayback()
             return
         }
-        isPaused = false
-        if pendingStartAt <= 5 && !resumeSeekInFlight {
-            player.isMuted = isMutedUser
+        // 续播定位未落地：只记意图不真起播，防 0 秒画面/声音先出；
+        // seek 落地回调按 wantsPlayback 补播。待定位（等产出）同理。
+        if pendingStartAt > 5 || resumeSeekInFlight {
+            applyMute()
+            applyPendingStartAt()
+            return
         }
+        isPaused = false
+        applyMute()
         player.playImmediately(atRate: rate)
     }
 
@@ -538,8 +620,8 @@ final class NativePlayerCoordinator: NSObject, ObservableObject, AVPictureInPict
             }
         }
         errorText = nil
-        isPaused = false
-        player.playImmediately(atRate: rate)
+        // 走 play() 统一查续播定位标志，不直调 playImmediately 绕静音兜底
+        play()
     }
 
     // 错误页「重试」真重建：同 URL 强制重载，位置取快照/当前进度，不从头
@@ -564,6 +646,11 @@ final class NativePlayerCoordinator: NSObject, ObservableObject, AVPictureInPict
 
     var lastSeekAt = Date.distantPast
     func seek(time: TimeInterval) {
+        // 用户 seek 作废续播定位：旧续播回调不许覆盖用户位置/解静音误播；
+        // 暂停中 seek 同理，之后 play 不被旧回调带回续播点。
+        cancelResumeSeek()
+        resumeSeekGeneration += 1
+        let generation = resumeSeekGeneration
         lastSeekAt = Date()
         var clamped = max(0, time)
         if knownDuration > 0 { clamped = min(clamped, knownDuration) }
@@ -584,10 +671,15 @@ final class NativePlayerCoordinator: NSObject, ObservableObject, AVPictureInPict
         // 容差 0.5 秒:零容差在 HLS 上要等关键帧精确落点,拖动/快进明显卡顿;0.5 秒内误差无感
         let tolerance = CMTime(seconds: 0.5, preferredTimescale: 600)
         let resume = wantsPlayback
+        let item = player.currentItem
         player.seek(to: target, toleranceBefore: tolerance, toleranceAfter: tolerance) { [weak self] _ in
             Task { @MainActor in
+                guard let self, self.player.currentItem === item,
+                      generation == self.resumeSeekGeneration else { return }
+                // 宽限从定位落地起算，长 seek 不吃宽限（与续播定位同口径）
+                self.lastSeekAt = Date()
                 // 拖后恢复播放：seek 落地后若原本在播就 play，不定在暂停帧
-                if resume, self?.wantsPlayback == true { self?.play() }
+                if resume, self.wantsPlayback { self.play() }
             }
         }
         currentTime = max(0, Int(clamped))
@@ -666,6 +758,21 @@ final class NativePlayerCoordinator: NSObject, ObservableObject, AVPictureInPict
             NativePiPSession.shared.coordinator = nil
         }
         pause()
+        resumeSeekGeneration += 1
+        resumeSeekInFlight = false
+        pendingStartAt = 0
+        if didApplyStartMute {
+            // 切内核交接静音态；真退场且继承了系统静音才恢复系统音量，
+            // 被新内核 claim 则不恢复（新内核接管恢复职责）。
+            let saved = inheritedSavedVolume
+            PlayerPrefs.releaseStartMute(owner: muteOwner, muted: isMutedUser,
+                                         savedVolume: saved, source: "native") {
+                if let saved,
+                   AVAudioSession.sharedInstance().outputVolume <= 0.01 {
+                    NativeSystemVolume.set(saved > 0.01 ? saved : 0.5)
+                }
+            }
+        }
         resumeTask?.cancel(); resumeTask = nil
         resumeSnapshot = nil
         MainActor.assumeIsolated { interruptionMonitor.stop() }
@@ -698,6 +805,34 @@ final class NativePlayerCoordinator: NSObject, ObservableObject, AVPictureInPict
         guard let item = player.currentItem, let group = selectionGroup(characteristic) else { return }
         item.select(option, in: group)
         objectWillChange.send()
+    }
+}
+
+// 系统音量（继承 Aether/FS 静音恢复用；MPVolumeView 隐藏挂窗同法）
+@MainActor enum NativeSystemVolume {
+    private static var volumeView: MPVolumeView?
+    static func set(_ value: Float) {
+        if volumeView == nil {
+            let v = MPVolumeView(frame: CGRect(x: -200, y: -200, width: 120, height: 24))
+            v.alpha = 0.01
+            v.isUserInteractionEnabled = false
+            UIApplication.shared.connectedScenes
+                .compactMap { $0 as? UIWindowScene }
+                .first?.windows.first?.addSubview(v)
+            volumeView = v
+        }
+        volumeView?.layoutIfNeeded()
+        let apply = {
+            if let slider = volumeView?.subviews.compactMap({ $0 as? UISlider }).first {
+                slider.value = value
+                slider.sendActions(for: .valueChanged)
+            }
+        }
+        apply()
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 80_000_000)
+            apply()
+        }
     }
 }
 

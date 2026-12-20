@@ -86,25 +86,42 @@ static BOOL FengEndSubInterpreter(PyThreadState *tstate) {
     PyEval_RestoreThread(tstate);
     long threads = 1;
     // threading.active_count 漏 _thread 起的裸线程（4号复核），用
-    // _thread._count 兜底取大者，防 EndInterpreter abort
+    // _thread._count 兜底取大者，防 EndInterpreter abort。
+    // 线程检查任一步失败 fail-closed：查不清就不 End（返回 NO，
+    // 调用方保留 tstate），绝不默认单线程硬 End 赌 abort。
+    BOOL checkOK = YES;
     PyObject *mod = PyImport_ImportModule("threading");
-    if (mod) {
+    if (mod == NULL) {
+        checkOK = NO;
+    } else {
         PyObject *count = PyObject_CallMethod(mod, "active_count", NULL);
-        if (count) { threads = PyLong_AsLong(count); Py_DECREF(count); }
+        if (count == NULL) {
+            checkOK = NO;
+        } else {
+            long n = PyLong_AsLong(count);
+            if (n < 1 || PyErr_Occurred() != NULL) checkOK = NO;
+            else threads = n;
+            Py_DECREF(count);
+        }
         Py_DECREF(mod);
     }
-    PyObject *raw = PyImport_ImportModule("_thread");
-    if (raw) {
+    PyObject *raw = checkOK ? PyImport_ImportModule("_thread") : NULL;
+    if (checkOK && raw == NULL) {
+        checkOK = NO;
+    } else if (raw != NULL) {
         PyObject *count = PyObject_CallMethod(raw, "_count", NULL);
-        if (count) {
-            long n = PyLong_AsLong(count) + 1;
-            if (n > threads) threads = n;
+        if (count == NULL) {
+            checkOK = NO;
+        } else {
+            long n = PyLong_AsLong(count);
+            if (n < 0 || PyErr_Occurred() != NULL) checkOK = NO;
+            else if (n + 1 > threads) threads = n + 1;
             Py_DECREF(count);
         }
         Py_DECREF(raw);
     }
     PyErr_Clear();
-    if (threads > 1) { PyEval_SaveThread(); return NO; }
+    if (!checkOK || threads > 1) { PyEval_SaveThread(); return NO; }
     Py_EndInterpreter(tstate);
     PyThreadState_Swap(FengMainTState);
     PyEval_SaveThread();
@@ -164,6 +181,9 @@ NSString * _Nullable FengPythonCall(NSString *bootstrap,
 static NSMutableDictionary<NSString *, NSValue *> *FengSubTStates = nil;
 static NSMutableDictionary<NSString *, NSNumber *> *FengSubInUse = nil;
 static NSMutableArray<NSString *> *FengSubLRU = nil;
+// End 失败且注册表槽位已被新 tstate 占用的孤儿 tstate：留此待重试
+// End，绝不丢指针（丢了子解释器永不回收、线程状态成黑箱）
+static NSMutableArray<NSValue *> *FengPendingEnd = nil;
 static NSLock *FengSubLock = nil;
 static const NSUInteger FengSubMax = 8;
 
@@ -173,6 +193,7 @@ static void FengSubInitRegistry(void) {
         FengSubTStates = [NSMutableDictionary dictionary];
         FengSubInUse = [NSMutableDictionary dictionary];
         FengSubLRU = [NSMutableArray array];
+        FengPendingEnd = [NSMutableArray array];
         FengSubLock = [[NSLock alloc] init];
     });
 }
@@ -254,21 +275,46 @@ NSString * _Nullable FengPythonCallForModule(NSString *bootstrap,
                 FengSubTStates[moduleId] = [NSValue valueWithPointer:tstate];
                 FengSubInUse[moduleId] = @1;
                 [FengSubLRU addObject:moduleId];
-                // 超上限淘汰最久未用且不在用的子解释器
+                // 孤儿 pending 先各重试 End 一次，失败留待下轮、不阻塞。
+                // 先摘除认领再解锁 End，防两线程并发 End 同一 tstate
+                NSMutableSet<NSValue *> *triedPending = [NSMutableSet set];
+                while (YES) {
+                    NSValue *pending = nil;
+                    for (NSValue *candidate in FengPendingEnd) {
+                        if (![triedPending containsObject:candidate]) {
+                            pending = candidate;
+                            break;
+                        }
+                    }
+                    if (pending == nil) break;
+                    [triedPending addObject:pending];
+                    [FengPendingEnd removeObject:pending];
+                    [FengSubLock unlock];
+                    BOOL ended = FengEndSubInterpreter(
+                        (PyThreadState *)pending.pointerValue);
+                    [FengSubLock lock];
+                    if (!ended) [FengPendingEnd addObject:pending];
+                }
+                // 超上限淘汰最久未用且不在用的子解释器。End 失败不丢
+                // tstate（挂回注册表或 pending）、不队头阻塞：失败者
+                // 挪队尾并继续试下一个候选，本轮试过的跳过防死循环。
+                NSMutableSet<NSString *> *attempted = [NSMutableSet set];
                 while (FengSubTStates.count > FengSubMax) {
                     NSString *victim = nil;
                     for (NSString *candidate in FengSubLRU) {
-                        if (FengSubInUse[candidate].integerValue == 0) {
+                        if (FengSubInUse[candidate].integerValue == 0
+                            && ![attempted containsObject:candidate]) {
                             victim = candidate;
                             break;
                         }
                     }
                     if (victim == nil) break;
+                    [attempted addObject:victim];
                     PyThreadState *victimTState =
                         (PyThreadState *)FengSubTStates[victim].pointerValue;
                     // 先摘注册表再 EndInterpreter（4号复核）：End 期间并发
                     // 调用查不到该源、不会拿到正在销毁的 tstate；End 失败
-                    // （有自起线程）再挂回，软上限保留不硬杀。
+                    // （有自起线程/线程检查不过）再挂回，软上限不硬杀。
                     [FengSubTStates removeObjectForKey:victim];
                     [FengSubInUse removeObjectForKey:victim];
                     [FengSubLRU removeObject:victim];
@@ -280,9 +326,16 @@ NSString * _Nullable FengPythonCallForModule(NSString *bootstrap,
                             FengSubTStates[victim] =
                                 [NSValue valueWithPointer:victimTState];
                             FengSubInUse[victim] = @0;
-                            [FengSubLRU insertObject:victim atIndex:0];
+                            [FengSubLRU addObject:victim];
+                        } else {
+                            // 槽位已被新 tstate 占：旧的进 pending 待
+                            // 重试 End，指针不许丢
+                            NSValue *orphan =
+                                [NSValue valueWithPointer:victimTState];
+                            if (![FengPendingEnd containsObject:orphan]) {
+                                [FengPendingEnd addObject:orphan];
+                            }
                         }
-                        break;
                     }
                 }
             } else {
@@ -292,8 +345,15 @@ NSString * _Nullable FengPythonCallForModule(NSString *bootstrap,
                 tstate = (PyThreadState *)FengSubTStates[moduleId].pointerValue;
                 FengSubInUse[moduleId] = @(FengSubInUse[moduleId].integerValue + 1);
                 [FengSubLock unlock];
-                FengEndSubInterpreter(extra);
+                BOOL extraEnded = FengEndSubInterpreter(extra);
                 [FengSubLock lock];
+                if (!extraEnded) {
+                    // End 失败不丢 tstate：进 pending 下轮重试
+                    NSValue *orphan = [NSValue valueWithPointer:extra];
+                    if (![FengPendingEnd containsObject:orphan]) {
+                        [FengPendingEnd addObject:orphan];
+                    }
+                }
             }
             [FengSubLock unlock];
         }

@@ -136,6 +136,15 @@ private struct FSPlayerTrialView: View {
     var onPrev: (() -> Void)? = nil
     var currentKernel: String = "fsplayer"
     var failedKernels: [String] = []
+    // tried/failed 切集重置：同 Aether，上一集失败名单不误标本集内核行
+    @State private var ignoredFailedKernels: [String] = []
+    private static var lastEpisodeIdentity: String?
+    private var episodeIdentity: String {
+        "\(title)|\(currentEpisode)|\(url.absoluteString)"
+    }
+    private var effectiveFailedKernels: [String] {
+        failedKernels.filter { !ignoredFailedKernels.contains($0) }
+    }
     var danmakuOn: Bool = true
     var danmakuCount: Int = 0
     var onToggleDanmaku: ((Bool) -> Void)? = nil
@@ -162,7 +171,6 @@ private struct FSPlayerTrialView: View {
     @State private var pos: Double = 0
     @State private var dur: Double = 0
     @State private var showControls = true
-    @State private var showSpeed = false
     @State private var panel: String? = nil
     // 设置面板：竖屏底部弹屏（sheet 盖详情下半屏，照映匣）、横屏右侧栏
     @State private var showSettingsSheet = false
@@ -172,6 +180,9 @@ private struct FSPlayerTrialView: View {
     @State private var scrubTime: Double? = nil
     @State private var scrubbing = false
     @State private var lastSeekEnd = Date.distantPast
+    @State private var loadStart = Date()
+    // 续播定位宽限只锚首次发 seek，每轮重试不刷新 deadline
+    @State private var resumeSeekAnchorTarget: Double? = nil
     @State private var seekHintText: String? = nil
     @State private var hintOnRight = false  // 手势指示对侧边，不被手指挡
     @State private var entryBrightness: CGFloat? = nil  // 进播放前亮度，退出恢复
@@ -207,20 +218,29 @@ private struct FSPlayerTrialView: View {
     @State private var gestureLocked = false
     @State private var dragStartBrightness: CGFloat = 0.5
     @State private var dragStartVolume: Float = 0.5
-    // 开始静音：FS 无公开静音 API，走系统音量存/恢复（退出恢复）
+    // 开始静音：FS 无公开静音 API，走系统音量存/恢复。切内核继承上一
+    // 内核静音态不重新静音；恢复时用户已改音量不覆盖（PlayerPrefs 交接）。
     @State private var isMuted = false
     @State private var savedVolume: Float? = nil
     @State private var didApplyStartMute = false
+    @State private var muteOwner = UUID().uuidString
+    private func syncMuteSession() {
+        PlayerPrefs.updateStartMute(owner: muteOwner, muted: isMuted,
+                                    savedVolume: savedVolume, source: "fsplayer")
+    }
     private func toggleMute() {
         if isMuted {
             isMuted = false
-            FSSystemVolume.set(savedVolume ?? 0.5)
+            if AVAudioSession.sharedInstance().outputVolume <= 0.01 {
+                FSSystemVolume.set((savedVolume ?? 0) > 0.01 ? savedVolume! : 0.5)
+            }
             savedVolume = nil
         } else {
             savedVolume = AVAudioSession.sharedInstance().outputVolume
             isMuted = true
             FSSystemVolume.set(0)
         }
+        syncMuteSession()
     }
     @State private var verticalDragActive = false
 
@@ -252,7 +272,7 @@ private struct FSPlayerTrialView: View {
                 surfaceLayer(width: geo.size.width, height: geo.size.height)
                 if failed { errorLayer }
                 else if !sawPlaying { loadingLayer }
-                if let seekHintText { seekHintLayer(seekHintText) }
+                if let seekHintText { seekHintLayer(seekHintText, width: geo.size.width) }
                 if infoOverlayOn {
                     PlaybackInfoOverlay(lines: infoOverlayLines)
                         .padding(.leading, 12).padding(.top, 10)
@@ -270,10 +290,10 @@ private struct FSPlayerTrialView: View {
                 }
                 if let panel {
                     panelView(panel, width: geo.size.width)
+                        .zIndex(20)
                 }
             }
             .animation(FSTheme.Motion.base, value: showControls)
-            .animation(FSTheme.Motion.base, value: showSpeed)
             .animation(FSTheme.Motion.drawer, value: panel)
             .animation(FSTheme.Motion.fast, value: seekHintText)
             .ignoresSafeArea(edges: inline ? [] : .all)
@@ -289,15 +309,63 @@ private struct FSPlayerTrialView: View {
         // 倍速/选集在底部设置面板内（与弹幕/字幕同面板，2026-12-21 定版）
         .onAppear {
             scheduleHide()
-            let sk = title.components(separatedBy: "·").first?
-                .trimmingCharacters(in: .whitespaces) ?? title
-            if !sk.isEmpty, let saved = UserDefaults.standard.object(forKey: "speed." + sk) as? Double {
+            if let saved = PlayerPrefs.savedShowRate(title: title) {
                 rate = Float(saved)
             }
             if !didApplyStartMute {
                 didApplyStartMute = true
-                if PlayerPrefs.startsMuted && !isMuted { toggleMute() }
+                if let inherited = PlayerPrefs.claimStartMute(owner: muteOwner) {
+                    isMuted = inherited.muted
+                    savedVolume = inherited.savedVolume
+                    if inherited.muted, inherited.source == "native" {
+                        savedVolume = AVAudioSession.sharedInstance().outputVolume
+                        FSSystemVolume.set(0)
+                    }
+                    syncMuteSession()
+                } else if PlayerPrefs.startsMuted && !isMuted {
+                    toggleMute()
+                } else {
+                    syncMuteSession()
+                }
             }
+            if let last = Self.lastEpisodeIdentity, last != episodeIdentity {
+                ignoredFailedKernels = failedKernels
+            }
+            Self.lastEpisodeIdentity = episodeIdentity
+        }
+        .onChange(of: title) { _ in
+            if let saved = PlayerPrefs.savedShowRate(title: title) {
+                rate = Float(saved)
+                holder.player?.playbackRate = rate
+            }
+        }
+        .onChange(of: episodeIdentity) { _ in
+            // 切集（视图复用）：tried/回退/首帧/续播状态全重置，
+            // 旧版 fellBack/sawPlaying/didSeekStart 残留，本集失败不再
+            // 自动回退、续播定位不再发、看门狗拿上一集计时误判。
+            ignoredFailedKernels = failedKernels
+            Self.lastEpisodeIdentity = episodeIdentity
+            fellBack = false
+            sawPlaying = false
+            failed = false
+            failMsg = ""
+            didSeekStart = false
+            didEnd = false
+            didSkipOutro = false
+            retryResumeAt = 0
+            resumeSeekAnchorTarget = nil
+            loadStart = Date()
+            loadElapsed = 0
+            lastSeekEnd = Date()
+            lastWatchPos = 0
+            lastPosAdvance = Date()
+            tracks = []
+            selectedAudio = nil
+            selectedSubtitle = nil
+            selectedExternal = nil
+            mountedExternal = false
+            pos = startAt > 5 ? startAt : 0
+            dur = 0
         }
         .onChange(of: scenePhase) { phase in
             switch phase {
@@ -317,7 +385,15 @@ private struct FSPlayerTrialView: View {
         }
         .onAppear { if entryBrightness == nil { entryBrightness = UIScreen.main.brightness } }
         .onDisappear {
-            if isMuted { toggleMute() }
+            if didApplyStartMute, holder.player?.isPictureInPictureActive != true {
+                let muted = isMuted, saved = savedVolume
+                PlayerPrefs.releaseStartMute(owner: muteOwner, muted: muted,
+                                             savedVolume: saved, source: "fsplayer") {
+                    if muted, AVAudioSession.sharedInstance().outputVolume <= 0.01 {
+                        FSSystemVolume.set((saved ?? 0) > 0.01 ? saved! : 0.5)
+                    }
+                }
+            }
             if let b = entryBrightness { UIScreen.main.brightness = b }
             hideTask?.cancel()
             // PiP 活跃时保留播放器（静态持有），其余退出即停，防退页双播/后台出声
@@ -335,6 +411,9 @@ private struct FSPlayerTrialView: View {
                 NowPlayingBridge.post(title: title, pos: pos, dur: dur,
                                       playing: playing, rate: rate)
                 timerTick += 1
+                if timerTick % 5 == 0, didApplyStartMute {
+                    PlayerPrefs.touchStartMute(owner: muteOwner)
+                }
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
             }
         }
@@ -373,7 +452,6 @@ private struct FSPlayerTrialView: View {
                 handleDoubleTap(x: value.location.x, width: width)
             }.exclusively(before: TapGesture().onEnded {
                     guard !gestureLocked else { return }
-                    if showControls { showSpeed = false }
                     withAnimation(FSTheme.Motion.base) { showControls.toggle() }
                     if showControls { scheduleHide() }
                 }))
@@ -403,6 +481,10 @@ private struct FSPlayerTrialView: View {
                         } else {
                             let vol = min(1, max(0, dragStartVolume - Float(v.translation.height) / 300))
                             FSSystemVolume.set(vol)
+                            if vol > 0, isMuted {
+                                isMuted = false; savedVolume = nil
+                                syncMuteSession()
+                            }
                             hintOnRight = false
                             seekHintText = "音量 \(Int(vol * 100))%"
                         }
@@ -487,7 +569,7 @@ private struct FSPlayerTrialView: View {
         .transition(.opacity)
     }
 
-    private func seekHintLayer(_ text: String) -> some View {
+    private func seekHintLayer(_ text: String, width: CGFloat) -> some View {
         HStack(spacing: 8) {
             Image(systemName: "forward.fill")
             Text(text).font(.headline.monospacedDigit())
@@ -495,7 +577,7 @@ private struct FSPlayerTrialView: View {
         .padding(.horizontal, 18).padding(.vertical, 10)
         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: FSTheme.Radius.l))
         .foregroundStyle(.white)
-        .offset(x: hintOnRight ? 110 : -110, y: -110)
+        .offset(x: (hintOnRight ? 1 : -1) * min(110, max(0, width / 2 - 100)), y: -110)
         .allowsHitTesting(false)
         .transition(.opacity)
     }
@@ -730,7 +812,7 @@ private struct FSPlayerTrialView: View {
                     .onEnded { _ in
                         if let target = scrubTime { seek(to: target) }
                         scrubTime = nil
-                        scrubbing = false; lastSeekEnd = Date()
+                        scrubbing = false
                         scheduleHide()
                     })
                 .overlay(alignment: .topLeading) {
@@ -799,7 +881,7 @@ private struct FSPlayerTrialView: View {
                 ForEach(PlayerPrefs.rateSteps, id: \.self) { r in
                     Button {
                         rate = r
-                        UserDefaults.standard.set(Double(r), forKey: "speed." + (title.components(separatedBy: "·").first?.trimmingCharacters(in: .whitespaces) ?? title))
+                        PlayerPrefs.rememberShowRate(title: title, rate: r)
                         holder.player?.playbackRate = r
                         pokeControls()
                     } label: {
@@ -811,7 +893,7 @@ private struct FSPlayerTrialView: View {
                         }
                         .font(.subheadline)
                         .foregroundStyle(rate == r ? .white : .primary)
-                        .frame(width: 72, height: 40)
+                        .frame(maxWidth: .infinity, minHeight: 40)
                         .background(rate == r ? FSTheme.accent : FSTheme.accentSoft,
                                     in: RoundedRectangle(cornerRadius: FSTheme.Radius.m))
                         .contentShape(Rectangle())
@@ -845,7 +927,7 @@ private struct FSPlayerTrialView: View {
                 .onTapGesture { closePanel() }
             if kind == "settings" {
                 settingsPanel
-                    .frame(width: min(360, width - 48))
+                    .frame(width: max(0, min(360, width - 48)))
                     .frame(maxHeight: .infinity)
                     .background(.ultraThinMaterial)
                     .background(Color.black.opacity(0.45))
@@ -866,7 +948,7 @@ private struct FSPlayerTrialView: View {
                 }
             }
             .padding(18)
-            .frame(width: min(320, width - 48))
+            .frame(width: max(0, min(320, width - 48)))
             .frame(maxHeight: .infinity)
             .background(.ultraThinMaterial)
             }
@@ -1155,7 +1237,8 @@ private struct FSPlayerTrialView: View {
 
     private func seek(to target: Double) {
         guard !isLive else { return }
-        lastSeekEnd = Date()  // seek 宽限锚点，看门狗真读（旧版只写不读）
+        resumeSeekAnchorTarget = nil
+        lastSeekEnd = Date()  // seek 宽限锚点，看门狗真读
         holder.player?.currentPlaybackTime = max(0, target)
         // 拖后恢复播放，不定在暂停帧
         if wantsPlayback { holder.player?.play(); playing = true; onPlayingChange(true) }
@@ -1183,7 +1266,7 @@ private struct FSPlayerTrialView: View {
                 ForEach([("aether", "Aether"), ("fsplayer", "FSPlayer"),
                          ("avplayer", "系统原生")], id: \.0) { value, label in
                     let isCurrent = value == current
-                    let triedFailed = failedKernels.contains(value) || isCurrent
+                    let triedFailed = effectiveFailedKernels.contains(value) || isCurrent
                     Button {
                         if !triedFailed { switchKernel(value) }
                     } label: {
@@ -1222,6 +1305,10 @@ private struct FSPlayerTrialView: View {
     }
     private func retry() {
         holder.shutdown()
+        fellBack = false
+        loadStart = Date()
+        resumeSeekAnchorTarget = nil
+        lastSeekEnd = Date()
         failed = false
         failMsg = ""
         sawPlaying = false
@@ -1290,13 +1377,21 @@ private struct FSPlayerTrialView: View {
             if abs(p.currentPlaybackTime - target) <= 2 {
                 didSeekStart = true
                 retryResumeAt = 0
+                resumeSeekAnchorTarget = nil
                 if wantsPlayback { p.play(); playing = true; onPlayingChange(true) }
             } else if dur > 0 && target >= dur - 10 {
                 // 续播点接近结尾不误跳：放弃定位正常起播
                 didSeekStart = true
                 retryResumeAt = 0
+                resumeSeekAnchorTarget = nil
                 if wantsPlayback { p.play(); playing = true; onPlayingChange(true) }
             } else {
+                // 续播定位计 seek 宽限（旧版绕过 seek 入口，看门狗无首帧
+                // 20 秒会在定位中误降）；只锚首次，重试不刷新 deadline。
+                if resumeSeekAnchorTarget != target {
+                    resumeSeekAnchorTarget = target
+                    lastSeekEnd = Date()
+                }
                 p.currentPlaybackTime = target
             }
         }
@@ -1355,11 +1450,6 @@ private struct FSPlayerTrialView: View {
         if selectedSubtitle == nil && selectedExternal == nil {
             selectedSubtitle = (m.subtitleMeta?["stream_idx"] as? NSNumber)?.intValue
         }
-    }
-
-    private func setSpeed(_ open: Bool) {
-        withAnimation(FSTheme.Motion.base) { showSpeed = open }
-        if !open { scheduleHide() }
     }
 
     private func openPanel(_ kind: String) {
@@ -1516,7 +1606,7 @@ private struct FSPlayerTrialView: View {
         let seconds = UserDefaults.standard.object(forKey: "controlHide") as? Int ?? 5
         hideTask = Task {
             try? await Task.sleep(nanoseconds: UInt64(max(2, seconds)) * 1_000_000_000)
-            if !Task.isCancelled && playing && !scrubbing && panel == nil && !showSpeed && !showSettingsSheet {
+            if !Task.isCancelled && playing && !scrubbing && panel == nil && !showSettingsSheet {
                 withAnimation(FSTheme.Motion.base) { showControls = false }
             }
         }
@@ -1529,7 +1619,10 @@ private struct FSPlayerTrialView: View {
             if Task.isCancelled { return }
             tick += 1
             guard let p = holder.player, !failed, !closedExplicitly else { continue }
-            if !sawPlaying { loadElapsed = tick / 2 }
+            if !sawPlaying { loadElapsed = Int(Date().timeIntervalSince(loadStart)) }
+            if isMuted, AVAudioSession.sharedInstance().outputVolume > 0.05 {
+                isMuted = false; savedVolume = nil; syncMuteSession()
+            }
             // duration 头文件注释单位 ms、playableDuration 为 s；真机形态未定版，
             // 超 10 小时秒数按 ms 归一，正常片长两种口径都落对
             var d = p.duration
@@ -1563,9 +1656,18 @@ private struct FSPlayerTrialView: View {
                 if let onNext, UserDefaults.standard.object(forKey: "settings.autoNextEpisode") as? Bool ?? true { onNext() } else { seek(to: dur) }
             }
             // 看门狗：无首帧 20 秒降档（用户定版） / 起播后进度冻结（点播 15 秒、直播 8 秒）自动回退
-            // seek 后 20 秒宽限：冻结判据不触发，计时锚 seek 时刻不每轮清零
+            // seek 后 20 秒宽限真读：冻结/无首帧判据不触发，冻结计时锚
+            // seek 时刻（deadline 语义）不每轮清零拖长。
+            // PiP/后台信号不可靠：抑制判据并重置计时，回前台重新给满宽限。
+            let suppressWatchdog = pipActive
+                || UIApplication.shared.applicationState != .active
+            if suppressWatchdog {
+                loadStart = Date()
+                lastWatchPos = pos
+                lastPosAdvance = Date()
+            }
             let inSeekGrace = Date().timeIntervalSince(lastSeekEnd) <= 20
-            if wantsPlayback && !scrubbing {
+            if wantsPlayback && !scrubbing && !suppressWatchdog {
                 if !sawPlaying && loadElapsed >= 20 && !inSeekGrace {
                     autoFail("FSPlayer 20 秒无首帧，自动降档")
                     return

@@ -173,6 +173,17 @@ struct AetherTrialView: View {
     // 当前内核（宿主传入）：菜单勾选与 pill 标签以真实值为准，不硬编码勾 Aether
     var currentKernel: String = "aether"
     var failedKernels: [String] = []
+    // tried/failed 切集重置：宿主名单按集维护若未清，上一集失败名单会把
+    // 本集内核行误标已试失败。视图复用靠 onChange、视图重建靠静态身份
+    // 对比，切集时把当时名单记为忽略集，本集新失败（名单新增）照常生效。
+    @State private var ignoredFailedKernels: [String] = []
+    private static var lastEpisodeIdentity: String?
+    private var episodeIdentity: String {
+        "\(title)|\(currentEpisode)|\(url.absoluteString)"
+    }
+    private var effectiveFailedKernels: [String] {
+        failedKernels.filter { !ignoredFailedKernels.contains($0) }
+    }
     // 弹幕由宿主 overlay 呈现，状态下传供顶栏「弹」入口与面板开关（同 Native 位）
     var danmakuOn: Bool = true
     var danmakuCount: Int = 0
@@ -196,7 +207,6 @@ struct AetherTrialView: View {
     @State private var failMsg = ""
     @State private var playing = true
     @State private var showControls = true
-    @State private var showSpeed = false
     @State private var panel: String? = nil
     // 设置面板：竖屏底部弹屏（sheet 盖详情下半屏，照映匣）、横屏右侧栏
     @State private var showSettingsSheet = false
@@ -221,6 +231,11 @@ struct AetherTrialView: View {
     @State private var dur: Double = 0
     @State private var scrubbing = false
     @State private var lastSeekEnd = Date.distantPast
+    // seek 代次+在飞标志：统一入口防并发 seek 互相覆盖，旧 seek 完成不许
+    // 刷新宽限/误播；续播重试在飞时不重复发。
+    @State private var seekGeneration = 0
+    @State private var seekInFlight = false
+    @State private var resumeSeekAnchored = false
     @State private var loadStart = Date()
     @State private var loadElapsed = 0
     @State private var sawPlaying = false
@@ -260,20 +275,30 @@ struct AetherTrialView: View {
     // 切集/切档 resetForLoad 清镜像，防旧集选中串到新集。
     @State private var subtitleMirror: Int? = nil
     @State private var subtitleMirrorSet = false
-    // 开始静音：引擎无公开静音 API，走系统音量存/恢复（退出恢复原音量）
+    // 开始静音：引擎无公开静音 API，走系统音量存/恢复。切内核继承上一
+    // 内核静音态不重新静音；恢复时用户已改音量不覆盖（见 PlayerPrefs 交接）。
     @State private var isMuted = false
     @State private var savedVolume: Float? = nil
     @State private var didApplyStartMute = false
+    @State private var muteOwner = UUID().uuidString
+    @MainActor private func syncMuteSession() {
+        PlayerPrefs.updateStartMute(owner: muteOwner, muted: isMuted,
+                                    savedVolume: savedVolume, source: "aether")
+    }
     @MainActor private func toggleMute() {
         if isMuted {
             isMuted = false
-            AetherSystemVolume.set(savedVolume ?? 0.5)
+            // 用户已用硬件键/手势把音量拉起来：不拿旧存值覆盖新音量
+            if AVAudioSession.sharedInstance().outputVolume <= 0.01 {
+                AetherSystemVolume.set((savedVolume ?? 0) > 0.01 ? savedVolume! : 0.5)
+            }
             savedVolume = nil
         } else {
             savedVolume = AVAudioSession.sharedInstance().outputVolume
             isMuted = true
             AetherSystemVolume.set(0)
         }
+        syncMuteSession()
     }
     @State private var audioMirror: Int? = nil
     @State private var audioMirrorSet = false
@@ -318,7 +343,6 @@ struct AetherTrialView: View {
                         handleDoubleTap(x: value.location.x, width: geo.size.width)
                     }.exclusively(before: TapGesture().onEnded {
                             guard !gestureLocked else { return }
-                            if showControls { showSpeed = false }
                             withAnimation(AetherTheme.Motion.base) { showControls.toggle() }
                             if showControls { scheduleHide() }
                         }))
@@ -349,6 +373,11 @@ struct AetherTrialView: View {
                                 } else {
                                     let vol = min(1, max(0, dragStartVolume - Float(v.translation.height) / 300))
                                     AetherSystemVolume.set(vol)
+                                    if vol > 0, isMuted {
+                                        // 手势拉起音量即取消静音，退出不拿旧存值覆盖
+                                        isMuted = false; savedVolume = nil
+                                        syncMuteSession()
+                                    }
                                     hintOnRight = false
                                     seekHintText = "音量 \(Int(vol * 100))%"
                                 }
@@ -476,7 +505,7 @@ struct AetherTrialView: View {
                 .padding(.horizontal, 18).padding(.vertical, 10)
                 .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: AetherTheme.Radius.l))
                 .foregroundStyle(.white)
-                .offset(x: hintOnRight ? 110 : -110, y: -110)
+                .offset(x: (hintOnRight ? 1 : -1) * min(110, max(0, geo.size.width / 2 - 100)), y: -110)
                 .allowsHitTesting(false)
                 .transition(.opacity)
             }
@@ -564,6 +593,7 @@ struct AetherTrialView: View {
             }
             if let panel {
                 panelView(panel, width: geo.size.width)
+                    .zIndex(20)
             }
             if wasPiPActive {
                 PiPPlaceholderView {
@@ -577,7 +607,6 @@ struct AetherTrialView: View {
             }
         }
         .animation(AetherTheme.Motion.base, value: showControls)
-        .animation(AetherTheme.Motion.base, value: showSpeed)
         .animation(AetherTheme.Motion.drawer, value: panel)
         .animation(AetherTheme.Motion.fast, value: seekHintText)
         .ignoresSafeArea(edges: inline ? [] : .all)
@@ -606,20 +635,48 @@ struct AetherTrialView: View {
             AetherPiPSession.shared.generation += 1
             myGeneration = AetherPiPSession.shared.generation
             scheduleHide()
-            // 倍速按剧记忆优先于设置默认（对照映匣审计）
-            let sk = title.components(separatedBy: "·").first?
-                .trimmingCharacters(in: .whitespaces) ?? title
-            if !sk.isEmpty, let saved = UserDefaults.standard.object(forKey: "speed." + sk) as? Double {
+            // 倍速按剧记忆优先于设置默认（键口径见 PlayerPrefs.showSpeedKey）
+            if let saved = PlayerPrefs.savedShowRate(title: title) {
                 rate = Float(saved); engine?.setRate(rate)
             }
             if !didApplyStartMute {
                 didApplyStartMute = true
-                if PlayerPrefs.startsMuted && !isMuted { toggleMute() }
+                if let inherited = PlayerPrefs.claimStartMute(owner: muteOwner) {
+                    // 切内核继承：已取消静音不重新静音；仍静音保持静音，
+                    // 来自 Native 时系统音量未压，现压并存原值供恢复。
+                    isMuted = inherited.muted
+                    savedVolume = inherited.savedVolume
+                    if inherited.muted, inherited.source == "native" {
+                        savedVolume = AVAudioSession.sharedInstance().outputVolume
+                        AetherSystemVolume.set(0)
+                    }
+                    syncMuteSession()
+                } else if PlayerPrefs.startsMuted && !isMuted {
+                    toggleMute()
+                } else {
+                    syncMuteSession()
+                }
             }
+            // 切集 tried/failed 重置：宿主名单是上一集的，忽略之（见 effectiveFailedKernels）
+            if let last = Self.lastEpisodeIdentity, last != episodeIdentity {
+                ignoredFailedKernels = failedKernels
+            }
+            Self.lastEpisodeIdentity = episodeIdentity
         }
         .onAppear { if entryBrightness == nil { entryBrightness = UIScreen.main.brightness } }
         .onDisappear {
-            if isMuted { toggleMute() } // 系统音量恢复，不留静音给全机
+            // 静音交接：切内核新视图 claim 后旧视图不恢复；真退场延迟恢复，
+            // 用户已改音量不覆盖。PiP 活跃不恢复（小窗续播保持静音态）。
+            if didApplyStartMute,
+               AetherPiPSession.shared.controller?.isPictureInPictureActive != true {
+                let muted = isMuted, saved = savedVolume
+                PlayerPrefs.releaseStartMute(owner: muteOwner, muted: muted,
+                                             savedVolume: saved, source: "aether") {
+                    if muted, AVAudioSession.sharedInstance().outputVolume <= 0.01 {
+                        AetherSystemVolume.set((saved ?? 0) > 0.01 ? saved! : 0.5)
+                    }
+                }
+            }
             if let b = entryBrightness { UIScreen.main.brightness = b }
             resumeTask?.cancel(); resumeTask = nil
             networkMonitor.stop()
@@ -649,6 +706,15 @@ struct AetherTrialView: View {
                 engine?.stop()
             }
         }
+        .onChange(of: title) { _ in
+            if let saved = PlayerPrefs.savedShowRate(title: title) {
+                rate = Float(saved); engine?.setRate(rate)
+            }
+        }
+        .onChange(of: episodeIdentity) { _ in
+            ignoredFailedKernels = failedKernels
+            Self.lastEpisodeIdentity = episodeIdentity
+        }
         .task(id: url.absoluteString + "|\(loadAttempt)") { await loadCurrent() }
         .task(id: url) { await pollLoop() }
         .task {
@@ -657,6 +723,9 @@ struct AetherTrialView: View {
                 NowPlayingBridge.post(title: title, pos: pos, dur: dur,
                                       playing: playing, rate: rate)
                 timerTick += 1
+                if timerTick % 5 == 0, didApplyStartMute {
+                    PlayerPrefs.touchStartMute(owner: muteOwner)
+                }
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
             }
         }
@@ -730,8 +799,17 @@ struct AetherTrialView: View {
                 if !sawPlaying {
                     let e = Int(Date().timeIntervalSince(loadStart))
                     if e != loadElapsed { loadElapsed = e }
-                    // 无首帧降档等待 20 秒（用户定版，慢源误降保护）；报错立即降、卡死判定不变
-                    if e >= 20 && wantsPlayback && !failed { fallbackToRemux(); return }
+                    // 无首帧降档等待 20 秒（用户定版，慢源误降保护）；报错立即降、卡死判定不变。
+                    // seek 宽限/小窗/后台/断网/中断期间不降（与下方 suppress 同口径，
+                    // 旧版顶部判据绕过全部守卫，后台 20 秒就误降杀小窗）。
+                    let suppressTop = AetherPiPSession.shared.controller?.isPictureInPictureActive == true
+                        || interrupted || networkMonitor.isDown
+                        || UIApplication.shared.applicationState != .active
+                    if suppressTop { loadStart = Date() }
+                    if e >= 20 && wantsPlayback && !failed && !suppressTop
+                        && Date().timeIntervalSince(lastSeekEnd) > 20 {
+                        fallbackToRemux(); return
+                    }
                 }
                 if let engine, loadingURL == url {
                     // BUG-21 小窗进出：页内关小窗系统可能顺手暂停，按意图续播
@@ -742,6 +820,9 @@ struct AetherTrialView: View {
                         attemptResume()
                     }
                     wasPiPActive = pipActive
+                    if isMuted, AVAudioSession.sharedInstance().outputVolume > 0.05 {
+                        isMuted = false; savedVolume = nil; syncMuteSession()
+                    }
                     let isReady = readyURL == url
                     if isReady && !scrubbing {
                         // 节流：值没变不写 @State（暂停/缓冲时免 2fps 空转重绘）；
@@ -776,8 +857,12 @@ struct AetherTrialView: View {
                                     resumeStartAt = 0
                                     resumeURL = nil
                                     if wantsPlayback { engine.play(); playing = true }
-                                } else {
-                                    await engine.seek(to: effectiveStart)
+                                } else if !seekInFlight {
+                                    // 续播定位走统一入口；宽限只在首次定位锚一次，
+                                    // 每轮重试不刷新 deadline 拖长宽限。
+                                    seekAndResume(effectiveStart,
+                                                  extendGrace: !resumeSeekAnchored)
+                                    resumeSeekAnchored = true
                                 }
                             } else {
                                 didStart = true
@@ -789,7 +874,7 @@ struct AetherTrialView: View {
                         if !didSkipOutro && !didEnd && skipOutro > 0 && dur > skipOutro + 30 && pos > 5 && pos >= dur - skipOutro {
                             didSkipOutro = true
                             didEnd = true
-                            if let onNext, UserDefaults.standard.object(forKey: "settings.autoNextEpisode") as? Bool ?? true { onNext() } else { await engine.seek(to: dur) }
+                            if let onNext, UserDefaults.standard.object(forKey: "settings.autoNextEpisode") as? Bool ?? true { onNext() } else { seekAndResume(dur, resumeOverride: false) }
                         }
                         if !didEnd && dur > 0 && pos >= dur - 1 {
                             didEnd = true
@@ -828,12 +913,14 @@ struct AetherTrialView: View {
                             if !sawPlaying { loadStart = Date() }
                         }
                         // 无首帧20秒降档在pollLoop顶部统一判，此处不再设第二判据
-                        // stalled(false) 是引擎 reopen 自愈中，连续8秒仍如此才降；只认当前 URL 已 ready 的 phase
-                        if !suppressFallback && isReady && phase == .stalled(reconnecting: false) {
+                        // seek 后 20 秒宽限全判据生效：stalled/error 同样不降档；
+                        // stalled 计时宽限内不清零累积、也不起算，宽限过后连续
+                        // 8 秒仍 stalled 才降（旧版宽限内累积，宽限一过立即降）。
+                        let inSeekGrace = Date().timeIntervalSince(lastSeekEnd) <= 20
+                        if !suppressFallback && !inSeekGrace && isReady
+                            && phase == .stalled(reconnecting: false) {
                             if stalledSince == nil { stalledSince = Date() }
                         } else { stalledSince = nil }
-                        // seek 后 20 秒宽限全判据生效：stalled/error 同样不降档
-                        let inSeekGrace = Date().timeIntervalSince(lastSeekEnd) <= 20
                         let dead = !inSeekGrace
                             && (stalledSince.map { Date().timeIntervalSince($0) > 8 } ?? false)
                         var isError = false
@@ -1028,15 +1115,9 @@ struct AetherTrialView: View {
                         scrubTime = min(total, max(0, Double(v.location.x / max(geo.size.width, 1)) * total))
                     }
                     .onEnded { _ in
-                        if let target = scrubTime, let engine {
-                            let resume = wantsPlayback
-                            Task {
-                                await engine.seek(to: target)
-                                if resume { engine.play() }
-                            }
-                        }
+                        if let target = scrubTime { seekAndResume(target) }
                         scrubTime = nil
-                        scrubbing = false; lastSeekEnd = Date()
+                        scrubbing = false
                         scheduleHide()
                     })
                 .overlay(alignment: .topLeading) {
@@ -1118,7 +1199,7 @@ struct AetherTrialView: View {
                 ForEach(PlayerPrefs.rateSteps, id: \.self) { r in
                     Button {
                         rate = r
-                        UserDefaults.standard.set(Double(r), forKey: "speed." + (title.components(separatedBy: "·").first?.trimmingCharacters(in: .whitespaces) ?? title))
+                        PlayerPrefs.rememberShowRate(title: title, rate: r)
                         engine?.setRate(r)
                         pokeControls()
                     } label: {
@@ -1130,7 +1211,7 @@ struct AetherTrialView: View {
                         }
                         .font(.subheadline)
                         .foregroundStyle(rate == r ? .white : .primary)
-                        .frame(width: 72, height: 40)
+                        .frame(maxWidth: .infinity, minHeight: 40)
                         .background(rate == r ? AetherTheme.accent : AetherTheme.accentSoft,
                                     in: RoundedRectangle(cornerRadius: AetherTheme.Radius.m))
                         .contentShape(Rectangle())
@@ -1138,23 +1219,6 @@ struct AetherTrialView: View {
                     .buttonStyle(AetherPressableButtonStyle())
                 }
             }
-    }
-
-    private var speedPopover: some View {
-        VStack(alignment: .leading, spacing: AetherTheme.Space.s) {
-            Text("倍速").font(.footnote.bold()).foregroundStyle(.secondary)
-            ScrollView { speedGrid }
-                .frame(maxHeight: 320)
-        }
-        .padding(AetherTheme.Space.m)
-        .frame(width: 260)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: AetherTheme.Radius.l))
-        .shadow(color: .black.opacity(0.25), radius: 16, y: 6)
-    }
-
-    @MainActor private func setSpeed(_ open: Bool) {
-        withAnimation(AetherTheme.Motion.base) { showSpeed = open }
-        if !open { scheduleHide() }
     }
 
     @MainActor private func openPanel(_ kind: String) {
@@ -1281,14 +1345,23 @@ struct AetherTrialView: View {
 
     /// 用户 seek 统一入口：seek 后按 wantsPlayback 恢复播放
     /// （旧版只有进度条拖动补了恢复，手势/快进/遥控/跳片头 seek 后定住）
-    private func seekAndResume(_ target: Double) {
+    // 全部 seek 唯一入口（手势/快进/遥控/跳片头/双击/拖动/续播/恢复/片尾）：
+    // extendGrace=false 为续播重试，宽限 deadline 不每轮刷新；
+    // 代次校验挡旧 seek 完成刷新宽限/误播。
+    private func seekAndResume(_ target: Double, extendGrace: Bool = true,
+                               resumeOverride: Bool? = nil) {
         guard let engine else { return }
-        let resume = wantsPlayback
-        lastSeekEnd = Date()  // 统一入口记宽限：手势/快进/遥控/跳片头/双击同口径
-        Task {
+        let resume = resumeOverride ?? wantsPlayback
+        seekGeneration += 1
+        let generation = seekGeneration
+        seekInFlight = true
+        if extendGrace { lastSeekEnd = Date() }
+        Task { @MainActor in
             await engine.seek(to: target)
-            lastSeekEnd = Date()  // 宽限从定位落地起算
-            if resume { engine.play(); playing = true }
+            guard generation == seekGeneration else { return }
+            seekInFlight = false
+            if extendGrace { lastSeekEnd = Date() }  // 宽限从定位落地起算
+            if resume, wantsPlayback { engine.play(); playing = true }
         }
     }
 
@@ -1316,7 +1389,7 @@ struct AetherTrialView: View {
                 .onTapGesture { closePanel() }
             if kind == "settings" {
                 settingsPanel
-                    .frame(width: min(360, width - 48))
+                    .frame(width: max(0, min(360, width - 48)))
                     .frame(maxHeight: .infinity)
                     .background(.ultraThinMaterial)
                     .background(Color.black.opacity(0.45))
@@ -1337,7 +1410,7 @@ struct AetherTrialView: View {
                 }
             }
             .padding(18)
-            .frame(width: min(320, width - 48))
+            .frame(width: max(0, min(320, width - 48)))
             .frame(maxHeight: .infinity)
             .background(.ultraThinMaterial)
             }
@@ -1767,12 +1840,12 @@ struct AetherTrialView: View {
         playing = true
         wantsPlayback = true
         showControls = true
-        showSpeed = false
         panel = nil
         scrubTime = nil
         pos = startAt > 5 ? startAt : 0
         dur = 0
         scrubbing = false; lastSeekEnd = Date()
+        seekGeneration += 1; seekInFlight = false; resumeSeekAnchored = false
         loadStart = Date()
         sawPlaying = false
         fellBack = false
@@ -1894,10 +1967,11 @@ struct AetherTrialView: View {
                     loadAttempt += 1
                 } else {
                     if !isLive && pos < snapshot.position - 2 {
-                        await engine.seek(to: snapshot.position)
+                        seekAndResume(snapshot.position)
+                    } else {
+                        engine.play()
+                        playing = true
                     }
-                    engine.play()
-                    playing = true
                 }
                 let beforePlay = engine.currentTime
                 try? await Task.sleep(nanoseconds: 2_500_000_000)
@@ -1928,7 +2002,7 @@ struct AetherTrialView: View {
                 ForEach([("aether", "Aether"), ("fsplayer", "FSPlayer"),
                          ("avplayer", "系统原生")], id: \.0) { value, label in
                     let isCurrent = value == current
-                    let triedFailed = failedKernels.contains(value) || isCurrent
+                    let triedFailed = effectiveFailedKernels.contains(value) || isCurrent
                     Button {
                         if !triedFailed { switchKernel(value) }
                     } label: {
@@ -1967,7 +2041,7 @@ struct AetherTrialView: View {
         hideTask = Task {
             try? await Task.sleep(nanoseconds: UInt64(max(2, seconds)) * 1_000_000_000)
             // 暂停/拖动/面板/倍速浮层打开时不自动隐藏（两页同守卫）
-            if !Task.isCancelled && playing && !scrubbing && panel == nil && !showSpeed && !showSettingsSheet {
+            if !Task.isCancelled && playing && !scrubbing && panel == nil && !showSettingsSheet {
                 withAnimation(AetherTheme.Motion.base) { showControls = false }
             }
         }

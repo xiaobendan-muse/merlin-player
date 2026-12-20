@@ -265,17 +265,34 @@ final class CatClient {
             }
         }
         if t.hasPrefix("//") { t = "https:" + t }
-        if let u = URL(string: t), let host = u.host,
-           host == "127.0.0.1" || host == "localhost",
-           let baseURL = URL(string: base), baseURL.host != host || baseURL.port != u.port {
-            var c = URLComponents(url: u, resolvingAgainstBaseURL: false)
-            c?.scheme = baseURL.scheme; c?.host = baseURL.host; c?.port = baseURL.port
-            if let fixed = c?.url { t = fixed.absoluteString }
+        if let fixed = normalizeLoopbackURL(t) {
+            t = fixed
         } else if URL(string: t)?.scheme == nil, let baseURL = URL(string: base),
                   let u = URL(string: t, relativeTo: baseURL)?.absoluteURL {
             t = u.absoluteString
         }
         return t + suffix
+    }
+    /// 回环地址换到 Node base 的 host/port，path/query/fragment 原样透传：
+    /// 不走 URLComponents 重组（query 会被解码重编码，%26 变 & 拆掉嵌套签名）。
+    /// 已是 base 本身（host+port 相同）回 nil 表示不用改。
+    func normalizeLoopbackURL(_ raw: String) -> String? {
+        guard let u = URL(string: raw), let host = u.host,
+              host == "127.0.0.1" || host == "localhost",
+              let baseURL = URL(string: base), let baseHost = baseURL.host,
+              baseHost != host || baseURL.port != u.port else { return nil }
+        var out = (baseURL.scheme ?? "http") + "://" + baseHost
+        if let port = baseURL.port { out += ":\(port)" }
+        // path/query/fragment 从原始串逐字取（?/# 之后原样，含 %26/%3D）
+        if let schemeEnd = raw.range(of: "://") {
+            let rest = raw[schemeEnd.upperBound...]
+            if let slash = rest.firstIndex(of: "/") {
+                out += String(rest[slash...])
+            } else if let q = rest.firstIndex(of: "?") {
+                out += "/" + String(rest[q...])
+            }
+        }
+        return out
     }
     private func normalize(_ list: CatList) -> CatList {
         var out = list
@@ -493,6 +510,21 @@ final class CatClient {
         if result.url.hasPrefix("push://") {
             result.url = String(result.url.dropFirst(7))
         }
+        // 主链/档位/字幕/弹幕回环旧端口一并换 Node base（query 原样透传），
+        // 旧版只有封面归一，播放回环地址必连不上
+        result.url = normalizeLoopbackURL(result.url) ?? result.url
+        result.variants = result.variants.map {
+            ($0.0, normalizeLoopbackURL($0.1) ?? $0.1)
+        }
+        result.subtitles = result.subtitles.map { sub in
+            guard let fixed = normalizeLoopbackURL(sub.url.absoluteString),
+                  let u = URL(string: fixed) else { return sub }
+            return AetherExternalSubtitle(url: u, label: sub.label,
+                                          headers: sub.headers)
+        }
+        if let dm = result.danmaku {
+            result.danmaku = normalizeLoopbackURL(dm) ?? dm
+        }
         return result
     }
 }
@@ -568,6 +600,13 @@ struct CatSiteView: View {
         if let ch = root.children, !ch.isEmpty { return ch }
         return classes.filter { $0.type_pid == root.type_id }
     }
+    /// 严格推荐判定：id=home/index 是普通分类常见 id，不误判为推荐
+    private func isRecClass(_ c: CatClass) -> Bool {
+        let n = c.type_name.trimmingCharacters(in: .whitespaces)
+        let i = c.type_id.lowercased()
+        return n.contains("推荐") || n == "首页" || n == "精选"
+            || i == "recommend" || i == "recommended"
+    }
     private var effectiveClass: CatClass? { selectedChild ?? selected }
     private var activeFilterDefs: [CatFilter] {
         guard let eff = effectiveClass else { return [] }
@@ -587,11 +626,25 @@ struct CatSiteView: View {
         VStack(spacing: 0) {
             if !classes.isEmpty {
                 VStack(spacing: 0) {
-                    chipRow(roots.map { ($0.type_name, selected?.id == $0.id) }) { i in
-                        selected = roots[i]; selectedChild = nil; selectedFilters = [:]; filterExpanded = false; page = 1
-                        Task { await loadCategory(reset: true) }
+                    // 壳自带「推荐」chip 归一：站方推荐类分类不重复出，
+                    // 首页态只亮推荐 chip（旧版预选首分类高亮、标题却写推荐，误标）
+                    let visibleRoots = roots.filter { !isRecClass($0) }
+                    chipRow([("推荐", homeMode && !searching)]
+                            + visibleRoots.map {
+                                ($0.type_name, !homeMode && selected?.id == $0.id)
+                            }) { i in
+                        if i == 0 {
+                            // 回推荐重置筛选/子分类/落地
+                            selectedFilters = [:]; filterExpanded = false
+                            selectedChild = nil; page = 1
+                            Task { await loadHome(resetToLanding: true) }
+                        } else {
+                            selected = visibleRoots[i - 1]; selectedChild = nil
+                            selectedFilters = [:]; filterExpanded = false; page = 1
+                            Task { await loadCategory(reset: true) }
+                        }
                     }
-                    if let root = selected {
+                    if !homeMode, let root = selected {
                         let kids = childrenOf(root)
                         if !kids.isEmpty {
                             chipRow([("全部", selectedChild == nil)] + kids.map { ($0.type_name, selectedChild?.id == $0.id) }) { i in
@@ -601,10 +654,10 @@ struct CatSiteView: View {
                             }
                         }
                     }
-                    if !activeFilterDefs.isEmpty {
+                    if !homeMode && !activeFilterDefs.isEmpty {
                         FilterCollapseBar(expanded: $filterExpanded, summary: filterSummary)
                     }
-                    if filterExpanded && !activeFilterDefs.isEmpty {
+                    if !homeMode && filterExpanded && !activeFilterDefs.isEmpty {
                         VStack(alignment: .leading, spacing: 6) {
                             ForEach(activeFilterDefs) { f in
                                 HStack(alignment: .center, spacing: 8) {
@@ -698,7 +751,10 @@ struct CatSiteView: View {
         .background(Theme.bg.ignoresSafeArea())
         .navigationTitle(site.name)
         .navigationBarTitleDisplayMode(.inline)
-        .searchable(text: $keyword, prompt: "搜索")
+        // 搜索框常显（旧版默认 placement 滚动态才露，用户找不到）
+        .searchable(text: $keyword,
+                    placement: .navigationBarDrawer(displayMode: .always),
+                    prompt: "搜索")
         .onSubmit(of: .search) { Task { await search(reset: true) } }
         .task { if items.isEmpty { await loadHome() } }
     }
@@ -717,7 +773,7 @@ struct CatSiteView: View {
             }.padding(.horizontal, Theme.Space.m).padding(.vertical, 8)
         }
     }
-    private func loadHome() async {
+    private func loadHome(resetToLanding: Bool = false) async {
         homeMode = true
         searching = false
         hasMore = false
@@ -729,29 +785,32 @@ struct CatSiteView: View {
             classes = r.class_ ?? []
             if let f = r.filters, !f.isEmpty { filterDefs = f }
             items = r.list ?? []
-            // 落地统一推荐优先、无推荐首分类（与模块源同口径）：
-            // 顶层推荐优先，其次子分类推荐，最后首分类
-            func isRec(_ c: CatClass) -> Bool {
-                let n = c.type_name.trimmingCharacters(in: .whitespaces)
-                let i = c.type_id.lowercased()
-                return n.contains("推荐") || n == "首页"
-                    || i == "recommend" || i == "recommended" || i == "home" || i == "index"
-            }
-            if let top = roots.first(where: isRec) {
+            // 落地统一推荐优先、无推荐首分类（严格判定，id=home/index 不算）；
+            // keep 不以 items 非空为条件：手动冷门分类刷新不弹回推荐，
+            // 只有点推荐 chip 或首次落地才选 landing
+            if !resetToLanding,
+               let keep = roots.first(where: { $0.id == selected?.id }) {
+                selected = keep
+                selectedChild = childrenOf(keep).first { $0.id == selectedChild?.id }
+            } else if let top = roots.first(where: isRecClass) {
                 selected = top; selectedChild = nil
-            } else if let parent = roots.first(where: { childrenOf($0).contains(where: isRec) }) {
+            } else if let parent = roots.first(where: {
+                childrenOf($0).contains(where: isRecClass)
+            }) {
                 selected = parent
-                selectedChild = childrenOf(parent).first(where: isRec)
+                selectedChild = childrenOf(parent).first(where: isRecClass)
             } else {
                 selected = roots.first; selectedChild = nil
             }
-            // 首页有条目且有分类即可续拉（continueHome 接首分类分页）；
+            // 首页有条目且有分类即可续拉（continueHome 接落地分类分页）；
             // 无分类站 home 即全部，协议无分页入口，hasMore 保持 false
             hasMore = !items.isEmpty && selected != nil
             if items.isEmpty, selected != nil {
-                // 首页无条目：落推荐分类第一页（无推荐才首分类，上面已选好）
+                // 首页无条目：落已选分类第一页；落推荐分类保持推荐 chip，
+                // 手动冷门分类则显该分类（不弹回推荐）
                 loading = false
-                await loadCategory(reset: true)
+                await loadCategory(reset: true,
+                                   keepHomeMode: effectiveClass.map(isRecClass) ?? false)
                 return
             }
         }
@@ -802,12 +861,12 @@ struct CatSiteView: View {
         }
         if gen == listGen { loading = false }
     }
-    private func loadCategory(reset: Bool) async {
+    private func loadCategory(reset: Bool, keepHomeMode: Bool = false) async {
         guard let selected = effectiveClass else { return }
         // reset（切分类）不被在飞请求吞掉：新 generation 作废旧回包；分页则防重入
         if !reset && loading { return }
         listGen += 1; let gen = listGen
-        homeMode = false
+        homeMode = keepHomeMode
         searching = false
         loading = true
         if reset { page = 1 } else { page += 1 }
@@ -894,6 +953,10 @@ struct CatDetailView: View {
     // 后续 play/切集/历史更新都走找回的站源与条目 id（进度 key 仍用原记录保续播）
     @State private var activeSite: CatSite?
     @State private var activeItemId: String?
+    // 详情成功对应的条目 id：groups 只认这份详情，失败/未到时不拿
+    // 列表 item 自带的旧 vod_play_url 播（旧数据串播）
+    @State private var detailLoadedId: String? = nil
+    @State private var manualEpisodePick = false
     private var effSite: CatSite { activeSite ?? site }
     private var effItemId: String { activeItemId ?? item.vod_id }
     // 详情图优先、空则回列表图：folder 型 detail 合成条目 vod_pic=nil、
@@ -1154,6 +1217,7 @@ struct CatDetailView: View {
                             ForEach(choices) { choice in
                                 Button {
                                     selectedEpisodeKey = choice.key
+                                    manualEpisodePick = true
                                     expandedCatDriveGroups = nil
                                 } label: {
                                     VStack(alignment: .leading, spacing: 8) {
@@ -1300,6 +1364,13 @@ struct CatDetailView: View {
     }
     private func loadDetail() async {
         detailLoading = true
+        // 先清旧详情/旧播放态：本次失败不许拿上次或列表 item 的旧串播
+        detail = nil
+        detailLoadedId = nil
+        playURL = nil; resolvingTitle = nil; resolvingEp = nil
+        resolveGen += 1
+        groupIndex = -1
+        if !manualEpisodePick { selectedEpisodeKey = nil }
         defer {
             detailLoading = false
             if groupIndex < 0, !groups.isEmpty { groupIndex = 0 }
@@ -1307,9 +1378,10 @@ struct CatDetailView: View {
                 // 默认选中续播集（历史 progressKey 集序对位），无则第 1 集
                 selectedEpisodeKey = resumeEpisodeKey ?? episodeChoices.first?.key
             }
-            // 自动播放开关真生效（猫源同口径，都播不分单集剧集，
-            // selectedEpisodeKey 已定位续播集/第1集）
-            if AutoPlayPref.enabled,
+            // 自动播放开关真生效（猫源同口径，都播不分单集剧集）：
+            // 只在本次详情成功（id 守卫通过）且非手动选集时播
+            if AutoPlayPref.enabled, !manualEpisodePick,
+               detailLoadedId == effItemId,
                let choice = selectedChoice, let hit = bestPlayHit(choice: choice) {
                 groupIndex = hit.0
                 beginPlay(hit.1)
@@ -1319,9 +1391,12 @@ struct CatDetailView: View {
         CatClient.lastSiteError = ""
         let client = CatClient(base: base)
         do {
-            detail = try await client.detail(site: effSite, id: effItemId)
+            let requestedId = effItemId
+            detail = try await client.detail(site: effSite, id: requestedId)
+            if detail != nil { detailLoadedId = requestedId }
         } catch {
             detail = nil
+            detailLoadedId = nil
             if CatClient.lastSiteError.isEmpty { detailError = error.localizedDescription }
         }
         if detail == nil, !CatClient.lastSiteError.isEmpty {
@@ -1345,6 +1420,7 @@ struct CatDetailView: View {
                 activeSite = s
                 activeItemId = hit.vod_id
                 detail = d
+                detailLoadedId = hit.vod_id
                 detailError = nil
                 return true
             }
@@ -1373,9 +1449,10 @@ struct CatDetailView: View {
         return (r.url, headers, [])
     }
     // vod_play_url: 线路$$$线路，集#集，名$地址
+    // 只认本次成功详情（id 守卫）：详情失败/未到回空，不播 item 旧串
     private var groups: [(String, [(String, String, String)])] {
-        let d = detail ?? item
-        guard let playUrl = d.vod_play_url, !playUrl.isEmpty else { return [] }
+        guard let d = detail, detailLoadedId == effItemId,
+              let playUrl = d.vod_play_url, !playUrl.isEmpty else { return [] }
         let flags = (d.vod_play_from ?? "").components(separatedBy: "$$$")
         return playUrl.components(separatedBy: "$$$").enumerated().map { i, group in
             let flag = flags.indices.contains(i) ? flags[i] : ""
@@ -1387,8 +1464,8 @@ struct CatDetailView: View {
         }.filter { !$0.1.isEmpty }
     }
     private var episodes: [(String, String, String)] {
-        let d = detail ?? item
-        guard let playUrl = d.vod_play_url, !playUrl.isEmpty else { return [] }
+        guard let d = detail, detailLoadedId == effItemId,
+              let playUrl = d.vod_play_url, !playUrl.isEmpty else { return [] }
         let flags = (d.vod_play_from ?? "").components(separatedBy: "$$$")
         var result: [(String, String, String)] = []
         for (i, group) in playUrl.components(separatedBy: "$$$").enumerated() {

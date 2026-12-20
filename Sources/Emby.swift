@@ -303,10 +303,24 @@ final class EmbyClient {
     func playbackURL(itemId: String, mediaSourceId: String? = nil) async throws
         -> (url: String, headers: [String: String]) {
         let (sources, playSession) = try await playbackInfo(itemId: itemId)
-        // 指定版本（详情资源卡点选）优先；未指定按直串支持选首个
+        // 指定版本（详情资源卡点选）优先；未指定（自动播/默认播）选最高画质，
+        // 不再拿首个直串版本（常是低清版排前面）。直串/直放池内比画质，
+        // 全不支持直串才在全量里比（走转码候选）。
+        func qualityKey(_ src: [String: Any]) -> (Int, Int, Int64) {
+            let streams = src["MediaStreams"] as? [[String: Any]] ?? []
+            let video = streams.first { ($0["Type"] as? String) == "Video" }
+            return (video?["Height"] as? Int ?? 0,
+                    (src["Bitrate"] as? Int) ?? (video?["BitRate"] as? Int) ?? 0,
+                    (src["Size"] as? NSNumber)?.int64Value ?? 0)
+        }
+        let directPool = sources.filter {
+            ($0["SupportsDirectStream"] as? Bool) == true
+                || ($0["SupportsDirectPlay"] as? Bool) == true
+        }
+        let bestDefault = (directPool.isEmpty ? sources : directPool)
+            .max { qualityKey($0) < qualityKey($1) }
         let src = sources.first { ($0["Id"] as? String) == mediaSourceId }
-            ?? sources.first { ($0["SupportsDirectStream"] as? Bool) == true }
-            ?? sources.first { ($0["SupportsDirectPlay"] as? Bool) == true } ?? sources[0]
+            ?? bestDefault ?? sources[0]
         let msId = (src["Id"] as? String) ?? itemId
         // Container 可能是逗号列表（如 "mkv,mp4"）/大写/带点，拼 stream.mkv,mp4 必坏：
         // 取首段、小写、只留字母数字；strm 是指针文件不是媒体容器，后缀必 404，按无后缀处理

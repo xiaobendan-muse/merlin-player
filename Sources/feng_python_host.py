@@ -44,7 +44,9 @@ def _http(method, url, headers=None, data=None, timeout=20, verify=True, **kw):
         sep = "&" if "?" in url else "?"
         url = url + sep + urllib.parse.urlencode(kw["params"], doseq=True)
     body = None
-    hd = dict(headers or {})
+    # 非字符串键/值先字符串化：urllib add_header 对 int 键 .capitalize()
+    # 直接崩，凭据判定也统一按 str 走
+    hd = {str(k): str(v) for k, v in dict(headers or {}).items()}
     if data is not None:
         if isinstance(data, dict):
             body = urllib.parse.urlencode(data, doseq=True).encode()
@@ -88,26 +90,85 @@ def _http(method, url, headers=None, data=None, timeout=20, verify=True, **kw):
             reason = getattr(e, "reason", None)
             return depth < 3 and reason is not None and _is_ssl(reason, depth + 1)
         def _has_cred():
+            # 凭据口径（任一命中就不许未验证降级）：自定义头/userinfo/
+            # query+fragment token/路径内嵌 token/POST body 凭据字段。
+            # 判定本身出错一律 fail-closed 当有凭据。
             marks = ("cookie", "authorization", "auth", "token", "api-key",
-                     "apikey", "secret", "session", "password")
-            for k in hd:
-                lk = str(k).lower()
-                if any(m in lk for m in marks):
-                    return True
+                     "apikey", "api_key", "secret", "session", "password",
+                     "passwd", "pwd", "credential", "captcha", "otp",
+                     "verifycode", "verify_code", "verification",
+                     "smscode", "sms_code", "accesskey", "access_key",
+                     "privatekey", "private_key", "signature")
+            safe_headers = {
+                "user-agent", "accept", "accept-language", "accept-encoding",
+                "content-type", "content-length", "host", "connection",
+                "cache-control", "pragma", "range", "origin", "dnt",
+                "upgrade-insecure-requests", "te", "trailer",
+                "referer", "referrer", "accept-charset", "x-requested-with",
+            }
             try:
+                for k, v in hd.items():
+                    lk = str(k).lower()
+                    # 自定义头（白名单外）一律当凭据面：X-Auth/X-Sign/
+                    # X-Api-Key 等命名无穷，逐名枚举必漏
+                    if lk not in safe_headers and not lk.startswith(
+                            ("sec-", "if-")):
+                        return True
+                    lv = str(v).lower()
+                    if any(m in lv for m in ("bearer ", "token", "cookie",
+                                             "password", "secret")):
+                        return True
+                    if lk in ("referer", "referrer"):
+                        # Referer 带 query/userinfo 可能夹 token
+                        rp = urllib.parse.urlsplit(str(v))
+                        if rp.username or rp.password or rp.query \
+                                or rp.fragment:
+                            return True
                 parts = urllib.parse.urlsplit(url)
                 if parts.username or parts.password:
                     return True
-                q = urllib.parse.parse_qsl(parts.query)
-                if any(any(m in str(k).lower() for m in marks + ("key", "sign"))
-                       for k, _v in q):
-                    return True
+                for raw_q in (parts.query, parts.fragment):
+                    q = urllib.parse.parse_qsl(raw_q, keep_blank_values=True)
+                    if any(any(m in str(k).lower()
+                               for m in marks + ("key", "sign", "code"))
+                           for k, _v in q):
+                        return True
+                # 路径内嵌 token：/token/<值>、/auth=值、JWT 形态段、
+                # 长 token 形段（hex/base64url ≥40 且含字母数字混合）
+                path = urllib.parse.unquote(parts.path or "").lower()
+                segments = [s for s in path.split("/") if s]
+                for idx, seg in enumerate(segments):
+                    key = seg.split("=", 1)[0].split(":", 1)[0]
+                    if key in marks or key in ("key", "sign", "code") \
+                            or any(m in key for m in marks):
+                        return True
+                    if seg.count(".") == 2 and seg.startswith("eyj"):
+                        return True  # JWT
+                    if len(seg) >= 40 and re.fullmatch(
+                            r"[a-z0-9_\-]+", seg) and any(
+                            c.isdigit() for c in seg) and any(
+                            c.isalpha() for c in seg):
+                        return True
+                    if idx > 0 and segments[idx - 1] in marks:
+                        return True
             except Exception:
                 return True
             if body:
-                text = body.decode("utf-8", "ignore").lower()
-                if any(m in text for m in ("password", "passwd", "token",
-                                           "authorization", "cookie")):
+                # unquote 后再查：表单里验证码等中文键是百分号编码，
+                # 原文子串查永远漏；auth/pwd/验证码类字段名同查
+                text = urllib.parse.unquote(
+                    body.decode("utf-8", "ignore")).lower()
+                body_marks = marks + ("验证码", "校验码", "动态码",
+                                      "verify", "code")
+                if any(re.search(r"(?<![a-z0-9_])" + re.escape(m) +
+                                 r"(?![a-z0-9_])", text)
+                       if m.isascii() else m in text
+                       for m in body_marks):
+                    return True
+                # JSON/form 键名形态 "auth": / auth=（词边界正则已覆盖
+                # 大多，此处兜带连字符/点号的键）
+                if re.search(r"(auth|pwd|captcha|token|secret|password|"
+                             r"passwd|otp|credential)[\w.\-]*\s*[=:]", text):
                     return True
             return False
         if verify and url.lower().startswith("https:") and _is_ssl(first):
@@ -131,6 +192,13 @@ def _http(method, url, headers=None, data=None, timeout=20, verify=True, **kw):
                         return _Response(raw.decode(charset, "ignore"),
                                          resp.status, dict(resp.headers),
                                          resp.geturl(), raw)
+                except urllib.error.HTTPError as e:
+                    # certifi 重试已到达服务端并拿到 HTTP 响应：直接回
+                    # 该响应，不许再走未验证重试——POST 会重复提交
+                    # （下单/发帖/验证码消费类不可重放）
+                    raw = e.read()
+                    return _Response(raw.decode("utf-8", "ignore"), e.code,
+                                     dict(e.headers or {}), url, raw)
                 except Exception:
                     continue
         reason = getattr(first, "reason", None)
