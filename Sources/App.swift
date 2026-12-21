@@ -2425,7 +2425,7 @@ struct PlayerPage: View {
     // 静态缓存：切集重建播放页 @State 会清，预加载白做；key 含 module/detail 不串剧
     private static var preloadStore: [String: (result: ResolveResult, at: Date)] = [:]
     private var preloadCache: [String: (result: ResolveResult, at: Date)] {
-        get { Self.preloadStore } set { Self.preloadStore = newValue }
+        get { Self.preloadStore } nonmutating set { Self.preloadStore = newValue }
     }
     @State private var lastResolveUsedPreload = false
     @State private var showFullscreen = false
