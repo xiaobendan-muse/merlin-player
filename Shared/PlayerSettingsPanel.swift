@@ -1040,29 +1040,18 @@ struct FullscreenPlayerChrome<AirPlay: View, Progress: View>: View {
                     iconButton("rotate.right", label: "切竖屏", action: onRotate)
                 }
                 Spacer()
-                // 顶栏精简：画中画/喜欢/截图/倍速收进更多
-                Menu {
-                    if let onPiP { Button("画中画", systemImage: "pip.enter") { onInteract(); onPiP() } }
-                    if let isFavorite, let onFavorite {
-                        Button(isFavorite ? "取消喜欢" : "喜欢",
-                               systemImage: isFavorite ? "bookmark.fill" : "bookmark") {
-                            onInteract(); onFavorite()
-                        }
+                if let onPiP { iconButton("pip.enter", label: "画中画") { onInteract(); onPiP() } }
+                if let isFavorite, let onFavorite {
+                    iconButton(isFavorite ? "bookmark.fill" : "bookmark", label: "喜欢") {
+                        onInteract(); onFavorite()
                     }
-                    Button("截图", systemImage: "camera") { onInteract(); onScreenshot() }
-                    if !isLive {
-                        Button("倍速", systemImage: "gauge.with.dots.needle.50percent") {
-                            onInteract(); onSpeed()
-                        }
-                    }
-                } label: {
-                    Image(systemName: "ellipsis.circle")
-                        .font(.system(size: 19)).foregroundStyle(.white)
-                        .frame(width: 36, height: 36)
-                        .shadow(color: .black.opacity(0.8), radius: 2, y: 1)
-                        .contentShape(Rectangle())
                 }
-                .accessibilityLabel("更多")
+                iconButton("camera", label: "截图") { onInteract(); onScreenshot() }
+                if !isLive {
+                    iconButton("gauge.with.dots.needle.50percent", label: "倍速") {
+                        onInteract(); onSpeed()
+                    }
+                }
             }
         }
         }

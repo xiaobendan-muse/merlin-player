@@ -245,14 +245,14 @@ struct FloatingBackButton: View {
     @State private var visible = true
     var body: some View {
         Button(action: action) {
-            Image(systemName: "chevron.left").font(.subheadline.bold())
+            Image(systemName: "chevron.left").font(.footnote.bold())
                 .foregroundStyle(onDark ? Color.white : Color.primary)
-                .frame(width: 32, height: 32)
-                .background(onDark ? Color.black.opacity(0.38)
+                .frame(width: 28, height: 28)
+                .background(onDark ? Color.clear
                                    : Color.white.opacity(0.94), in: Circle())
                 .overlay(Circle().stroke(Color.black.opacity(onDark ? 0 : 0.12),
                                          lineWidth: 1))
-                .shadow(color: .black.opacity(0.18), radius: 6, y: 2)
+                .shadow(color: .black.opacity(onDark ? 0.8 : 0.18), radius: 3, y: 1)
         }
         .buttonStyle(PressableButtonStyle())
         .accessibilityLabel("返回")
