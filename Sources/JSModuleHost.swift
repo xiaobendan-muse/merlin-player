@@ -920,34 +920,6 @@ final class JSModuleHost {
         let session = Self.sharedHTTPSession
         session.dataTask(with: req) { data, resp, err in
             if let err {
-                // DoH 兜底：解析失败且开了 DoH，加密 DNS 解析出 IP 直连重试一次
-                let code = (err as NSError).code
-                if DoHStore.enabled,
-                   code == NSURLErrorCannotFindHost || code == NSURLErrorDNSLookupFailed,
-                   let host = req.url?.host {
-                    Task {
-                        guard let ip = await DoHStore.resolveA(host),
-                              var comps = req.url.flatMap({ URLComponents(url: $0, resolvingAgainstBaseURL: false) })
-                        else { completion(Self.chineseNetError(err), nil); return }
-                        comps.host = ip
-                        guard let ipURL = comps.url else {
-                            completion(Self.chineseNetError(err), nil); return
-                        }
-                        var retry = req
-                        retry.url = ipURL
-                        if retry.value(forHTTPHeaderField: "Host") == nil {
-                            retry.setValue(host, forHTTPHeaderField: "Host")
-                        }
-                        session.dataTask(with: retry) { d2, r2, e2 in
-                            if let e2 {
-                                completion(Self.chineseNetError(e2), nil); return
-                            }
-                            Self.finishHTTP(o: o, urlStr: urlStr, data: d2,
-                                            resp: r2, completion: completion)
-                        }.resume()
-                    }
-                    return
-                }
                 completion(Self.chineseNetError(err), nil); return
             }
             Self.finishHTTP(o: o, urlStr: urlStr, data: data, resp: resp,

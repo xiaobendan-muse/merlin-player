@@ -1776,7 +1776,7 @@ struct LibraryView: View {
 
 
     // 管理页照映匣：新建分组/检测/顺序/变量/自动更新/批量开关/移除/
-    // 搜索顺序/DoH，全部接真能力
+    // 搜索顺序，全部接真能力
     private var manageSheet: some View {
         NavigationStack {
             List {
@@ -1810,9 +1810,6 @@ struct LibraryView: View {
                 Section("搜索与解析") {
                     NavigationLink { SearchOrderView() } label: {
                         Label("搜索顺序", systemImage: "arrow.up.arrow.down")
-                    }
-                    NavigationLink { DoHSettingsView() } label: {
-                        Label("DoH", systemImage: "lock.shield")
                     }
                 }
                 Section("插件变量") {
