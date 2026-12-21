@@ -194,12 +194,13 @@ struct SubscriptionCardView: View {
                         }
                         .foregroundStyle((record.lastError?.isEmpty == false)
                                          ? Theme.live : Color.secondary)
-                        if record.health == .bad,
-                           let lastError = record.probeError ?? record.lastError,
+                        // 单次失败保留绿也外显错误（橙色警告），不藏
+                        if let lastError = record.probeError ?? record.lastError,
                            !lastError.isEmpty {
                             Text(lastError)
                                 .font(.caption)
-                                .foregroundStyle(Theme.live)
+                                .foregroundStyle(record.health == .bad
+                                                 ? Theme.live : .orange)
                                 .lineLimit(1)
                                 .truncationMode(.tail)
                         }
@@ -492,10 +493,11 @@ struct SubscriptionDetailView: View {
                 Text("\(modules.count)").font(.largeTitle.bold())
                 Text("点播源").foregroundStyle(.secondary)
                 Spacer()
-                if record.health == .bad,
-                   let err = record.probeError ?? record.lastError, !err.isEmpty {
+                if let err = record.probeError ?? record.lastError, !err.isEmpty {
                     Label(err, systemImage: "exclamationmark.triangle.fill")
-                        .font(.caption).foregroundStyle(Theme.live).lineLimit(1)
+                        .font(.caption)
+                        .foregroundStyle(record.health == .bad ? Theme.live : .orange)
+                        .lineLimit(1)
                 }
             }
             GeometryReader { geo in

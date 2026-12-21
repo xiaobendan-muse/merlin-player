@@ -110,17 +110,95 @@ final class ModuleStore: ObservableObject {
         save()
     }
     private func save() { saveJSON(modules, to: fileURL) }
-    /// 文件夹里的源拖到媒体库外层：解除订阅归属成独立模块（订阅更新可能重新归组）
+    /// 文件夹里的源拖到媒体库外层：解除订阅归属成独立模块，
+    /// 原订阅 id 留凭据，移回只许回原属（0.3.113 目标校验）
     func detachModule(_ id: String) {
         guard let i = modules.firstIndex(where: { $0.id == id }) else { return }
+        if let sid = modules[i].subscriptionId, !sid.isEmpty {
+            modules[i].detachedFromSubscriptionId = sid
+        }
         modules[i].subscriptionId = nil
+        modules[i].manuallyAttached = nil
         save()
     }
-    /// 移出的源移回文件夹：重新归到所选订阅（长按菜单/拖到文件夹都走这里）
-    func attachModule(_ id: String, toSubscription subId: String) {
-        guard subscriptions.contains(where: { $0.id == subId }),
-              let i = modules.firstIndex(where: { $0.id == id }) else { return }
+    /// 移回合格目标：有凭据只许原属订阅；无凭据（存量独立模块）任意
+    /// 启用订阅可移，但打手动移入标记，更新同步删除时只解除不删。
+    func attachTargets(for module: JSModule) -> [SubscriptionRecord] {
+        if let origin = module.detachedFromSubscriptionId {
+            return subscriptions.filter { $0.id == origin && $0.enabled }
+        }
+        return subscriptions.filter { $0.enabled }
+    }
+    /// 移出的源移回文件夹：目标校验不过直接拒绝（菜单/拖放都走这里），
+    /// 移回同步订阅名/直链，不再挂旧订阅的更新入口。
+    @discardableResult
+    func attachModule(_ id: String, toSubscription subId: String) -> Bool {
+        guard let sub = subscriptions.first(where: { $0.id == subId }),
+              sub.enabled,
+              let i = modules.firstIndex(where: { $0.id == id }) else { return false }
+        if let origin = modules[i].detachedFromSubscriptionId, origin != subId {
+            return false
+        }
+        modules[i].manuallyAttached =
+            modules[i].detachedFromSubscriptionId == nil ? true : nil
+        modules[i].detachedFromSubscriptionId = nil
         modules[i].subscriptionId = subId
+        modules[i].subscriptionName = sub.name
+        if let url = sub.url { modules[i].subscriptionURL = url }
+        save()
+        return true
+    }
+    /// 外来模块判定（手动移入/凭据原属≠本订阅/存量误移的直链不一致）：
+    /// 订阅更新同步删除与删订阅时只解除归属，永不删源清数据。
+    private func isForeign(_ m: JSModule, inSubscription subId: String) -> Bool {
+        if m.manuallyAttached == true { return true }
+        if let origin = m.detachedFromSubscriptionId, origin != subId { return true }
+        if let mURL = m.subscriptionURL, !mURL.isEmpty,
+           let subURL = subscriptions.first(where: { $0.id == subId })?.url,
+           !subURL.isEmpty, mURL != subURL { return true }
+        return false
+    }
+    /// 同步删除：清单外本订阅模块删源清数据；外来模块只解除归属保留。
+    /// 返回真删除数。
+    @discardableResult
+    private func pruneSubscriptionModules(subId: String,
+                                          presentIds: Set<String>) -> Int {
+        var removed = 0
+        var kept: [JSModule] = []
+        for m in modules {
+            guard m.subscriptionId == subId, !presentIds.contains(m.id) else {
+                kept.append(m); continue
+            }
+            if isForeign(m, inSubscription: subId) {
+                var detached = m
+                detached.subscriptionId = nil
+                detached.manuallyAttached = nil
+                kept.append(detached)
+            } else {
+                cleanupModuleData(m)
+                removed += 1
+            }
+        }
+        modules = kept
+        return removed
+    }
+    /// 逐模块变量授权开关（环境变量页点选）：放行写 grants 并移出 denied，
+    /// 撤销写 denied 并移出 grants；存量未建账首次操作先按现请求建账。
+    func setEnvGrant(moduleId: String, canonical: String, granted: Bool) {
+        guard let i = modules.firstIndex(where: { $0.id == moduleId }) else { return }
+        if modules[i].envGrants == nil {
+            modules[i].envGrants = EnvAccess.requests(module: modules[i])
+                .map { $0.canonical }
+        }
+        var grants = Set(modules[i].envGrants ?? [])
+        var denied = Set(modules[i].envDenied ?? [])
+        if granted {
+            grants.insert(canonical); denied.remove(canonical)
+        } else {
+            grants.remove(canonical); denied.insert(canonical)
+        }
+        modules[i].envGrants = grants.sorted()
+        modules[i].envDenied = denied.sorted()
         save()
     }
     private func saveSubscriptions() { saveJSON(subscriptions, to: subscriptionsURL) }
@@ -193,7 +271,8 @@ final class ModuleStore: ObservableObject {
             at: HamoFile.dir(moduleId: m.id, version: m.version))
     }
     func deleteSubscription(_ id: String) {
-        for m in modules where m.subscriptionId == id { cleanupModuleData(m) }
+        // 外来手动移入模块只解除归属，不随订阅陪葬清数据
+        pruneSubscriptionModules(subId: id, presentIds: [])
         modules.removeAll { $0.subscriptionId == id }
         subscriptions.removeAll { $0.id == id }
         save(); saveSubscriptions()
@@ -346,16 +425,16 @@ final class ModuleStore: ObservableObject {
             }
             if let code = (error as? URLError)?.code,
                code == .cannotFindHost || code == .dnsLookupFailed {
-                // DNS 连续失败：先撤旧绿降未验，满 3 次标红（真离线走上路不计数）
+                // DNS 连续失败：保留旧绿但不刷新 probeAt 不续命、错误外显，
+                // 满 3 次标红（与普通失败保留绿同口径）
                 if let i = subscriptions.firstIndex(where: { $0.id == sub.id }) {
                     let n = (subscriptions[i].probeDNSFailCount ?? 0) + 1
                     subscriptions[i].probeDNSFailCount = n
-                    subscriptions[i].probeAt = Date()
+                    subscriptions[i].probeAttemptAt = Date()
                     if n >= 3 {
                         subscriptions[i].probeOK = false
                         subscriptions[i].probeError = "域名解析失败（连续 \(n) 次，订阅地址可能已失效）"
                     } else {
-                        subscriptions[i].probeOK = nil
                         subscriptions[i].probeError = "域名解析失败（连续 \(n) 次）"
                     }
                     saveSubscriptions()
@@ -372,20 +451,22 @@ final class ModuleStore: ObservableObject {
     private func setProbe(id: String, ok: Bool, error: String?,
                           clearLastError: Bool = false) {
         guard let i = subscriptions.firstIndex(where: { $0.id == id }) else { return }
-        subscriptions[i].probeAt = Date()
-        // 部分失败（lastError 记着失败 N 个）探活成功不洗全绿：降未验
+        subscriptions[i].probeAttemptAt = Date()
+        // probeAt 只记探活成功：单次失败保留旧绿时不刷新、不续命 7 天，
+        // 错误写 probeError 外显（卡片警告行），连续 2 次失败标红
         if ok, subscriptions[i].lastError?.contains("失败") ?? false {
+            // 部分失败（lastError 记着失败 N 个）探活成功不洗全绿
             subscriptions[i].probeOK = nil
             subscriptions[i].probeError = subscriptions[i].lastError
         } else if !ok, subscriptions[i].probeOK == true,
                   (subscriptions[i].probeFailCount ?? 0) + 1 < 2 {
-            // 健康跳变收口：单次探活失败不把绿直接打红，连续2次才标红
             subscriptions[i].probeFailCount = (subscriptions[i].probeFailCount ?? 0) + 1
             subscriptions[i].probeError = error
         } else {
             subscriptions[i].probeOK = ok
             subscriptions[i].probeError = error
             subscriptions[i].probeFailCount = ok ? 0 : (subscriptions[i].probeFailCount ?? 0) + 1
+            if ok { subscriptions[i].probeAt = Date() }
         }
         if ok {
             subscriptions[i].probeDNSFailCount = 0
@@ -406,7 +487,7 @@ final class ModuleStore: ObservableObject {
     func probeAllSubscriptions(force: Bool = false) async {
         let targets = subscriptions.filter {
             $0.enabled && !($0.url ?? "").isEmpty
-                && (force || ($0.probeAt.map { Date().timeIntervalSince($0) > 600 } ?? true))
+                && (force || ($0.probeAttemptAt.map { Date().timeIntervalSince($0) > 600 } ?? true))
                 && (force || ($0.probeOfflineAt.map {
                     Date().timeIntervalSince($0) > 600 } ?? true))
         }
@@ -458,13 +539,13 @@ final class ModuleStore: ObservableObject {
                 if let i = subscriptions.firstIndex(where: { $0.id == sub.id }) {
                     let n = (subscriptions[i].probeDNSFailCount ?? 0) + 1
                     subscriptions[i].probeDNSFailCount = n
-                    subscriptions[i].probeAt = Date()
+                    subscriptions[i].probeAttemptAt = Date()
                     subscriptions[i].lastAttemptAt = Date()
                     if n >= 3 {
                         subscriptions[i].probeOK = false
                         subscriptions[i].probeError = "域名解析失败（连续 \(n) 次，订阅地址可能已失效）"
                     } else {
-                        subscriptions[i].probeOK = nil
+                        // 保留旧绿不续命，错误外显
                         subscriptions[i].probeError = "域名解析失败（连续 \(n) 次）"
                     }
                     saveSubscriptions()
@@ -603,8 +684,13 @@ final class ModuleStore: ObservableObject {
                     if modules[i].capabilities == nil, let caps = m.capabilities {
                         modules[i].capabilities = caps; changed = true
                     }
-                    if modules[i].envPaths == nil, let env = m.envPaths {
-                        modules[i].envPaths = env; changed = true
+                    // 同版重导刷新变量请求清单（旧版 nil 才补，补扫键永不进环境页）
+                    if modules[i].envPaths != m.envPaths {
+                        modules[i].envPaths = m.envPaths; changed = true
+                    }
+                    if modules[i].envRequestedPaths != m.envRequestedPaths {
+                        modules[i].envRequestedPaths = m.envRequestedPaths
+                        changed = true
                     }
                     if modules[i].readme == nil, let readme = m.readme {
                         modules[i].readme = readme; changed = true
@@ -621,6 +707,13 @@ final class ModuleStore: ObservableObject {
             }
             var next = m
             next.enabled = existing.enabled  // 更新不冲掉用户开关（旧版更新后自动启用）
+            // 变量授权跨版本保留：新版扩出的键不在 grants 内即待授权不注入，
+            // 环境页点选放行（声明门，不弹窗卡播放）。存量未建账按旧请求建账。
+            next.envGrants = existing.envGrants
+                ?? EnvAccess.requests(module: existing).map { $0.canonical }
+            next.envDenied = existing.envDenied
+            next.detachedFromSubscriptionId = existing.detachedFromSubscriptionId
+            next.manuallyAttached = existing.manuallyAttached
             if next.subscriptionURL == nil, let subId = next.subscriptionId,
                existing.subscriptionId == subId {
                 next.subscriptionURL = existing.subscriptionURL
@@ -629,7 +722,14 @@ final class ModuleStore: ObservableObject {
             save()
             return .updated
         }
-        modules.append(m)
+        // 首装自动授权并进可审计清单（装源+账号中心填值即意图表达；
+        // 严格逐键点选会让网盘/音乐源首开全空且找不到开关，取舍见交件）
+        var fresh = m
+        if fresh.envGrants == nil {
+            fresh.envGrants = EnvAccess.requests(module: fresh)
+                .map { $0.canonical }
+        }
+        modules.append(fresh)
         save()
         return .installed
     }
@@ -654,16 +754,29 @@ final class ModuleStore: ObservableObject {
                              version: forcedVersion ?? "0", icon: nil, code: code,
                              sourceURL: sourceURL, kind: kind, ext: ext)
         let meta = try await ModuleHost(module: probe).meta()
-        return JSModule(id: forcedId ?? meta.id,
-                        name: forcedName ?? meta.name,
-                        version: forcedVersion ?? meta.version,
-                        icon: meta.icon, code: code, sourceURL: sourceURL, configSchemaJSON: meta.configSchemaJSON,
-                        capabilities: meta.capabilities, envPaths: meta.envPaths, readme: meta.readme,
-                        actionsJSON: meta.actionsJSON,
-                        subscriptionId: subscriptionId, subscriptionName: subscriptionName,
-                        subscriptionURL: subscriptionURL,
-                        supportSections: meta.supportSections,
-                        kind: kind, ext: ext)
+        // 变量请求清单 host 侧扫描落盘（不执行代码、不注入）：声明 ∪ 锚定
+        // 引用槽。Python 由此第一次有 envPaths，环境页能生成填写行。
+        var draft = JSModule(id: forcedId ?? meta.id,
+                             name: forcedName ?? meta.name,
+                             version: forcedVersion ?? meta.version,
+                             icon: meta.icon, code: code, sourceURL: sourceURL,
+                             configSchemaJSON: meta.configSchemaJSON,
+                             capabilities: meta.capabilities,
+                             envPaths: meta.envPaths, readme: meta.readme,
+                             actionsJSON: meta.actionsJSON,
+                             subscriptionId: subscriptionId,
+                             subscriptionName: subscriptionName,
+                             subscriptionURL: subscriptionURL,
+                             supportSections: meta.supportSections,
+                             kind: kind, ext: ext)
+        let requested = EnvAccess.requests(module: draft)
+        let slots = requested.flatMap { $0.slots }.map {
+            $0.hasPrefix("environ:") ? "custom." + String($0.dropFirst(8)) : $0
+        }
+        draft.envRequestedPaths = Array(Set(slots)).sorted()
+        draft.envPaths = Array(Set((meta.envPaths ?? []) + slots)).sorted()
+        if draft.envPaths?.isEmpty == true { draft.envPaths = nil }
+        return draft
     }
 
     /// 并行 probe（窗口 4）：单模块 meta 可堵 ~90s，串行整订阅会被一个慢模块拖死；
@@ -1028,16 +1141,12 @@ final class ModuleStore: ObservableObject {
                 "映匣订阅导入失败：\(entries.count) 个站点都跑不了。\n"
                 + result.failures.prefix(5).joined(separator: "\n"))
         }
-        // 同步删除：清单里已移除/隐藏的站删掉（失败站仍在 entries 里，保留旧版）
+        // 同步删除：清单里已移除/隐藏的站删掉（失败站仍在 entries 里，保留旧版）；
+        // 外来手动移入模块只解除归属，不误删源清数据
         let presentIds = Set(entries.flatMap { ["drpy." + $0.key, "maccms." + $0.key, "py." + $0.key] })
-        let beforeCount = modules.count
-        let removedModules = modules.filter {
-            $0.subscriptionId == subId && !presentIds.contains($0.id)
-        }
-        for m in removedModules { cleanupModuleData(m) }
-        modules.removeAll { $0.subscriptionId == subId && !presentIds.contains($0.id) }
-        result.removed = beforeCount - modules.count
-        if result.removed > 0 { save() }
+        result.removed = pruneSubscriptionModules(subId: subId,
+                                                  presentIds: presentIds)
+        save()
         // 失败全是子层取消/DNS/离线：不写 lastError 标红
         let transientOnly = nonTransientFailures == 0
             && Self.transientDownloadError(downloaded) != nil
@@ -1229,14 +1338,11 @@ final class ModuleStore: ObservableObject {
                 result.skipped.append("\(m.name)（\(m.id)）：现行 v\(existing) ≥ 订阅 v\(effective)（清单 v\(item.manifestVersion) / 脚本 v\(m.version)），跳过保留现行")
             }
         }
-        // 同步删除：清单里已移除的本订阅模块删掉；清单内失败/跳过项保留旧版
+        // 同步删除：清单里已移除的本订阅模块删掉；清单内失败/跳过项保留旧版；
+        // 外来手动移入模块只解除归属，不误删源清数据
         let manifestIds = Set(manifest.modules.map { $0.id.trimmingCharacters(in: .whitespacesAndNewlines) })
-        let before = modules.count
-        for m in modules where m.subscriptionId == subId && !manifestIds.contains(m.id) {
-            cleanupModuleData(m)
-        }
-        modules.removeAll { $0.subscriptionId == subId && !manifestIds.contains($0.id) }
-        result.removed = before - modules.count
+        result.removed = pruneSubscriptionModules(subId: subId,
+                                                  presentIds: manifestIds)
         save()
         let transientOnly = nonTransientFailures == 0
             && Self.transientDownloadError(downloaded) != nil

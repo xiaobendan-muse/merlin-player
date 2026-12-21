@@ -1024,8 +1024,8 @@ struct ModuleHomeView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             // 源内换源：同订阅同组其他源，顶部直接切换
-            let siblings = store.modules.filter {
-                $0.isEnabled && $0.id != module.id
+            let siblings = store.enabledModules.filter {
+                $0.id != module.id
                     && module.subscriptionId != nil
                     && $0.subscriptionId == module.subscriptionId
             }
@@ -1507,7 +1507,7 @@ struct DetailView: View {
                     }
                     .overlay(alignment: .topLeading) {
                         if !playerFullscreen {
-                            FloatingBackButton(onDark: true) { dismissDetail() }
+                            FloatingBackButton(onDark: true, followsControls: true) { dismissDetail() }
                                 .padding(.leading, 12)
                                 .padding(.top, 5)
                                 .zIndex(20)
@@ -1538,7 +1538,7 @@ struct DetailView: View {
         .toolbarColorScheme(detail != nil && !playerFullscreen ? .dark : nil,
                             for: .navigationBar)
         .statusBarHidden(playerFullscreen)
-        .edgeSwipeBack()
+        .edgeSwipeBack(enabled: !playerFullscreen)
         .task { if detail == nil { await load() } }
         .task(id: detail?.title) {
             // 豆瓣评分+匹配条目：源没给豆瓣分时按标题查豆瓣建议接口
@@ -1719,7 +1719,7 @@ struct DetailView: View {
                             Text("打开同剧将带第 \(p.episodeNumber) 集\(p.progressSeconds > 0 ? " · 进度 \(p.progressSeconds / 60):\(String(format: "%02d", p.progressSeconds % 60))" : "") 续播")
                                 .font(.footnote).foregroundStyle(.secondary)
                         }
-                        ForEach(store.modules.filter { $0.isEnabled && $0.id != module.id }) { other in
+                        ForEach(store.enabledModules.filter { $0.id != module.id }) { other in
                             NavigationLink {
                                 ModuleHomeView(module: other, initialKeyword: d.title)
                             } label: {

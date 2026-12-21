@@ -208,108 +208,35 @@ final class JSModuleHost {
                                         }
                                     })
                 ctx.evaluateScript(Self.shim)
-                // 网盘 Cookie 全集（NetdiskProvider 同口径）：canonical 名 + 常用别名
-                var panCookies: [String: String] = [:]
-                for name in ["uc", "xunlei", "quark", "baidu", "aliyun", "pan115", "pan123", "tianyi", "woniu", "pikpak", "googledrive", "qishui", "netease", "youku", "tencent", "iqiyi", "bilibili"] {
-                    panCookies[name] = SecureStore.get("cookie.\(name)") ?? ""
-                }
-                panCookies["ali"] = panCookies["aliyun"]
-                panCookies["123"] = panCookies["pan123"]
-                panCookies["189"] = panCookies["tianyi"]
-                var envObj: [String: Any]
-                // 存量模块 envPaths 是导入时扫描的旧表（蜗牛后补的键不在表里，
-                // 填了也注入不到）：运行时按代码字面引用补扫已知键合并
-                // 安全收口（2号复核）：__meta probe 期一律不注入任何 Cookie
-                // （含已声明 envPaths），顶层代码在导入/更新探测时无从外发；
-                // 补扫只认引号字面量/cookies.x 明确引用，裸子串不算声明
-                var derivedPaths = entry == "__meta" ? [] : (module.envPaths ?? [])
+                // 变量注入收紧（0.3.113）：只认锚定的真实 env 访问表达式
+                // （EnvAccess 骨架扫描，注释/字符串/同名后缀不触发）+声明，
+                // 且过逐模块授权；只填模块实际读的槽，值走单槽读法。
+                // __meta probe 期恒不注入，顶层代码无从外发凭据。
+                var cookies: [String: Any] = [:]
+                var custom: [String: Any] = [:]
                 if entry != "__meta" {
-                    // 全账号键（网盘+汽水/网易云/优酷/腾讯/爱奇艺/B站）：
-                    // 存量模块 envPaths 旧表缺后补键，运行时按明确引用补扫
-                    for k in ["woniu_cookie", "quark_cookie", "pan115_cookie",
-                              "baidu_cookie", "uc_cookie", "ali_cookie",
-                              "netease", "netease_cookie", "qishui", "qishui_cookie",
-                              "youku", "youku_cookie", "tencent", "tencent_cookie",
-                              "iqiyi", "iqiyi_cookie", "bilibili", "bilibili_cookie",
-                              "googledrive", "googledrive_cookie",
-                              "javdb_user", "javdb_pass", "cf_clearance"]
-                    where (module.code.contains("\"" + k + "\"")
-                           || module.code.contains("'" + k + "'")
-                           || module.code.contains("." + k))
-                        && !derivedPaths.contains("custom." + k) {
-                        derivedPaths.append("custom." + k)
-                    }
-                    for pan in ["uc", "xunlei", "quark", "baidu", "aliyun", "pan115", "pan123", "tianyi",
-                              "woniu", "pikpak", "googledrive", "qishui", "netease",
-                              "youku", "tencent", "iqiyi", "bilibili"]
-                    where module.code.contains("cookies." + pan)
-                        && !derivedPaths.contains("cookies." + pan) {
-                        derivedPaths.append("cookies." + pan)
-                    }
-                    // 所有变量同病一起修：代码里明确写 $env.custom.x /
-                    // custom.x / cookies.x（或 ["x"] 形态）即算声明，
-                    // 存量 envPaths 旧表缺谁补谁（javdb_user/pass 等），
-                    // 不再逐键打补丁。只注入用户已填/账号中心的值，
-                    // __meta probe 期上面已清空不注入。
-                    if let re = try? NSRegularExpression(
-                        pattern: "(?:custom|cookies)(?:\\.([A-Za-z_$][A-Za-z0-9_$]*)|\\[\\s*[\"']([A-Za-z_$][A-Za-z0-9_$]*)[\"']\\s*\\])") {
-                        let ns = module.code as NSString
-                        for m in re.matches(in: module.code,
-                                            range: NSRange(location: 0, length: ns.length)) {
-                            let whole = ns.substring(with: m.range)
-                            let kind = whole.hasPrefix("cookies") ? "cookies" : "custom"
-                            let r = m.range(at: 1).location != NSNotFound ? m.range(at: 1) : m.range(at: 2)
-                            guard r.location != NSNotFound else { continue }
-                            let key = ns.substring(with: r)
-                            if ["__proto__", "prototype", "constructor"].contains(key) { continue }
-                            let path = kind + "." + key
-                            if !derivedPaths.contains(path) { derivedPaths.append(path) }
+                    for req in EnvAccess.allowedRequests(module: module) {
+                        let v = EnvAccess.value(forCanonical: req.canonical)
+                        for slot in req.slots {
+                            let parts = slot.split(separator: ".", maxSplits: 1)
+                                .map(String.init)
+                            guard parts.count == 2 else { continue }
+                            if parts[0] == "cookies" {
+                                cookies[parts[1]] = v ?? NSNull()
+                            } else if parts[0] == "custom" {
+                                custom[parts[1]] = v ?? NSNull()
+                            }
                         }
                     }
-                    // 用户在环境变量页自己添加的键：代码引号/属性明确引用即注入
-                    for k in UserDefaults.standard.stringArray(forKey: "env.customKeys") ?? []
-                    where (module.code.contains("\"" + k + "\"")
-                           || module.code.contains("'" + k + "'")
-                           || module.code.contains("." + k))
-                        && !derivedPaths.contains("custom." + k) {
-                        derivedPaths.append("custom." + k)
-                    }
                 }
-                if !derivedPaths.isEmpty {
-                    let paths = derivedPaths
-                    // 只按声明/明确引用注入；probe 期 derivedPaths 已清空，顶层代码无从外发凭据
-                    var cookies: [String: Any] = [:]
-                    var custom: [String: Any] = [:]
-                    for p in paths {
-                        let parts = p.split(separator: ".", maxSplits: 1).map(String.init)
-                        guard parts.count == 2 else { continue }
-                        if parts[0] == "cookies" {
-                            // 先查网盘 cookie.xxx；八家之外（如 cookies.netease、
-                            // cookies.cf_clearance）回落设置页统一填的 env.custom.xxx
-                            var v: String? = panCookies[parts[1]]
-                            if v?.isEmpty != false {
-                                v = SecureStore.get("env.custom.\(parts[1])")
-                            }
-                            cookies[parts[1]] = (v?.isEmpty == false) ? v! : NSNull()
-                        } else {
-                            var v = SecureStore.get("env.custom.\(parts[1])")
-                            if v?.isEmpty != false {
-                                // 网盘页填的 cookie.xxx 与 env.custom.xxx_cookie 同源回落
-                                let base = parts[1].hasSuffix("_cookie")
-                                    ? String(parts[1].dropLast(7)) : parts[1]
-                                v = panCookies[base]
-                            }
-                            custom[parts[1]] = (v?.isEmpty == false) ? v! : NSNull()
-                        }
-                    }
-                    envObj = ["cookies": cookies, "custom": custom]
-                } else {
-                    // 未声明 env 的模块不注入任何 Cookie（P0-1：旧版给全部八家）
-                    envObj = ["cookies": [String: Any](), "custom": [String: Any]()]
-                }
+                let envObj: [String: Any] = ["cookies": cookies, "custom": custom]
                 let envJSON = (try? JSONSerialization.data(withJSONObject: envObj)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
                 var cfgObj = configOverride
                     ?? UserDefaults.standard.dictionary(forKey: "moduleConfig.\(module.id)") ?? [:]
+                // probe 期顶层不可读凭据类 config（与 env 不注入同口径）
+                if entry == "__meta" {
+                    cfgObj = EnvAccess.strippingCredentials(cfgObj)
+                }
                 // configSchema default 未打开配置页也注入（已保存值优先）
                 if let schemaJSON = module.configSchemaJSON,
                    let data = schemaJSON.data(using: .utf8),

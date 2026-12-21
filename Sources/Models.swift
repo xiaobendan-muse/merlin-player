@@ -103,6 +103,18 @@ struct JSModule: Codable, Identifiable, Hashable {
     // Python 蜘蛛：kind="python"（旧数据 nil=JS），ext 为订阅下传的 init 参数
     var kind: String?
     var ext: String?
+    // 变量逐模块授权（0.3.113）：envRequestedPaths=probe 扫描落盘的请求槽；
+    // envGrants=已授权 canonical 键（nil=存量未建账，grandfather 全放行）；
+    // envDenied=用户明确撤销的键，永不注入。更新扩出的新键不在 grants 内
+    // 即待授权，环境变量页点选放行，播放不弹窗。
+    var envRequestedPaths: [String]?
+    var envGrants: [String]?
+    var envDenied: [String]?
+    // 媒体库移出/移回凭据（0.3.113）：detach 时记原订阅，移回只许回原属；
+    // manuallyAttached=无凭据存量手动移入，订阅更新同步删除时只解除归属
+    // 不删源清数据。
+    var detachedFromSubscriptionId: String?
+    var manuallyAttached: Bool?
 }
 
 // 订阅记录（映匣式一条订阅一张卡）：模块靠 subscriptionId 归属到这里，
@@ -125,6 +137,7 @@ struct SubscriptionRecord: Codable, Identifiable, Hashable {
     var probeDNSFailCount: Int? = nil
     var probeFailCount: Int? = nil  // 连续探活失败计数，满2才标红防单次抖动跳变  // DNS 连续失败计数，满3标红防死订阅假绿
     var probeOfflineAt: Date? = nil    // 离线探活尝试时间（节流用，不续命旧绿）
+    var probeAttemptAt: Date? = nil    // 上次探活尝试（节流用；probeAt 只记成功，失败不续命）
     var lastModuleCount: Int? = nil     // 上次更新后模块数
     var prevModuleCount: Int? = nil     // 再上一次模块数，算增减
     /// 模块数变化（无历史回 nil 不编数）
@@ -139,17 +152,15 @@ struct SubscriptionRecord: Codable, Identifiable, Hashable {
         if probeOK == false { return .bad }
         // 探活刚成功：旧 lastError 不再恒红（部分失败在 setProbe 降未验，不进此路）
         if probeOK == true {
-            if let probeAt, Date().timeIntervalSince(probeAt) > 7 * 86400 {
+            // 无成功时间不许永久绿；旧绿按上次成功时间 7 天过期，
+            // 单次失败保留绿但不刷新 probeAt（不续命）
+            guard let probeAt else { return .unverified }
+            if Date().timeIntervalSince(probeAt) > 7 * 86400 {
                 return .unverified
             }
             return .ok
         }
         if lastError?.isEmpty == false { return .bad }
-        // 探活超7天过期回未验（对照映匣审计），不拿旧绿冒充今天正常
-        if let probeAt, Date().timeIntervalSince(probeAt) > 7 * 86400 {
-            return .unverified
-        }
-        if probeOK == true { return .ok }
         return .unverified
     }
     /// 失效判定：上次更新报错 / 启用却 0 模块 / 超 30 天没更新成功

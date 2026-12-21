@@ -154,48 +154,25 @@ final class PythonModuleHost {
     }
 
 
-    /// py env 注入：只注入代码里以引号字面量引用过的键（同 JS 声明口径，
-    /// 不把全部网盘 Cookie 塞给任意源）；值取 env.custom.<key>，
-    /// 网盘名回落 cookie.<name>。probe（__meta）不注入，顶层代码拿不到凭据。
+    /// py env 注入（0.3.113 收紧）：只认锚定的 environ 访问表达式
+    /// （os.getenv/os.environ[...] 等，注释/docstring/提示串不触发），
+    /// 且过逐模块授权；只注模块实际读的键名，值走单槽读法。
+    /// probe（__meta）不注入，顶层代码拿不到凭据。
     private func referencedEnv(entry: String) -> [String: String] {
         guard entry != "__meta" else { return [:] }
         var out: [String: String] = [:]
-        let keys = UserDefaults.standard.stringArray(forKey: "env.customKeys") ?? []
-        for key in keys where module.code.contains("\"\(key)\"")
-            || module.code.contains("'\(key)'")
-            || module.code.contains(".\(key)") {
-            if let v = SecureStore.get("env.custom.\(key)"), !v.isEmpty {
-                out[key] = v
+        for req in EnvAccess.allowedRequests(module: module) {
+            guard let v = EnvAccess.value(forCanonical: req.canonical)
+            else { continue }
+            for slot in req.slots where slot.hasPrefix("environ:") {
+                out[String(slot.dropFirst(8))] = v
             }
-        }
-        // 已知网盘键不依赖 customKeys 登记：只填 env.custom.woniu_cookie
-        // 未登记时也要注入（蜗牛案全链最后一环）
-        for key in ["woniu_cookie", "quark_cookie", "pan115_cookie",
-                    "baidu_cookie", "uc_cookie", "ali_cookie",
-                    "netease_cookie", "qishui_cookie", "youku_cookie",
-                    "tencent_cookie", "iqiyi_cookie", "bilibili_cookie",
-                    "googledrive_cookie", "javdb_user", "javdb_pass",
-                    "cf_clearance"]
-        where out[key] == nil && (module.code.contains("\"\(key)\"")
-            || module.code.contains("'\(key)'")
-            || module.code.contains(".\(key)")) {
-            let base = String(key.dropLast(7))
-            if let v = SecureStore.get("env.custom.\(key)")
-                ?? SecureStore.get("cookie.\(base)"), !v.isEmpty {
-                out[key] = v
-            }
-        }
-        for name in ["uc", "xunlei", "quark", "baidu", "aliyun", "pan115",
-                     "pan123", "tianyi", "woniu", "pikpak", "googledrive",
-                     "qishui", "netease", "youku", "tencent", "iqiyi",
-                     "bilibili"] {
-            guard let v = SecureStore.get("cookie.\(name)"), !v.isEmpty else { continue }
-            // 短键与 _cookie 长键都认：只存 cookie.pan115 的用户，
-            // 蜘蛛读 pan115_cookie 也要拿得到（4号遗留）
-            for key in [name, "\(name)_cookie"] where out[key] == nil
-                && (module.code.contains("\"\(key)\"")
-                    || module.code.contains("'\(key)'")) {
-                out[key] = v
+            // 声明槽（custom.x/cookies.x）对应 environ 键名 x：
+            // py 源声明与 environ 读法同名时照样拿到
+            for slot in req.slots where !slot.hasPrefix("environ:") {
+                if let key = slot.split(separator: ".", maxSplits: 1).last {
+                    out[String(key)] = v
+                }
             }
         }
         return out
@@ -382,6 +359,23 @@ final class PythonModuleHost {
            let cfg = UserDefaults.standard.dictionary(forKey: "moduleConfig.\(module.id)"),
            !cfg.isEmpty {
             ext = cfg
+        }
+        // probe 期顶层不可读凭据类 ext/config（与 env 不注入同口径）：
+        // ext 是 JSON 串时解析剥键再序列化，解析不了的凭据形态整串不给
+        if entry == "__meta" {
+            if let dict = ext as? [String: Any] {
+                ext = EnvAccess.strippingCredentials(dict)
+            } else if let str = ext as? String, !str.isEmpty,
+                      let data = str.data(using: .utf8),
+                      let obj = (try? JSONSerialization.jsonObject(with: data))
+                        as? [String: Any] {
+                let stripped = EnvAccess.strippingCredentials(obj)
+                ext = (try? JSONSerialization.data(withJSONObject: stripped))
+                    .flatMap { String(data: $0, encoding: .utf8) } ?? ""
+            } else if let str = ext as? String,
+                      EnvAccess.isCredentialLikeKey(str) {
+                ext = ""
+            }
         }
         let payload: [String: Any] = [
             "moduleId": module.id,

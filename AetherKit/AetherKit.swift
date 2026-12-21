@@ -629,6 +629,10 @@ struct AetherTrialView: View {
             }
         }
         .animation(AetherTheme.Motion.base, value: showControls)
+        .onChange(of: showControls) { _, v in
+            NotificationCenter.default.post(
+                name: Notification.Name("MerlinControlsVisible"), object: v)
+        }
         .animation(AetherTheme.Motion.drawer, value: panel)
         .animation(AetherTheme.Motion.fast, value: seekHintText)
         .ignoresSafeArea(edges: inline ? [] : .all)
@@ -692,6 +696,8 @@ struct AetherTrialView: View {
             }
         }
         .onDisappear {
+            NotificationCenter.default.post(
+                name: Notification.Name("MerlinControlsVisible"), object: true)
             // 静音交接：切内核新视图 claim 后旧视图不恢复；真退场延迟恢复，
             // 用户已改音量不覆盖。PiP 活跃不恢复（小窗续播保持静音态）。
             if didApplyStartMute,
@@ -1022,13 +1028,17 @@ struct AetherTrialView: View {
                         .overlay(RoundedRectangle(cornerRadius: 5).stroke(.white.opacity(0.9), lineWidth: 1.5).frame(width: 16, height: 16)).foregroundStyle(.white)
                         .frame(width: 18, height: 18)
                         .shadow(color: .black.opacity(0.8), radius: 2, y: 1)
-                        .contentShape(Rectangle())
+                        // 热区扩到 44（offset 后在 frame 外，小热区点不中）；
+                        // 视觉与布局不动，不凭疑差移位
+                        .contentShape(Rectangle().inset(by: -13))
                 }
                 .accessibilityLabel("弹幕")
                 .offset(y: -33)
             }
             AetherAirPlayButton()
-                .frame(width: 20, height: 20)
+                .frame(width: 44, height: 44)
+                .padding(.horizontal, -12)
+                .padding(.vertical, -12)
                 .accessibilityLabel("AirPlay 投屏")
                 .offset(y: -33)
             // 设置只留底栏 … 一个入口，顶栏齿轮已撤（重复）

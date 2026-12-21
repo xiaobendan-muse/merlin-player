@@ -71,17 +71,6 @@ enum SecureStore {
         return keys
     }
 
-    /// drpy ENV 任意键注入：全部已登记 env.custom.*（Keychain + 旧明文）
-    static func allCustomEnv() -> [String: String] {
-        var out: [String: String] = [:]
-        for key in exportableKeys() where key.hasPrefix("env.custom.") {
-            if let v = get(key) {
-                out[String(key.dropFirst("env.custom.".count))] = v
-            }
-        }
-        return out
-    }
-
     static func isSensitiveKey(_ key: String) -> Bool {
         key.hasPrefix("cookie.") || key.hasPrefix("env.custom.")
             || key == SettingsKey.tmdbKey || key == "emby.servers.v1"

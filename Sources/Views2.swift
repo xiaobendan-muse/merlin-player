@@ -7,12 +7,14 @@ import UniformTypeIdentifiers
 
 // 详情页右滑返回兜底：系统边缘手势会被 ScrollView 吃掉时，左边缘右滑手动 dismiss
 struct EdgeSwipeBack: ViewModifier {
+    // 全屏时禁用：左缘右滑只许退全屏/seek，不许直接退详情（0.3.113）
+    var enabled = true
     @Environment(\.dismiss) private var dismiss
     func body(content: Content) -> some View {
         content.simultaneousGesture(
             DragGesture(minimumDistance: 24)
                 .onEnded { value in
-                    if value.startLocation.x < 28,
+                    if enabled, value.startLocation.x < 28,
                        value.translation.width > 80,
                        abs(value.translation.height) < 60 {
                         dismiss()
@@ -22,7 +24,9 @@ struct EdgeSwipeBack: ViewModifier {
     }
 }
 extension View {
-    func edgeSwipeBack() -> some View { modifier(EdgeSwipeBack()) }
+    func edgeSwipeBack(enabled: Bool = true) -> some View {
+        modifier(EdgeSwipeBack(enabled: enabled))
+    }
 }
 
 // MARK: - 设置键
@@ -311,6 +315,7 @@ struct TMDBHomeView: View {
     @State private var loadGen = 0
     // 程序化导航：点击先清后设重触发，防手势竞态/identity 残留吞点击（偶发没反应）
     @State private var navItem: TMDBItem?
+    @State private var showTMDBKeyHint = false
 
     private var discoverPicker: some View {
         HStack(spacing: 10) {
@@ -321,7 +326,14 @@ struct TMDBHomeView: View {
     }
     private func capsule(_ title: String, icon: String, value: String) -> some View {
         let active = effectiveSource == value
-        return Button { discoverSource = value } label: {
+        return Button {
+            // 无 Key 点 TMDB 不做死按钮：给提示去设置填 Key
+            if value == "tmdb", tmdbKey.isEmpty {
+                showTMDBKeyHint = true
+            } else {
+                discoverSource = value
+            }
+        } label: {
             Label(title, systemImage: icon)
                 .font(.headline)
                 .frame(maxWidth: .infinity).frame(height: 52)
@@ -348,7 +360,8 @@ struct TMDBHomeView: View {
             ZStack {
                 Theme.bg.ignoresSafeArea()
                 if effectiveSource == "douban",
-                   let m = store.modules.first(where: { $0.id == "lab.douban-discover" }) {
+                   let m = store.modules.first(where: { $0.id == "lab.douban-discover" }),
+                   store.isModuleEnabled(m) {
                     // 发现页数据源切换：豆瓣无 Key 默认，TMDB 填 Key 开
                     ModuleHomeView(module: m,
                                    header: AnyView(ContinueWatchingView()),
@@ -467,6 +480,11 @@ struct TMDBHomeView: View {
             .navigationDestination(item: $navItem) { item in
                 TMDBDetailView(item: item)
             }
+            .alert("还没填 TMDB Key", isPresented: $showTMDBKeyHint) {
+                Button("知道了", role: .cancel) {}
+            } message: {
+                Text("到「设置 → TMDB」填入 API Key 后，就能切到 TMDB 海报墙；现在先用豆瓣发现。")
+            }
         }
     }
 
@@ -571,6 +589,8 @@ struct TMDBHomeView: View {
 }
 
 struct TMDBGridView: View {
+    @Environment(\.dismiss) private var dismissGrid
+    @AppStorage("discover.source") private var discoverSource = "douban"
     let title: String
     let initial: [TMDBItem]
     let path: String
@@ -652,6 +672,10 @@ struct TMDBGridView: View {
         .background(Theme.bg.ignoresSafeArea())
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
+        .onChange(of: discoverSource) { _, source in
+            // 分类网格里点豆瓣胶囊：退回首页豆瓣页，不留在 TMDB 网格
+            if source == "douban" { dismissGrid() }
+        }
         .task {
             if items.isEmpty {
                 items = initial
@@ -1208,7 +1232,8 @@ struct DetailRatingRow: View {
 struct DoubanEntryView: View {
     @EnvironmentObject var store: ModuleStore
     var body: some View {
-        if let m = store.modules.first(where: { $0.id == "lab.douban-discover" }) {
+        if let m = store.modules.first(where: { $0.id == "lab.douban-discover" }),
+           store.isModuleEnabled(m) {
             NavigationLink { ModuleHomeView(module: m) } label: {
                 HStack(spacing: 12) {
                     Image(systemName: "star.square.on.square.fill")
@@ -1605,7 +1630,7 @@ struct TMDBDetailView: View {
             }
             .overlay(alignment: .topLeading) {
                 if !playerFullscreen {
-                    FloatingBackButton(onDark: true) { dismissDetail() }
+                    FloatingBackButton(onDark: true, followsControls: true) { dismissDetail() }
                         .padding(.leading, 12)
                         .padding(.top, 5)
                         .zIndex(20)
@@ -1625,7 +1650,7 @@ struct TMDBDetailView: View {
         .toolbarBackground(playerFullscreen ? .hidden : .visible, for: .navigationBar)
         .toolbarColorScheme(playerFullscreen ? nil : .dark, for: .navigationBar)
         .statusBarHidden(playerFullscreen)
-        .edgeSwipeBack()
+        .edgeSwipeBack(enabled: !playerFullscreen)
         .task(id: item.id) {
             qualityFilter = "全部"  // 画质筛选不跨条目残留
             // 进页即匹配（Emby 与模块并行），点集只定位不再重搜
@@ -2401,48 +2426,125 @@ struct MaskedField: View {
 }
 
 // MARK: - 环境变量页（媒体库左上直达）
+// 0.3.113：数据源=声明∪锚定引用补扫（Python 模块与补扫键都有填写行，
+// 含 javdb_user/pass）；按 canonical 单槽去重，账号键只读状态不生成
+// 可填副本行（双槽分叉断源）；待授权与逐模块授权清单可审计可撤销。
 struct EnvVarsView: View {
     @EnvironmentObject var store: ModuleStore
     @Environment(\.dismiss) var dismiss
-    // 自己添加的变量键名清单（值存 env.custom.<key>，与模块声明行同槽注入）
     @State private var customKeys: [String] =
         UserDefaults.standard.stringArray(forKey: "env.customKeys") ?? []
     @State private var showAdd = false
     @State private var newKey = ""
     @State private var newValue = ""
     @State private var addError: String?
-    private var envKeySources: [(key: String, sources: [String])] {
-        let netdisk: Set<String> = ["uc", "xunlei", "quark", "baidu", "aliyun", "ali",
-                                    "pan115", "pan123", "123", "tianyi", "189"]
+
+    private struct ModuleRequests {
+        var module: JSModule
+        var requests: [EnvAccess.Request]
+    }
+    private var moduleRequests: [ModuleRequests] {
+        store.modules.map {
+            ModuleRequests(module: $0, requests: EnvAccess.requests(module: $0))
+        }.filter { !$0.requests.isEmpty }
+    }
+    /// 待授权：更新扩出的新键（不在 grants、未被拒绝），不注入等点选
+    private var pending: [(module: JSModule, request: EnvAccess.Request)] {
+        moduleRequests.flatMap { mr in
+            mr.requests.filter { r in
+                guard let grants = mr.module.envGrants else { return false }
+                return !grants.contains(r.canonical)
+                    && !(mr.module.envDenied ?? []).contains(r.canonical)
+            }.map { (mr.module, $0) }
+        }
+    }
+    /// 非账号键单槽行：canonical → 来源标注（声明/引用补扫/模块名）
+    private var plainKeyRows: [(key: String, sources: [String])] {
         var map: [String: [String]] = [:]
-        for m in store.modules {
-            for p in m.envPaths ?? [] {
-                let parts = p.split(separator: ".", maxSplits: 1).map(String.init)
-                guard parts.count == 2 else { continue }
-                if parts[0] == "cookies" && netdisk.contains(parts[1]) { continue }
-                if !(map[parts[1]] ?? []).contains(m.name) {
-                    map[parts[1], default: []].append(m.name)
+        for mr in moduleRequests {
+            for r in mr.requests where !EnvAccess.isAccountKey(r.canonical) {
+                let how = r.provenance.contains("declared") ? "声明" : "引用补扫"
+                let label = "\(mr.module.name)（\(how)）"
+                if !(map[r.canonical] ?? []).contains(label) {
+                    map[r.canonical, default: []].append(label)
                 }
             }
         }
         return map.keys.sorted().map { ($0, map[$0] ?? []) }
     }
+    /// 账号键只读状态行：canonical → 请求模块名
+    private var accountRows: [(key: String, sources: [String])] {
+        var map: [String: [String]] = [:]
+        for mr in moduleRequests {
+            for r in mr.requests where EnvAccess.isAccountKey(r.canonical) {
+                if !(map[r.canonical] ?? []).contains(mr.module.name) {
+                    map[r.canonical, default: []].append(mr.module.name)
+                }
+            }
+        }
+        return map.keys.sorted().map { ($0, map[$0] ?? []) }
+    }
+    private func grantBinding(_ module: JSModule,
+                              _ r: EnvAccess.Request) -> Binding<Bool> {
+        Binding(
+            get: {
+                if (module.envDenied ?? []).contains(r.canonical) { return false }
+                guard let grants = module.envGrants else { return true }
+                return grants.contains(r.canonical)
+            },
+            set: { store.setEnvGrant(moduleId: module.id,
+                                     canonical: r.canonical, granted: $0) })
+    }
     var body: some View {
         NavigationStack {
             Form {
-                // 模块声明的变量（javdb_user/pass 等）：没添加过也要有行可填，
-                // 旧版只显自己添加，声明键无处填、注入永远空
-                if !envKeySources.isEmpty {
-                    Section("模块声明") {
-                        ForEach(envKeySources, id: \.key) { entry in
+                if !pending.isEmpty {
+                    Section("待授权（更新新增的变量请求，未放行不注入）") {
+                        ForEach(Array(pending.enumerated()), id: \.offset) { _, item in
+                            Toggle(isOn: grantBinding(item.module, item.request)) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("\(item.module.name) 请求 \(item.request.canonical)")
+                                        .font(.subheadline.bold())
+                                    Text(item.request.slots.sorted().joined(separator: "、"))
+                                        .font(.caption2).foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                    }
+                }
+                if !plainKeyRows.isEmpty {
+                    Section("模块变量") {
+                        ForEach(plainKeyRows, id: \.key) { entry in
                             EnvValueRow(envKey: entry.key, sources: entry.sources)
                         }
                     }
                 }
+                if !accountRows.isEmpty {
+                    Section("账号变量（账号中心管理，这里只看状态）") {
+                        ForEach(accountRows, id: \.key) { entry in
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(entry.key).font(.subheadline.bold())
+                                    Text("来源：\(entry.sources.joined(separator: "、")) 请求")
+                                        .font(.caption2).foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                Text(EnvAccess.value(forCanonical: entry.key) == nil
+                                     ? "未填" : "已填")
+                                    .font(.caption)
+                                    .foregroundStyle(
+                                        EnvAccess.value(forCanonical: entry.key) == nil
+                                        ? .orange : .green)
+                            }
+                        }
+                    }
+                }
                 Section("自己添加") {
-                    // 网盘同步变量不在此重复显示/可删，配置中心为正本
-                    ForEach(customKeys.filter { !Self.isNetdiskKey($0) },
-                            id: \.self) { key in
+                    // 已有模块行/账号键不在此重复（同键单行，旧版双行分叉）
+                    ForEach(customKeys.filter { key in
+                        !EnvAccess.isAccountKey(key)
+                            && !plainKeyRows.contains(where: { $0.key == key })
+                    }, id: \.self) { key in
                         EnvValueRow(envKey: key, sources: ["自己添加"], deletable: true) {
                             customKeys.removeAll { $0 == key }
                             UserDefaults.standard.set(customKeys, forKey: "env.customKeys")
@@ -2458,8 +2560,27 @@ struct EnvVarsView: View {
                     if let addError {
                         Text(addError).font(.footnote).foregroundStyle(.red)
                     }
-                    Text("自己添加的键值，模块声明了同名 env 时自动注入。账号 Cookie 在账号中心填，这里不重复显示。")
+                    Text("自己添加的键值，模块以明确引用（$env/ENV.get/environ 等）请求同名变量时注入。账号 Cookie 在账号中心填，这里不重复显示。")
                         .font(.caption2).foregroundStyle(.secondary)
+                }
+                if !moduleRequests.isEmpty {
+                    Section("逐模块授权清单（哪个模块能读哪个变量）") {
+                        ForEach(moduleRequests, id: \.module.id) { mr in
+                            DisclosureGroup(mr.module.name) {
+                                ForEach(mr.requests, id: \.canonical) { r in
+                                    Toggle(isOn: grantBinding(mr.module, r)) {
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(r.canonical)
+                                                .font(.subheadline)
+                                            Text("\(r.slots.sorted().joined(separator: "、")) · \(EnvAccess.value(forCanonical: r.canonical) == nil ? "未填" : "已填")")
+                                                .font(.caption2)
+                                                .foregroundStyle(.secondary)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
             .navigationTitle("环境变量")
@@ -2470,7 +2591,7 @@ struct EnvVarsView: View {
                 }
             }
             .alert("添加变量", isPresented: $showAdd) {
-                TextField("键名（如 pan115）", text: $newKey)
+                TextField("键名（如 javdb_user）", text: $newKey)
                     .textInputAutocapitalization(.never).autocorrectionDisabled()
                 MaskedField("值", text: $newValue)
                     .textInputAutocapitalization(.never).autocorrectionDisabled()
@@ -2481,17 +2602,6 @@ struct EnvVarsView: View {
             }
         }
     }
-    static func isNetdiskKey(_ k: String) -> Bool {
-        let ids: Set<String> = ["quark", "uc", "pan115", "baidu", "aliyun",
-            "ali", "xunlei", "pan123", "123", "tianyi", "189", "woniu",
-            "pikpak", "googledrive", "qishui", "netease", "youku",
-            "tencent", "iqiyi", "bilibili", "115_cookie"]
-        if ids.contains(k) { return true }
-        if k.hasSuffix("_cookie") {
-            return ids.contains(String(k.dropLast(7)))
-        }
-        return false
-    }
     private func addCustom() {
         let key = newKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !key.isEmpty,
@@ -2499,7 +2609,7 @@ struct EnvVarsView: View {
             addError = "键名不合法：只用字母、数字、下划线"
             return
         }
-        if Self.isNetdiskKey(key) {
+        if EnvAccess.isAccountKey(key) {
             addError = "账号变量在账号中心填，这里不重复添加"
             return
         }
@@ -2557,7 +2667,7 @@ struct EnvValueRow: View {
             }
             MaskedField(hint, text: $value, revealed: revealed)
                 .font(.footnote)
-            Text(sources == ["自己添加"] ? "来源：自己添加" : (sources.isEmpty ? "来源：模块声明" : "来源：\(sources.joined(separator: "、")) 声明"))
+            Text(sources.isEmpty ? "来源：模块请求" : "来源：\(sources.joined(separator: "、"))")
                 .font(.caption2).foregroundStyle(.secondary)
             if value.isEmpty {
                 Text(hint).font(.caption2).foregroundStyle(.secondary)
@@ -2640,7 +2750,8 @@ struct SearchScopeView: View {
     private var totalCount: Int { store.modules.count + 1 }
     private var includedCount: Int {
         _ = refresh
-        return store.modules.filter { MatchScope.includes(moduleId: $0.id) }.count
+        // 参与数只计双开关启用模块，禁用订阅不虚报
+        return store.enabledModules.filter { MatchScope.includes(moduleId: $0.id) }.count
             + (MatchScope.includesEmby() ? 1 : 0)
     }
 
@@ -3722,7 +3833,7 @@ struct EmbyDetailView: View {
             }
             .overlay(alignment: .topLeading) {
                 if !playerFullscreen {
-                    FloatingBackButton(onDark: true) { dismissDetail() }
+                    FloatingBackButton(onDark: true, followsControls: true) { dismissDetail() }
                         .padding(.leading, 12)
                         .padding(.top, 5)
                         .zIndex(20)
@@ -3742,7 +3853,7 @@ struct EmbyDetailView: View {
         .toolbarBackground(playerFullscreen ? .hidden : .visible, for: .navigationBar)
         .toolbarColorScheme(playerFullscreen ? nil : .dark, for: .navigationBar)
         .statusBarHidden(playerFullscreen)
-        .edgeSwipeBack()
+        .edgeSwipeBack(enabled: !playerFullscreen)
         .task { await loadEpisodes() }
     }
 
@@ -4549,10 +4660,14 @@ final class WebSniffer: NSObject, WKNavigationDelegate {
     private var webView: WKWebView?
     private var continuation: CheckedContinuation<String?, Never>?
     private var timer: Timer?
+    private var cancelled = false
 
     func sniff(url: URL, headers: [String: String]) async -> String? {
         sniffHeaders = headers
-        return await withCheckedContinuation { cont in
+        // 真取消：切资源/取消解析时停 WebView 与计时，不靠代次丢弃迟到结果
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { cont in
+            if cancelled { cont.resume(returning: nil); return }
             continuation = cont
             DispatchQueue.main.async { [weak self] in
                 guard let self else { cont.resume(returning: nil); return }
@@ -4609,6 +4724,12 @@ final class WebSniffer: NSObject, WKNavigationDelegate {
                         }
                     }
                 }
+            }
+            }
+        } onCancel: {
+            DispatchQueue.main.async { [weak self] in
+                self?.cancelled = true
+                self?.finish(nil)
             }
         }
     }
@@ -5134,6 +5255,9 @@ struct MerlinPlayerView: View {
             else if !coordinator.isPaused { onPlayingChange?(true) }
         }
         .onAppear {
+            NotificationCenter.default.post(
+                name: Notification.Name("MerlinControlsVisible"),
+                object: showControls)
             scheduleHide()
             coordinator.rate = Float({ () -> Double in
                 if let legacy = UserDefaults.standard.object(forKey: "aether.rate") as? Double {
@@ -5262,6 +5386,9 @@ struct MerlinPlayerView: View {
             }
         }
         .onDisappear {
+            // 播放窗卸下后详情悬浮返回恢复常显，不卡在隐藏态
+            NotificationCenter.default.post(
+                name: Notification.Name("MerlinControlsVisible"), object: true)
             endLongPress()
             skipTask?.cancel(); skipTask = nil
             hideTask?.cancel(); hideTask = nil

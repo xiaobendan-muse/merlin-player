@@ -232,9 +232,11 @@ struct MediaLibraryView: View {
                             return true
                         }
                         .contextMenu {
-                            if !enabledSubs.isEmpty {
+                            // 移回只列合格目标（有凭据只回原属订阅，0.3.113）
+                            let targets = store.attachTargets(for: module)
+                            if !targets.isEmpty {
                                 Menu("移回文件夹") {
-                                    ForEach(enabledSubs) { sub in
+                                    ForEach(targets) { sub in
                                         Button(sub.name) {
                                             store.attachModule(module.id,
                                                                toSubscription: sub.id)

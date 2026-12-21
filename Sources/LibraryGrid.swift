@@ -1474,11 +1474,15 @@ struct LibraryView: View {
 
     @ViewBuilder
     private func entryMenu(_ entry: LibraryEntry, context: CellContext) -> some View {
+        // 双开关闸：禁用订阅/禁用模块管理面可见，消费动作「打开」禁用
+        let openDisabled = entry.module.map { !store.isModuleEnabled($0) } ?? false
         Button {
             if case .folder = context { folderNavEntry = entry } else { navEntry = entry }
         } label: {
-            Label("打开", systemImage: "play.circle")
+            Label(openDisabled ? "已停用（订阅或模块已关）" : "打开",
+                  systemImage: "play.circle")
         }
+        .disabled(openDisabled)
         if let m = entry.module, m.configSchemaJSON != nil {
             Button {
                 if case .folder = context {

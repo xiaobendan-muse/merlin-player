@@ -136,7 +136,9 @@ struct RexOverlay: View {
                         .overlay(RoundedRectangle(cornerRadius: 5).stroke(.white.opacity(0.9), lineWidth: 1.5).frame(width: 16, height: 16)).foregroundStyle(.white)
                         .frame(width: 18, height: 18)
                         .shadow(color: .black.opacity(0.8), radius: 2, y: 1)
-                        .contentShape(Rectangle())
+                        // 热区扩到 44（offset 后在 frame 外，小热区点不中）；
+                        // 视觉与布局不动，不凭疑差移位
+                        .contentShape(Rectangle().inset(by: -13))
                 }
                 .accessibilityLabel("弹幕")
                 // 坐标证据（2026-12-21 真机图1290x2796@3x实量）：返回字形
@@ -160,7 +162,11 @@ struct RexOverlay: View {
 
     @ViewBuilder private var airPlayButton: some View {
         AirPlayRouteButton()
-            .frame(width: 20, height: 20)
+            // UIKit 钮热区须真 frame：44 宽高、负 padding 保布局占位 20，
+            // 字形居中位置不变
+            .frame(width: 44, height: 44)
+            .padding(.horizontal, -12)
+            .padding(.vertical, -12)
             .accessibilityLabel("AirPlay 投屏")
     }
 

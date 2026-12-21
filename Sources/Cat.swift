@@ -952,6 +952,20 @@ struct CatDetailView: View {
     @State private var resolvingTitle: String? = nil
     @State private var resolvingEp: (String, String, String)? = nil
     @State private var resolveGen = 0
+    // 解析上下文快照（0.3.113 竞态修）：点击时打包线路/集表/站源，
+    // 窗口集表/进度key/切集闭包全读快照，旧解析永不配新线路；
+    // 切资源先真取消旧任务再起新解析。
+    private struct CatPlayContext {
+        var gen: Int
+        var groupIndex: Int
+        var flag: String
+        var episodes: [(String, String, String)]
+        var ep: (String, String, String)
+        var site: CatSite
+        var itemId: String
+    }
+    @State private var playContext: CatPlayContext? = nil
+    @State private var resolveTask: Task<Void, Never>? = nil
     // 继续观看旧记录的站源可能已下线/改名：loadDetail 对表或按标题搜回后，
     // 后续 play/切集/历史更新都走找回的站源与条目 id（进度 key 仍用原记录保续播）
     @State private var activeSite: CatSite?
@@ -1030,10 +1044,11 @@ struct CatDetailView: View {
             }
         }
         .opacity(playerFullscreen ? 0 : 1)
+        .allowsHitTesting(!playerFullscreen)
                 }
                 catWindow(width: geo.size.width, height: playerHeight, safeTop: safeTop)
                 if !playerFullscreen {
-                    FloatingBackButton(onDark: true) { dismissDetail() }
+                    FloatingBackButton(onDark: true, followsControls: true) { dismissDetail() }
                         .padding(.leading, 12)
                         .padding(.top, 5)
                         .zIndex(20)
@@ -1048,7 +1063,7 @@ struct CatDetailView: View {
         .navigationBarBackButtonHidden(true)
         .toolbar(.hidden, for: .tabBar)
         .toolbar(.hidden, for: .navigationBar)
-        .edgeSwipeBack()
+        .edgeSwipeBack(enabled: !playerFullscreen)
         .task { if detail == nil { await loadDetail() } }
     }
     @ViewBuilder
@@ -1057,22 +1072,22 @@ struct CatDetailView: View {
             Color.black.frame(width: width,
                               height: playerFullscreen ? height : max(safeTop - 11, 44) + height)
             ZStack {
-                if let playURL {
+                if let playURL, let ctx = playContext {
                     DirectPlayerPage(title: playTitle, urlString: playURL,
-                                     episodeTitles: (groups.indices.contains(groupIndex) ? groups[groupIndex].1 : episodes).map { "\(item.vod_name) · \($0.0)" },
-                                     startEpisode: (groups.indices.contains(groupIndex) ? groups[groupIndex].1 : episodes).firstIndex { "\(item.vod_name) · \($0.0)" == playTitle } ?? 0,
+                                     episodeTitles: ctx.episodes.map { "\(item.vod_name) · \($0.0)" },
+                                     startEpisode: ctx.episodes.firstIndex { $0.0 == ctx.ep.0 && $0.2 == ctx.ep.2 } ?? 0,
                                      variantLabels: playVariants.map { $0.0 }, variantURLs: playVariants.map { $0.1 },
                                      startVariant: playVariants.firstIndex { $0.1 == playURL } ?? 0,
                                      headers: playHeaders, danmakuURL: playDanmaku,
                                      externalSubtitles: playSubtitles,
-                                     progressKey: "cat|\(site.key)|\(item.vod_id)|\(groups.indices.contains(groupIndex) ? groups[groupIndex].0 : "")",
+                                     progressKey: "cat|\(site.key)|\(item.vod_id)|\(ctx.flag)",
                                      historyId: "cat|\(site.name)|\(item.vod_id)", historyTitle: item.vod_name,
-                                     historyPoster: effectivePic, historyModuleId: effSite.historyModuleId(base: base),
-                                     historyItemId: effItemId,
+                                     historyPoster: effectivePic, historyModuleId: ctx.site.historyModuleId(base: base),
+                                     historyItemId: ctx.itemId,
                                      resolveEpisodeURL: { idx in
-                                         let eps = groups.indices.contains(groupIndex) ? groups[groupIndex].1 : episodes
+                                         let eps = ctx.episodes
                                          guard eps.indices.contains(idx) else { return nil }
-                                         let r = try? await CatClient(base: base).play(site: effSite, flag: eps[idx].1, id: eps[idx].2)
+                                         let r = try? await CatClient(base: base).play(site: ctx.site, flag: eps[idx].1, id: eps[idx].2)
                                          if let sn = await CatDetailView.sniffIfNeeded(r) {
                                              return EpisodeResolution(
                                                  url: sn.url, headers: sn.headers,
@@ -1086,19 +1101,18 @@ struct CatDetailView: View {
                                      },
                                      inlineEmbedded: true,
                                      onFullscreenChange: { playerFullscreen = $0 })
-                    .id(playURL + "|" + playTitle)
+                    .id("\(ctx.gen)|\(ctx.flag)|\(ctx.ep.2)|" + playURL)
                 } else if resolvingTitle != nil {
                     PlayerLoadingView(stage: "解析地址…", timeout: 10,
-                                      onCancel: { resolvingTitle = nil; resolveGen += 1 },
-                                      onRetry: { if let ep = resolvingEp { beginPlay(ep, force: true) } },
+                                      onCancel: { cancelResolve() },
+                                      onRetry: { if let ep = resolvingEp { beginPlay(ep, groupIndex: playContext?.groupIndex ?? groupIndex) } },
                                       hideClose: true)
                 } else {
                     UnifiedDetailWindow(posterURL: effectivePic, posterBaseURL: base,
                                         playLabel: detailLoading ? "加载播放源中…" : "播放",
                                         canPlay: !detailLoading && selectedChoice != nil) {
                         if let choice = selectedChoice, let hit = bestPlayHit(choice: choice) {
-                            groupIndex = hit.0
-                            beginPlay(hit.1, force: true)
+                            beginPlay(hit.1, groupIndex: hit.0)
                         }
                     }
                 }
@@ -1246,6 +1260,12 @@ struct CatDetailView: View {
                                     selectedEpisodeKey = choice.key
                                     manualEpisodePick = true
                                     expandedCatDriveGroups = nil
+                                    // 已播/解析中选集直接换集起播（旧解析作废），
+                                    // 未起播只定位与 TMDB 面口径一致
+                                    if playURL != nil || resolvingTitle != nil,
+                                       let hit = bestPlayHit(choice: choice) {
+                                        beginPlay(hit.1, groupIndex: hit.0)
+                                    }
                                 } label: {
                                     VStack(alignment: .leading, spacing: 8) {
                                         PosterImage(urlString: effectivePic, baseURL: base,
@@ -1355,8 +1375,7 @@ struct CatDetailView: View {
                                                     HStack(spacing: 10) {
                                                         ForEach(bucketEntries) { entry in
                                                             Button {
-                                                                groupIndex = entry.groupIndex
-                                                                beginPlay(entry.ep)
+                                                                beginPlay(entry.ep, groupIndex: entry.groupIndex)
                                                             } label: {
                                                                 DetailResourceCard(
                                                                     icon: "externaldrive.fill",
@@ -1395,6 +1414,8 @@ struct CatDetailView: View {
         detail = nil
         detailLoadedId = nil
         playURL = nil; resolvingTitle = nil; resolvingEp = nil
+        resolveTask?.cancel(); resolveTask = nil
+        playContext = nil
         resolveGen += 1
         groupIndex = -1
         if !manualEpisodePick { selectedEpisodeKey = nil }
@@ -1410,8 +1431,7 @@ struct CatDetailView: View {
             if AutoPlayPref.enabled, !manualEpisodePick,
                detailLoadedId == effItemId,
                let choice = selectedChoice, let hit = bestPlayHit(choice: choice) {
-                groupIndex = hit.0
-                beginPlay(hit.1)
+                beginPlay(hit.1, groupIndex: hit.0)
             }
         }
         detailError = nil
@@ -1506,28 +1526,43 @@ struct CatDetailView: View {
         }
         return result
     }
-    // 同步进解析态再发请求：点击<200ms 转场，连点防抖，取消后迟到回包作废
-    private func beginPlay(_ ep: (String, String, String), force: Bool = false) {
-        if !force { guard resolvingTitle == nil else { return } }
+    // 同步进解析态再发请求：点击<200ms 转场；切资源先真取消旧解析
+    // （任务句柄+代次双守卫），旧结果永不配新线路集表/进度 key。
+    private func cancelResolve() {
+        resolveTask?.cancel(); resolveTask = nil
+        resolveGen += 1
+        resolvingTitle = nil
+        resolvingEp = nil
+    }
+    private func beginPlay(_ ep: (String, String, String), groupIndex gi: Int) {
+        resolveTask?.cancel()
         playURL = nil  // 内嵌窗切资源：先卸旧播放器再解析新地址
         resolveGen += 1
         let gen = resolveGen
+        groupIndex = gi
+        let ctx = CatPlayContext(
+            gen: gen, groupIndex: gi,
+            flag: groups.indices.contains(gi) ? groups[gi].0 : ep.1,
+            episodes: groups.indices.contains(gi) ? groups[gi].1 : episodes,
+            ep: ep, site: effSite, itemId: effItemId)
+        playContext = ctx
         resolvingEp = ep
         resolvingTitle = "\(item.vod_name) · \(ep.0)"
-        Task { await play(ep, gen: gen) }
+        resolveTask = Task { await play(ctx) }
     }
-    private func play(_ ep: (String, String, String), gen: Int) async {
-        // progressKey 与播放页保存 key 对齐：cat|site.key|vod_id|flag|集序（集序口径同播放页 startEpisode）
-        let eps = groups.indices.contains(groupIndex) ? groups[groupIndex].1 : episodes
-        let epIdx = eps.firstIndex { $0.0 == ep.0 } ?? 0
-        let flag = groups.indices.contains(groupIndex) ? groups[groupIndex].0 : ""
-        HistoryStore.shared.record(id: "cat|\(site.name)|\(item.vod_id)", title: item.vod_name,
-                                   poster: effectivePic, progressKey: "cat|\(site.key)|\(item.vod_id)|\(flag)|\(epIdx)",
-                                   moduleId: effSite.historyModuleId(base: base), itemId: effItemId)
-        let r = try? await CatClient(base: base).play(site: effSite, flag: ep.1, id: ep.2)
-        // parse:1 先嗅探再上屏，期间取消/连点迟到结果作废（gen 守卫在嗅探后复查）
+    private func play(_ ctx: CatPlayContext) async {
+        let ep = ctx.ep
+        let r = try? await CatClient(base: base).play(site: ctx.site, flag: ep.1, id: ep.2)
+        if Task.isCancelled { return }
+        // parse:1 先嗅探再上屏，期间取消/切资源迟到结果作废（代次复查）
         let sniffed = await Self.sniffIfNeeded(r)
-        guard gen == resolveGen, resolvingTitle != nil else { return }
+        guard !Task.isCancelled, ctx.gen == resolveGen,
+              resolvingTitle != nil else { return }
+        // 历史只在解析成功落地后按快照 key 写，取消/失败不落盘
+        let epIdx = ctx.episodes.firstIndex { $0.0 == ep.0 && $0.2 == ep.2 } ?? 0
+        HistoryStore.shared.record(id: "cat|\(site.name)|\(item.vod_id)", title: item.vod_name,
+                                   poster: effectivePic, progressKey: "cat|\(site.key)|\(item.vod_id)|\(ctx.flag)|\(epIdx)",
+                                   moduleId: ctx.site.historyModuleId(base: base), itemId: ctx.itemId)
         playHeaders = sniffed?.headers ?? r?.headers ?? [:]
         playDanmaku = r?.danmaku
         playSubtitles = r?.subtitles ?? []

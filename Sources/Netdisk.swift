@@ -144,11 +144,10 @@ struct NetdiskProvider: Identifiable {
             for n in names { SecureStore.remove("env.custom.\(n)") }
         } else {
             SecureStore.set(v, forKey: provider.key)
+            // 镜像保留兼容旧读法与备份，但不再登记进 env.customKeys：
+            // 别名登记会污染补扫与环境页（双槽分叉根源之一，0.3.113）。
+            // 注入读法已收敛单槽（EnvAccess.value 以 cookie.<id> 为正本）。
             for n in names { SecureStore.set(v, forKey: "env.custom.\(n)") }
-            // 登记别名供备份/drpy 枚举；环境变量页只过滤显示不删登记
-            var keys = UserDefaults.standard.stringArray(forKey: "env.customKeys") ?? []
-            for n in names where !keys.contains(n) { keys.append(n) }
-            UserDefaults.standard.set(keys, forKey: "env.customKeys")
         }
     }
 }
