@@ -350,21 +350,30 @@ struct TMDBHomeView: View {
                 if effectiveSource == "douban",
                    let m = store.modules.first(where: { $0.id == "lab.douban-discover" }) {
                     // 发现页数据源切换：豆瓣无 Key 默认，TMDB 填 Key 开
-                    ModuleHomeView(module: m, header: AnyView(VStack(spacing: 14) {
-                        discoverPicker
-                        ContinueWatchingView()
-                    }))
+                    ModuleHomeView(module: m,
+                                   header: AnyView(ContinueWatchingView()),
+                                   topHeader: AnyView(discoverPicker))
                 } else if tmdbKey.isEmpty {
-                    SourceHomeView()
+                    VStack(spacing: 0) { discoverPicker; SourceHomeView() }
                 } else if loading && sections.isEmpty {
-                    ProgressView().controlSize(.large)
+                    VStack(spacing: 0) {
+                        discoverPicker
+                        Spacer(); ProgressView().controlSize(.large); Spacer()
+                    }
                 } else if let error, sections.isEmpty {
+                    VStack(spacing: 0) {
+                    discoverPicker
+                    Spacer()
                     VStack(spacing: 12) {
                         Text(error).font(.footnote).foregroundStyle(.secondary)
                             .multilineTextAlignment(.center).padding(.horizontal)
                         Button("重试") { Task { await load() } }
                     }
+                    Spacer()
+                    }
                 } else {
+                    VStack(spacing: 0) {
+                    discoverPicker
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 22) {
                             if failedSections > 0 {
@@ -389,12 +398,11 @@ struct TMDBHomeView: View {
                                 .background(Theme.card, in: RoundedRectangle(cornerRadius: Theme.Radius.m))
                                 .padding(.horizontal, 16)
                             }
-                            discoverPicker
                             ContinueWatchingView()
                             ForEach(orderedSections, id: \.0) { section in
                                 VStack(alignment: .leading, spacing: 10) {
                                     NavigationLink {
-                                        TMDBGridView(title: section.0, initial: section.1, path: sectionPath(section.0))
+                                        TMDBGridView(title: section.0, initial: section.1, path: sectionPath(section.0), topHeader: AnyView(discoverPicker))
                                     } label: {
                                         HStack {
                                             Text(section.0).font(.title3.bold())
@@ -439,6 +447,7 @@ struct TMDBHomeView: View {
                         .padding(.vertical, 16)
                     }
                     .refreshable { await load() }
+                    }
                 }
             }
             .navigationTitle("Fengplayer")
@@ -565,6 +574,8 @@ struct TMDBGridView: View {
     let title: String
     let initial: [TMDBItem]
     let path: String
+    // 分类页顶部常显双胶囊（放筛选上面），与首页同位
+    var topHeader: AnyView? = nil
     private var tmdbKey: String { SecureStore.get(SettingsKey.tmdbKey) ?? "" }
     @State private var items: [TMDBItem] = []
     @State private var page = 0
@@ -579,6 +590,7 @@ struct TMDBGridView: View {
     private var filterable: Bool { path.contains("discover") }
     var body: some View {
         VStack(spacing: 0) {
+            if let topHeader { topHeader }
             if filterable {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {

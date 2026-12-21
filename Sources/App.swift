@@ -763,6 +763,9 @@ struct ModuleHomeView: View {
     let module: JSModule
     var initialKeyword: String = ""
     var header: AnyView? = nil
+    // 顶部常显头（发现页双胶囊）：放分类上面，分类/搜索态也一直显示；
+    // header 仍只在推荐态（继续观看不跟进分类页）
+    var topHeader: AnyView? = nil
     @State private var categories: [Category] = []
     @State private var selected: Category?
     @State private var selectedChild: Category?
@@ -812,6 +815,7 @@ struct ModuleHomeView: View {
         ZStack {
             Theme.bg.ignoresSafeArea()
             VStack(spacing: 0) {
+                if let topHeader { topHeader }
                 if (!categories.isEmpty || !effectiveFilters.isEmpty) && !searching {
                     if !categories.isEmpty {
                     ScrollView(.horizontal, showsIndicators: false) {

@@ -219,20 +219,27 @@ final class JSModuleHost {
                 var envObj: [String: Any]
                 // 存量模块 envPaths 是导入时扫描的旧表（蜗牛后补的键不在表里，
                 // 填了也注入不到）：运行时按代码字面引用补扫已知键合并
-                var derivedPaths = module.envPaths ?? []
-                for k in ["woniu_cookie", "quark_cookie", "pan115_cookie",
-                          "baidu_cookie", "uc_cookie", "ali_cookie"]
-                where module.code.contains(k) && !derivedPaths.contains("custom." + k) {
-                    derivedPaths.append("custom." + k)
-                }
-                for pan in ["woniu", "quark", "pan115", "baidu", "uc", "aliyun"]
-                where module.code.contains("cookies." + pan)
-                    && !derivedPaths.contains("cookies." + pan) {
-                    derivedPaths.append("cookies." + pan)
+                // 安全收口（2号复核）：__meta probe 期一律不注入任何 Cookie
+                // （含已声明 envPaths），顶层代码在导入/更新探测时无从外发；
+                // 补扫只认引号字面量/cookies.x 明确引用，裸子串不算声明
+                var derivedPaths = entry == "__meta" ? [] : (module.envPaths ?? [])
+                if entry != "__meta" {
+                    for k in ["woniu_cookie", "quark_cookie", "pan115_cookie",
+                              "baidu_cookie", "uc_cookie", "ali_cookie"]
+                    where (module.code.contains("\"" + k + "\"")
+                           || module.code.contains("'" + k + "'"))
+                        && !derivedPaths.contains("custom." + k) {
+                        derivedPaths.append("custom." + k)
+                    }
+                    for pan in ["woniu", "quark", "pan115", "baidu", "uc", "aliyun"]
+                    where module.code.contains("cookies." + pan)
+                        && !derivedPaths.contains("cookies." + pan) {
+                        derivedPaths.append("cookies." + pan)
+                    }
                 }
                 if !derivedPaths.isEmpty {
                     let paths = derivedPaths
-                    // 只按声明注入（安全：不认代码内标记串，伪造标记拿不到全量 env/网盘 Cookie；probe 期 envPaths=nil 注入为空，顶层代码无从外发凭据）
+                    // 只按声明/明确引用注入；probe 期 derivedPaths 已清空，顶层代码无从外发凭据
                     var cookies: [String: Any] = [:]
                     var custom: [String: Any] = [:]
                     for p in paths {
