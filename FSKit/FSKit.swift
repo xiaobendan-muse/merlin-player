@@ -788,10 +788,6 @@ private struct FSPlayerTrialView: View {
 
     private var centerControls: some View {
         HStack(spacing: 22) {
-            if let onPrev, !isLive {
-                glassButton("backward.end.fill") { pokeControls(); onPrev() }
-                    .accessibilityLabel("上一集")
-            }
             if !isLive {
                 glassButton("gobackward") {
                     pokeControls()
@@ -811,10 +807,6 @@ private struct FSPlayerTrialView: View {
                     pokeControls()
                     seek(to: dur > 0 ? min(pos + Double(seekSeconds), dur) : pos + Double(seekSeconds))
                 }
-            }
-            if let onNext, !isLive {
-                glassButton("forward.end.fill") { pokeControls(); onNext() }
-                    .accessibilityLabel("下一集")
             }
         }
         .transition(.opacity)

@@ -1087,10 +1087,6 @@ struct AetherTrialView: View {
 
     private var centerControls: some View {
         HStack(spacing: 22) {
-            if let onPrev, !isLive {
-                glassButton("backward.end.fill") { pokeControls(); onPrev() }
-                    .accessibilityLabel("上一集")
-            }
             if !isLive {
                 glassButton("gobackward") {
                     pokeControls()
@@ -1110,10 +1106,6 @@ struct AetherTrialView: View {
                     pokeControls()
                     seekAndResume(pos + Double(seekSeconds))
                 }
-            }
-            if let onNext, !isLive {
-                glassButton("forward.end.fill") { pokeControls(); onNext() }
-                    .accessibilityLabel("下一集")
             }
         }
         .transition(.opacity)

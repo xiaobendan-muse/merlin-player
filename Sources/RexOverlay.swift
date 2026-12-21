@@ -194,10 +194,6 @@ struct RexOverlay: View {
 
     private var centerControls: some View {
         HStack(spacing: 22) {
-            if let onPrev, !isLive {
-                glassButton("backward.end.fill") { onInteract(); onPrev() }
-                    .accessibilityLabel("上一集")
-            }
             if !isLive {
                 glassButton("gobackward") {
                     onInteract()
@@ -221,10 +217,6 @@ struct RexOverlay: View {
                     onInteract()
                     coordinator.seek(time: TimeInterval(coordinator.currentTime + seekSeconds))
                 }
-            }
-            if let onNext, !isLive {
-                glassButton("forward.end.fill") { onInteract(); onNext() }
-                    .accessibilityLabel("下一集")
             }
         }
         .transition(.opacity)
