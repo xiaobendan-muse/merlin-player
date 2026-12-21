@@ -378,12 +378,12 @@ final class ModuleStore: ObservableObject {
     }
 
     /// 进点播源页批量探活：10 分钟内探过的跳过，防反复进页打站
-    func probeAllSubscriptions() async {
+    func probeAllSubscriptions(force: Bool = false) async {
         let targets = subscriptions.filter {
             $0.enabled && !($0.url ?? "").isEmpty
-                && ($0.probeAt.map { Date().timeIntervalSince($0) > 600 } ?? true)
-                && ($0.probeOfflineAt.map {
-                    Date().timeIntervalSince($0) > 600 } ?? true)
+                && (force || ($0.probeAt.map { Date().timeIntervalSince($0) > 600 } ?? true))
+                && (force || ($0.probeOfflineAt.map {
+                    Date().timeIntervalSince($0) > 600 } ?? true))
         }
         // 并发上限4滑窗，不全订阅齐发打站
         var queue = targets

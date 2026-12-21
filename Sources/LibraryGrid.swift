@@ -560,6 +560,8 @@ struct LibraryView: View {
     @State private var selectingSubs = false
     @State private var showBatchDeleteConfirm = false
     @State private var showEnvVars = false
+    @State private var showManage = false
+    @AppStorage("subscriptions.autoUpdate") private var autoUpdate = false
     @State private var selectedSubIds: Set<String> = []
     @State private var editing = false
     @State private var draggingToken: String?
@@ -645,6 +647,7 @@ struct LibraryView: View {
                 }
             }
             .navigationTitle("点播源")
+            .navigationBarTitleDisplayMode(.inline)
             .searchable(text: $searchText, prompt: "查找订阅中的站点")
             .toolbar {
                 // 右上角：滑杆图标=环境变量（照 Hamo），与加号并排；整理桌面在订阅分区头「选择」菜单
@@ -683,6 +686,7 @@ struct LibraryView: View {
                 libraryEntryDestination(entry)
             }
             .fullScreenCover(isPresented: $showImport) { ImportView() }  // 只留页内取消/完成，不叠悬浮返回
+            .fullScreenCover(isPresented: $showManage) { manageSheet.fullScreenBack(floating: false) }
             .fullScreenCover(isPresented: $showEnvVars) { EnvVarsView().fullScreenBack(floating: false) }
             .fullScreenCover(isPresented: $showAddEmby) { AddEmbyView().fullScreenBack(floating: false) }
             .fullScreenCover(isPresented: $showAddCat) { AddCatView().fullScreenBack(floating: false) }
@@ -857,6 +861,17 @@ struct LibraryView: View {
                 subscriptionCards(store.subscriptions.filter { $0.enabled })
             }
             libraryTiles
+            Button { showManage = true } label: {
+                HStack {
+                    Label("管理", systemImage: "slider.horizontal.3")
+                        .font(.headline).foregroundStyle(.primary)
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                .padding(14)
+                .background(Theme.card, in: RoundedRectangle(cornerRadius: 16))
+            }
             if store.importProgress != nil {
                 HStack(spacing: 8) {
                     ProgressView()
@@ -925,24 +940,19 @@ struct LibraryView: View {
             HStack(spacing: 14) {
                 Text("订阅")
                     .font(.title3.bold())
-                Text("\(records.count)")
-                    .font(.title3)
-                    .foregroundStyle(.secondary)
                 Spacer()
-                Button {
-                    updatingAll = true
-                    Task {
-                        alertMessage = await store.updateAllSubscriptions()
-                        updatingAll = false
+                if !selectingSubs && !editing {
+                    let off = store.subscriptions.filter { !$0.enabled }.count
+                    if off > 0 {
+                        Button { filter = .disabled } label: {
+                            Text("已关闭 \(off)").font(.subheadline)
+                                .foregroundStyle(.secondary)
+                        }
                     }
-                } label: {
-                    Label(updatingAll ? "更新中…" : "全部更新",
-                          systemImage: "arrow.triangle.2.circlepath")
-                        .font(.subheadline)
-                }
-                .disabled(updatingAll || store.subscriptions.filter { $0.enabled }.isEmpty)
-                Button { showImport = true } label: {
-                    Label("添加", systemImage: "plus").font(.subheadline)
+                    Button { filter = .subscriptions } label: {
+                        Text("全部 (\(store.subscriptions.count)) ›")
+                            .font(.subheadline).foregroundStyle(.secondary)
+                    }
                 }
                 if selectingSubs || editing {
                     Button {
@@ -1067,26 +1077,49 @@ struct LibraryView: View {
         let ok = enabledSubs.filter { $0.health == .ok }.count
         let bad = enabledSubs.filter { $0.health == .bad }.count
         let un = enabledSubs.count - ok - bad
-        return VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text("\(enabledEntryCount)").font(.largeTitle.bold()).foregroundStyle(.white)
-                Text("点播源").foregroundStyle(.white.opacity(0.85))
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .top) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("\(enabledEntryCount)").font(.system(size: 44, weight: .bold))
+                    Text("个来源 · \(enabledSubs.count) 个订阅")
+                        .font(.subheadline).opacity(0.9)
+                }
                 Spacer()
-                Text("\(enabledSubs.count) 订阅 · \(store.modules.filter { store.isModuleEnabled($0) }.count) 模块")
-                    .font(.caption).foregroundStyle(.white.opacity(0.85))
+                Text(bad > 0 ? "● 异常 \(bad)" : un > 0 ? "● 未验 \(un)" : "● 全部有响应")
+                    .font(.caption.bold())
+                    .padding(.horizontal, 10).padding(.vertical, 5)
+                    .background(.white.opacity(0.22), in: Capsule())
             }
-            HStack(spacing: 12) {
-                Text("● 正常 \(ok)").foregroundStyle(.green)
-                Text("● 异常 \(bad)").foregroundStyle(.red)
-                Text("● 未验 \(un)").foregroundStyle(.white.opacity(0.8))
+            HStack(spacing: 10) {
+                Button { filter = .subscriptions } label: {
+                    Label("浏览", systemImage: "square.grid.2x2")
+                        .font(.subheadline.bold())
+                        .padding(.horizontal, 16).padding(.vertical, 8)
+                        .background(.white.opacity(0.22), in: Capsule())
+                }
+                Button {
+                    updatingAll = true
+                    Task {
+                        alertMessage = await store.updateAllSubscriptions()
+                        updatingAll = false
+                    }
+                } label: {
+                    Label(updatingAll ? "更新中…" : "全部更新",
+                          systemImage: "arrow.triangle.2.circlepath")
+                        .font(.subheadline.bold())
+                        .padding(.horizontal, 16).padding(.vertical, 8)
+                        .background(.white.opacity(0.22), in: Capsule())
+                }
+                .disabled(updatingAll || enabledSubs.isEmpty)
                 Spacer()
                 if embyStore.servers.count > 0 {
-                    Text("Emby \(embyStore.servers.count)").foregroundStyle(.white.opacity(0.85))
+                    Text("Emby \(embyStore.servers.count)").font(.caption)
                 }
-                if !catBase.isEmpty { Text("猫源 1").foregroundStyle(.white.opacity(0.85)) }
+                if !catBase.isEmpty { Text("猫源 1").font(.caption) }
             }
-            .font(.caption.bold())
+            .foregroundStyle(.white)
         }
+        .foregroundStyle(.white)
         .padding(18)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Theme.gradient, in: RoundedRectangle(cornerRadius: Theme.Radius.xl))
@@ -1110,17 +1143,14 @@ struct LibraryView: View {
                                 GridItem(.flexible(), spacing: 12)], spacing: 12) {
                 ForEach(tiles, id: \.1) { tile in
                     Button { filter = tile.2 } label: {
-                        HStack(spacing: 10) {
-                            Image(systemName: tile.0).font(.title3)
+                        VStack(alignment: .leading, spacing: 8) {
+                            Image(systemName: tile.0).font(.title2)
                                 .foregroundStyle(Theme.accent)
-                                .frame(width: 36, height: 36)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(tile.1).font(.headline).foregroundStyle(.primary)
-                                Text("\(tile.3)").font(.caption).foregroundStyle(.secondary)
-                            }
-                            Spacer()
+                            Text(tile.1).font(.headline).foregroundStyle(.primary)
+                            Text("\(tile.3)").font(.caption).foregroundStyle(.secondary)
                         }
-                        .padding(12)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(14)
                         .background(Theme.card, in: RoundedRectangle(cornerRadius: 16))
                     }
                     .buttonStyle(PressableButtonStyle())
@@ -1742,6 +1772,77 @@ struct LibraryView: View {
         let trimmed = createName.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty { return false }
         return layout.folders.contains { $0.name == trimmed }
+    }
+
+
+    // 管理页照映匣：只接已有真能力（新建分组/检测/顺序/变量/自动更新/
+    // 批量开关/移除），搜索顺序与 DoH 无能力不造假入口
+    private var manageSheet: some View {
+        NavigationStack {
+            List {
+                Section {
+                    Button { showManage = false; showCreateFolder = true } label: {
+                        Label("新建分组", systemImage: "folder.badge.plus")
+                    }
+                    Button { showManage = false; selectingSubs = true } label: {
+                        Label("批量开关 / 移除订阅", systemImage: "checkmark.circle")
+                    }
+                    Button { showManage = false; toggleEditing() } label: {
+                        Label("整理桌面顺序", systemImage: "arrow.up.arrow.down")
+                    }
+                }
+                Section("检测与更新") {
+                    Button {
+                        Task { await store.probeAllSubscriptions(force: true) }
+                    } label: { Label("检测全部订阅", systemImage: "stethoscope") }
+                    Button {
+                        updatingAll = true
+                        Task {
+                            alertMessage = await store.updateAllSubscriptions()
+                            updatingAll = false
+                        }
+                    } label: {
+                        Label(updatingAll ? "更新中…" : "全部更新",
+                              systemImage: "arrow.triangle.2.circlepath")
+                    }.disabled(updatingAll)
+                    Toggle("自动更新订阅", isOn: $autoUpdate)
+                }
+                Section("插件变量") {
+                    Button { showManage = false; showEnvVars = true } label: {
+                        Label("环境变量", systemImage: "slider.horizontal.3")
+                    }
+                }
+                Section("订阅顺序与显示") {
+                    ForEach(store.subscriptions) { sub in
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(sub.name).lineLimit(1)
+                                Text(sub.enabled ? "显示中" : "已隐藏")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Toggle("", isOn: Binding(
+                                get: { sub.enabled },
+                                set: { store.setSubscriptionEnabled(sub.id, $0) }))
+                                .labelsHidden()
+                        }
+                    }
+                    .onMove { store.moveSubscription(from: $0, to: $1) }
+                    .onDelete { idx in
+                        idx.map { store.subscriptions[$0] }
+                            .forEach { pendingDeleteSubscription = $0 }
+                    }
+                }
+            }
+            .navigationTitle("管理")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) { EditButton() }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { showManage = false }
+                }
+            }
+        }
     }
 
     private var createFolderSheet: some View {

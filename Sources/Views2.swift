@@ -2358,21 +2358,10 @@ struct EnvVarsView: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("模块声明") {
-                    ForEach(envKeySources, id: \.key) { item in
-                        EnvValueRow(envKey: item.key, sources: item.sources)
-                    }
-                    if envKeySources.isEmpty {
-                        Text("没有模块声明环境变量；导入声明了 env 的模块后这里会出现对应行")
-                            .font(.footnote).foregroundStyle(.secondary)
-                    }
-                    Text("声明行是导入模块聚合出来的，不是内置预置；值为空待填，填了只注入声明过的模块。八家网盘 Cookie 在设置 → 网盘页填。")
-                        .font(.caption2).foregroundStyle(.secondary)
-                }
                 Section("自己添加") {
-                    ForEach(customKeys.filter { k in
-                        !envKeySources.contains { $0.key == k }
-                    }, id: \.self) { key in
+                    // 网盘同步变量不在此重复显示/可删，配置中心为正本
+                    ForEach(customKeys.filter { !Self.isNetdiskKey($0) },
+                            id: \.self) { key in
                         EnvValueRow(envKey: key, sources: ["自己添加"], deletable: true) {
                             customKeys.removeAll { $0 == key }
                             UserDefaults.standard.set(customKeys, forKey: "env.customKeys")
@@ -2388,7 +2377,7 @@ struct EnvVarsView: View {
                     if let addError {
                         Text(addError).font(.footnote).foregroundStyle(.red)
                     }
-                    Text("自己添加的键值，模块声明了同名 env 时自动注入；没声明的模块拿不到。")
+                    Text("自己添加的键值，模块声明了同名 env 时自动注入。网盘 Cookie 在网盘配置中心填，这里不重复显示。")
                         .font(.caption2).foregroundStyle(.secondary)
                 }
             }
@@ -2411,6 +2400,16 @@ struct EnvVarsView: View {
             }
         }
     }
+    static func isNetdiskKey(_ k: String) -> Bool {
+        let ids: Set<String> = ["quark", "uc", "pan115", "baidu", "aliyun",
+            "ali", "xunlei", "pan123", "123", "tianyi", "189", "woniu",
+            "pikpak", "googledrive", "115_cookie"]
+        if ids.contains(k) { return true }
+        if k.hasSuffix("_cookie") {
+            return ids.contains(String(k.dropLast(7)))
+        }
+        return false
+    }
     private func addCustom() {
         let key = newKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !key.isEmpty,
@@ -2418,8 +2417,8 @@ struct EnvVarsView: View {
             addError = "键名不合法：只用字母、数字、下划线"
             return
         }
-        if envKeySources.contains(where: { $0.key == key }) {
-            addError = "「\(key)」已在模块声明区，直接在那行填"
+        if Self.isNetdiskKey(key) {
+            addError = "网盘变量在网盘配置中心填，这里不重复添加"
             return
         }
         if !customKeys.contains(key) {

@@ -113,8 +113,9 @@ struct NetdiskProvider: Identifiable {
         } else {
             SecureStore.set(v, forKey: provider.key)
             for n in names { SecureStore.set(v, forKey: "env.custom.\(n)") }
+            // 同步值只供注入，不进自己添加清单（环境变量页不重复显示）
             var keys = UserDefaults.standard.stringArray(forKey: "env.customKeys") ?? []
-            for n in names where !keys.contains(n) { keys.append(n) }
+            keys.removeAll { names.contains($0) }
             UserDefaults.standard.set(keys, forKey: "env.customKeys")
         }
     }
