@@ -401,6 +401,7 @@ struct PlayerSettingsPanel<Subpage: View>: View {
         }
         .padding(.horizontal, 18)
         .padding(.top, 14)
+        .padding(.bottom, 34) // 底部面板统一上移留安全区，滑杆不触发切App
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         // 毛玻璃菜单（Marco 形态，实用优先）：ultraThinMaterial 透出画面，
         // 再压一层深色保证白字在亮画面/浅色外观下都看得清，不做纯透。

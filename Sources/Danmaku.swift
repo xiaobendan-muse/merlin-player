@@ -2069,6 +2069,7 @@ struct DanmakuPanel: View {
                 panelScroll
             }
             .padding(18)
+            .padding(.bottom, 34)
             .frame(width: min(320, UIScreen.main.bounds.width - 48))
             .frame(maxHeight:.infinity)
             .background(.regularMaterial) // 面板层统一 regular，与播放面板同材质
