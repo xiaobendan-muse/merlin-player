@@ -313,16 +313,35 @@ struct TMDBHomeView: View {
     @State private var navItem: TMDBItem?
 
     private var discoverPicker: some View {
-        Picker("数据源", selection: Binding(
-            get: { effectiveSource },
-            set: { discoverSource = $0 })) {
-            Text(tmdbKey.isEmpty ? "TMDB（未填 Key）" : "TMDB").tag("tmdb")
-            Text("豆瓣").tag("douban")
+        HStack(spacing: 10) {
+            capsule("TMDB", icon: "film.fill", value: "tmdb")
+            capsule("豆瓣", icon: "star.fill", value: "douban")
         }
-        .pickerStyle(.segmented)
-        .scaleEffect(1.15)
-        .frame(height: 44)
         .padding(.horizontal, 16).padding(.vertical, 10)
+    }
+    private func capsule(_ title: String, icon: String, value: String) -> some View {
+        let active = effectiveSource == value
+        return Button { discoverSource = value } label: {
+            Label(title, systemImage: icon)
+                .font(.headline)
+                .frame(maxWidth: .infinity).frame(height: 52)
+                .foregroundStyle(active ? .white : .primary)
+                .background {
+                    if active {
+                        Capsule().fill(LinearGradient(
+                            colors: [Theme.accent, Theme.accent.opacity(0.75)],
+                            startPoint: .leading, endPoint: .trailing))
+                            .shadow(color: Theme.accent.opacity(0.35), radius: 8, y: 3)
+                    } else {
+                        Capsule().fill(Theme.card)
+                            .overlay(Capsule().stroke(Theme.separator, lineWidth: 1))
+                    }
+                }
+                .contentShape(Capsule())
+        }
+        .buttonStyle(PressableButtonStyle())
+        .accessibilityLabel(title)
+        .accessibilityAddTraits(active ? .isSelected : [])
     }
     var body: some View {
         NavigationStack {
@@ -331,11 +350,10 @@ struct TMDBHomeView: View {
                 if effectiveSource == "douban",
                    let m = store.modules.first(where: { $0.id == "lab.douban-discover" }) {
                     // 发现页数据源切换：豆瓣无 Key 默认，TMDB 填 Key 开
-                    VStack(spacing: 0) {
+                    ModuleHomeView(module: m, header: AnyView(VStack(spacing: 14) {
                         discoverPicker
                         ContinueWatchingView()
-                        ModuleHomeView(module: m)
-                    }
+                    }))
                 } else if tmdbKey.isEmpty {
                     SourceHomeView()
                 } else if loading && sections.isEmpty {

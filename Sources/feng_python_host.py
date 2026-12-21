@@ -257,12 +257,8 @@ def _http(method, url, headers=None, data=None, timeout=20, verify=True, **kw):
                        if m.isascii() else m in text
                        for m in body_marks):
                     return True
-                # JSON/form 键名形态 "auth": / auth=（词边界正则已覆盖
-                # 大多，此处兜带连字符/点号的键）
-                if re.search(r"(?<![a-z0-9_])(auth|pwd|captcha|token|secret|"
-                             r"password|passwd|otp|credential)"
-                             r"(?:entication|s)?[\w.\-]*\s*[=:]", text):
-                    return True
+                # 带连字符/点号的键由下方逐键 _key_hit 整段判定，
+                # 不用子串兜底正则（author=/tokenize= 会被 auth/token 前缀误判）
                 # 复合键：access_token/user_password/captchaCode/otp_code
                 # 词边界被 _ 挡、camelCase 无边界，逐键抽名归一后查包含
                 for k in re.findall(

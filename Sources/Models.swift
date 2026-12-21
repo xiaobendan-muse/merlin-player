@@ -135,7 +135,15 @@ struct SubscriptionRecord: Codable, Identifiable, Hashable {
     /// 健康三态：只认探活结果；探活失败或上次更新报错=异常，没探过=未验
     var health: Health {
         // 已知异常不因探活过期被藏：过期只把旧绿降未验，error 恒显红
-        if probeOK == false || lastError?.isEmpty == false { return .bad }
+        if probeOK == false { return .bad }
+        // 探活刚成功：旧 lastError 不再恒红（部分失败在 setProbe 降未验，不进此路）
+        if probeOK == true {
+            if let probeAt, Date().timeIntervalSince(probeAt) > 7 * 86400 {
+                return .unverified
+            }
+            return .ok
+        }
+        if lastError?.isEmpty == false { return .bad }
         // 探活超7天过期回未验（对照映匣审计），不拿旧绿冒充今天正常
         if let probeAt, Date().timeIntervalSince(probeAt) > 7 * 86400 {
             return .unverified

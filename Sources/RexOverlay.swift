@@ -139,8 +139,7 @@ struct RexOverlay: View {
                         .contentShape(Rectangle())
                 }
                 .accessibilityLabel("弹幕")
-                .offset(y: -45)
-                airPlayButton.offset(y: -45)
+                airPlayButton
             // 设置只留底栏 … 一个入口，顶栏齿轮已撤（重复）
             }
         }

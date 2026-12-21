@@ -762,6 +762,7 @@ struct ModuleHomeView: View {
     @State private var switchModule: JSModule?
     let module: JSModule
     var initialKeyword: String = ""
+    var header: AnyView? = nil
     @State private var categories: [Category] = []
     @State private var selected: Category?
     @State private var selectedChild: Category?
@@ -920,6 +921,7 @@ struct ModuleHomeView: View {
                     ScrollViewReader { proxy in
                     ScrollView {
                         Color.clear.frame(height: 1).id("top")
+                        if homeMode && !searching, let header { header }
                         if let error, !items.isEmpty {
                             HStack(spacing: 8) {
                                 Image(systemName: "exclamationmark.triangle.fill")
@@ -2403,6 +2405,7 @@ struct PlayerPage: View {
     // 预加载下一集：当前集起播后后台 resolve 下一集缓存，切集直接用
     // （签名地址会过期，缓存只活 10 分钟）
     @State private var preloadCache: [String: (result: ResolveResult, at: Date)] = [:]
+    @State private var lastResolveUsedPreload = false
     @State private var showFullscreen = false
     @State private var didStartFullscreen = false
     @State private var currentVariant = 0
@@ -3194,6 +3197,13 @@ struct PlayerPage: View {
     // 换未试清晰度档，再换未试线路同集续播，全试完才显形终局错误
     // （带主机名）给重试/换线出口。
     private func advanceAfterAllKernelsFailed(url: URL) {
+        // 预加载签名链过期死链：先清缓存重 resolve 一次，不直接换线
+        if lastResolveUsedPreload {
+            lastResolveUsedPreload = false
+            preloadCache.removeValue(forKey: preloadKey(sourceId: source.id, episodeId: episode.id))
+            Task { await resolve(forceFresh: true) }
+            return
+        }
         if let variants = resolved?.variants, variants.count > 1 {
             triedVariantIdx.insert(currentVariant)
             if let next = variants.indices.first(where: { !triedVariantIdx.contains($0) }) {
@@ -3233,15 +3243,32 @@ struct PlayerPage: View {
         triedVariantIdx = []
     }
 
-    private func resolve() async {
+    private var isNetdiskModule: Bool {
+        let hay = (module.id + " " + module.name).lowercased()
+        let marks = ["网盘", "115", "夸克", "quark", "百度", "baidu", "阿里", "aliyun",
+                     "蜗牛", "woniu", "pikpak", "天翼", "迅雷", "uc网盘", "pan115"]
+        if marks.contains(where: { hay.contains($0) }) { return true }
+        // 代码引用网盘 Cookie 键即网盘源：预 resolve 会转存落盘费配额
+        let code = module.code
+        return ["pan115", "quark_cookie", "baidu_cookie", "woniu_cookie",
+                "ali_cookie", "uc_cookie"].contains { code.contains($0) }
+    }
+    private func preloadKey(sourceId: String, episodeId: String) -> String {
+        "\(module.id)|\(detail.id)|\(sourceId)|\(episodeId)"
+    }
+    private func resolve(forceFresh: Bool = false) async {
         resolveGen += 1; let gen = resolveGen
         loading = true; error = nil; currentURL = nil; resolved = nil; aetherTime = 0
         do {
-            let cacheKey = "\(source.id)|\(episode.id)"
+            let cacheKey = preloadKey(sourceId: source.id, episodeId: episode.id)
             let r: ResolveResult
-            if let hit = preloadCache[cacheKey],
+            var usedPreload = false
+            lastResolveUsedPreload = false
+            if !forceFresh, let hit = preloadCache[cacheKey],
                Date().timeIntervalSince(hit.at) < 600 {
                 r = hit.result
+                usedPreload = true
+                lastResolveUsedPreload = true
                 preloadCache.removeValue(forKey: cacheKey)
             } else {
                 var params: [String: Any] = [
@@ -3317,6 +3344,8 @@ struct PlayerPage: View {
                                                     format: r.format)
                     guard gen == resolveGen else { return }
                     currentURL = cleaned
+                } else if usedPreload {
+                    await resolve(forceFresh: true); return
                 } else {
                     error = "网页嗅探未找到播放地址"
                     advanceToNextSource(reason: "网页嗅探未找到播放地址")
@@ -3336,6 +3365,8 @@ struct PlayerPage: View {
                                                 format: r.format)
                 guard gen == resolveGen else { return }
                 currentURL = cleaned
+            } else if usedPreload {
+                await resolve(forceFresh: true); return
             } else {
                 error = "播放地址无效"
                 advanceToNextSource(reason: "播放地址无效")
@@ -3359,7 +3390,8 @@ struct PlayerPage: View {
         guard let idx = source.episodes.firstIndex(where: { $0.id == episode.id }),
               idx + 1 < source.episodes.count else { return }
         let next = source.episodes[idx + 1]
-        let key = "\(source.id)|\(next.id)"
+        guard !isNetdiskModule else { return }
+        let key = preloadKey(sourceId: source.id, episodeId: next.id)
         if let hit = preloadCache[key],
            Date().timeIntervalSince(hit.at) < 600 { return }
         let module = self.module, detail = self.detail, source = self.source

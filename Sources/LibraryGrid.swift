@@ -760,7 +760,7 @@ struct LibraryView: View {
                 Text("共 \(pendingDeleteFolder?.memberIds.count ?? 0) 个条目")
             }
             .confirmationDialog(pendingDeleteSubscription.map { "删除订阅「\($0.name)」？" } ?? "删除订阅？",
-                                isPresented: Binding(get: { pendingDeleteSubscription != nil },
+                                isPresented: Binding(get: { pendingDeleteSubscription != nil && !showManage },
                                                      set: { if !$0 { pendingDeleteSubscription = nil } }),
                                 titleVisibility: .visible) {
                 if let sub = pendingDeleteSubscription {
@@ -1838,6 +1838,20 @@ struct LibraryView: View {
                             .forEach { pendingDeleteSubscription = $0 }
                     }
                 }
+            }
+            .confirmationDialog(pendingDeleteSubscription.map { "删除订阅「\($0.name)」？" } ?? "删除订阅？",
+                                isPresented: Binding(get: { pendingDeleteSubscription != nil },
+                                                     set: { if !$0 { pendingDeleteSubscription = nil } }),
+                                titleVisibility: .visible) {
+                if let sub = pendingDeleteSubscription {
+                    Button("删除订阅及 \(store.modules(in: sub).count) 个模块", role: .destructive) {
+                        pendingDeleteSubscription = nil
+                        store.deleteSubscription(sub.id)
+                    }
+                }
+                Button("取消", role: .cancel) { pendingDeleteSubscription = nil }
+            } message: {
+                Text("模块将一并删除，此操作不可恢复")
             }
             .navigationTitle("管理")
             .navigationBarTitleDisplayMode(.inline)
