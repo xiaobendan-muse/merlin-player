@@ -154,7 +154,7 @@ struct HistoryView: View {
                 } label: { row(e) }
             } else if let mid = e.moduleId, let iid = e.itemId,
                let m = modules.modules.first(where: { $0.id == mid }) {
-                NavigationLink { DetailView(module: m, item: { var it = Item(id: iid, title: e.title, poster: e.poster); it.ref = e.itemRef; return it }()) } label: { row(e) }
+                NavigationLink { DetailView(module: m, item: { var it = Item(id: iid, title: e.title, poster: e.poster); it.ref = e.itemRef; return it }(), resumeKey: e.progressKey, resumeSeconds: store.progressSeconds(e) ?? 0) } label: { row(e) }
             } else { row(e) }
             }
             .onDelete { offsets in

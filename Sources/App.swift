@@ -1391,6 +1391,10 @@ struct EpisodeRangeBar: View {
 struct DetailView: View {
     let module: JSModule
     let item: Item
+    // 继续观看入口带入：原 progressKey+秒数，详情定位原线路/集并种子进度，
+    // 不靠 detail.id 对账（id 变了就回第1集重头播）
+    var resumeKey: String? = nil
+    var resumeSeconds: Int = 0
     @State private var detail: DetailResult?
     @State private var error: String?
     // 初始即 loading：转场首帧出骨架，不先白屏等 .task 置位（BUG-22）
@@ -2308,6 +2312,7 @@ struct DetailView: View {
         let dict = UserDefaults.standard.dictionary(forKey: SettingsKey.progress)
             as? [String: Int] ?? [:]
         var keys: [String] = []
+        if let resumeKey { keys.append(resumeKey) }
         if let entry = HistoryStore.shared.entries.first(
             where: { $0.id == "\(module.id)|\(d.id)" }),
            let key = entry.progressKey { keys.append(key) }
@@ -2328,16 +2333,29 @@ struct DetailView: View {
             if let si = d.sources.firstIndex(where: { $0.id == parts[2] }),
                let ei = d.sources[si].episodes.firstIndex(
                    where: { $0.id == parts[3] || $0.name == parts[4] }) {
-                sourceIndex = si; episodeIndex = ei; return
+                sourceIndex = si; episodeIndex = ei
+                seedResume(d, si: si, ei: ei); return
             }
             // 线路 id 也变了：按集名全线路找
             for (si, src) in d.sources.enumerated() {
                 if let ei = src.episodes.firstIndex(
                     where: { $0.id == parts[3] || $0.name == parts[4] }) {
-                    sourceIndex = si; episodeIndex = ei; return
+                    sourceIndex = si; episodeIndex = ei
+                    seedResume(d, si: si, ei: ei); return
                 }
             }
         }
+    }
+    private func seedResume(_ d: DetailResult, si: Int, ei: Int) {
+        guard resumeSeconds > 5 else { return }
+        let src = d.sources[si], ep = src.episodes[ei]
+        let key = "\(module.id)|\(d.id)|\(src.id)|\(ep.id)|\(ep.name)"
+        var dict = UserDefaults.standard.dictionary(forKey: SettingsKey.progress) as? [String: Int] ?? [:]
+        if (dict[key] ?? 0) < resumeSeconds {
+            dict[key] = resumeSeconds
+            UserDefaults.standard.set(dict, forKey: SettingsKey.progress)
+        }
+        forceInlinePlay = true
     }
 }
 

@@ -244,7 +244,7 @@ struct ContinueWatchingView: View {
                                                                   type: { if case .string(let t)? = e.itemRef { return t }; return nil }()))
                                 } else if let mid = e.moduleId, let iid = e.itemId,
                                    let m = store.modules.first(where: { $0.id == mid }) {
-                                    DetailView(module: m, item: { var it = Item(id: iid, title: e.title, poster: e.poster); it.ref = e.itemRef; return it }())
+                                    DetailView(module: m, item: { var it = Item(id: iid, title: e.title, poster: e.poster); it.ref = e.itemRef; return it }(), resumeKey: e.progressKey, resumeSeconds: historyStore.progressSeconds(e) ?? 0)
                                 } else {
                                     Text("旧记录无来源，重新播放一次即可续播").foregroundStyle(.secondary)
                                 }
