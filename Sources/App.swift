@@ -529,7 +529,7 @@ struct MerlinPlayerApp: App {
                 .preferredColorScheme(appearanceMode == "dark" ? .dark
                                       : appearanceMode == "light" ? .light : nil)
                 .task {
-                    NowPlayingCenter.shared.install(); CatNode.shared.startIfDownloaded()
+                    NowPlayingCenter.shared.install(); CatNode.shared.startIfDownloaded(); NetdiskProvider.migrateAliases()
                     await store.autoUpdateSubscriptionsIfDue()
                 }
                 .environmentObject(store)
@@ -2404,7 +2404,11 @@ struct PlayerPage: View {
     @State private var resolveGen = 0
     // 预加载下一集：当前集起播后后台 resolve 下一集缓存，切集直接用
     // （签名地址会过期，缓存只活 10 分钟）
-    @State private var preloadCache: [String: (result: ResolveResult, at: Date)] = [:]
+    // 静态缓存：切集重建播放页 @State 会清，预加载白做；key 含 module/detail 不串剧
+    private static var preloadStore: [String: (result: ResolveResult, at: Date)] = [:]
+    private var preloadCache: [String: (result: ResolveResult, at: Date)] {
+        get { Self.preloadStore } set { Self.preloadStore = newValue }
+    }
     @State private var lastResolveUsedPreload = false
     @State private var showFullscreen = false
     @State private var didStartFullscreen = false

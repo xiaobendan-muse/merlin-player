@@ -120,6 +120,19 @@ struct NetdiskProvider: Identifiable {
         .init(id: "bilibili", name: "哔哩哔哩", url: "https://www.bilibili.com/",
               loginMarks: [["SESSDATA"]], verified: false),
     ]
+    /// 存量迁移：旧版只存 cookie.<id>/单别名，启动时补齐全部别名登记，
+    /// 不等用户重新登录（115_cookie/ali_cookie 等读法才拿得到）
+    static func migrateAliases() {
+        for provider in all {
+            var names = [provider.id, provider.id + "_cookie"] + provider.aliases
+                + provider.aliases.map { $0 + "_cookie" }
+            if provider.id == "pan115" { names += ["115_cookie"] }
+            let existing = SecureStore.get(provider.key)
+                ?? names.compactMap { SecureStore.get("env.custom.\($0)") }
+                    .first { !$0.isEmpty }
+            if let existing, !existing.isEmpty { syncSave(provider, cookie: existing) }
+        }
+    }
     /// 一次登录同步全部源变量；清空同步清全部别名
     static func syncSave(_ provider: NetdiskProvider, cookie: String) {
         let v = cookie.trimmingCharacters(in: .whitespacesAndNewlines)

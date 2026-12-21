@@ -70,7 +70,8 @@ final class HistoryStore: ObservableObject {
         return best.values.sorted { $0.date > $1.date }
     }
     func remove(_ e: HistoryEntry) {
-        entries.removeAll { $0.id == e.id }
+        // 合并显示删一条=删同名整组，否则下一条同名顶上来删不掉
+        entries.removeAll { $0.id == e.id || Self.normTitle($0.title) == Self.normTitle(e.title) }
         if let data = try? JSONEncoder().encode(entries) {
             UserDefaults.standard.set(data, forKey: key)
         }
