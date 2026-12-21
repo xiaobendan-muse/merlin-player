@@ -529,10 +529,10 @@ struct AetherTrialView: View {
                 .allowsHitTesting(false)
                 .transition(.opacity)
             }
-            .onChange(of: url) { _ in probeInfo = nil }
             if infoOverlayOn && !showControls {
                 PlaybackInfoOverlay(lines: infoOverlayLines)
                     .task(id: url) {
+                        probeInfo = nil  // 切集/切档清旧探流，不拼旧行
                         // 信息开着周期实测刷新码率/下载，不冻结一次估算常显；
                         // 等首帧后再探，不抢起播带宽
                         for _ in 0..<40 where !sawPlaying && !Task.isCancelled {
