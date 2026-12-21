@@ -190,8 +190,27 @@ struct MediaLibraryView: View {
                             return true
                         }
                     }
+                    // 搜索时直达源：订阅文件夹里的模块也按名搜（旧版只搜
+                    // 文件夹名+散装模块，源在订阅里永远搜不到）
+                    if !searchText.trimmingCharacters(in: .whitespaces).isEmpty {
+                        ForEach(store.modules.filter {
+                            $0.isEnabled && matches($0.name)
+                        }) { module in
+                            NavigationLink {
+                                ModuleHomeView(module: module)
+                            } label: {
+                                MediaGridCell(title: module.name) {
+                                    ModuleIconView(module: module, size: 48)
+                                }
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
                     // 单个 JS 模块大图标
-                    ForEach(standaloneModules.filter { matches($0.name) }) { module in
+                    ForEach(standaloneModules.filter {
+                        searchText.trimmingCharacters(in: .whitespaces).isEmpty
+                            && matches($0.name)
+                    }) { module in
                         NavigationLink {
                             ModuleHomeView(module: module)
                         } label: {
