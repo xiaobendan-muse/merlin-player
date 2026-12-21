@@ -114,8 +114,9 @@ def _http(method, url, headers=None, data=None, timeout=20, verify=True, **kw):
                     return False
                 strong = {"cookie", "authorization", "auth", "token",
                           "apikey", "secret", "session", "password",
-                          "passwd", "pwd", "credential", "captcha", "otp",
-                          "verification", "signature"}
+                          "passwd", "pwd", "credential", "credentials",
+                          "captcha", "otp", "verification", "signature",
+                          "authentication", "oauth", "jwt"}
                 joined = "".join(ps)
                 compounds = {"apikey", "verifycode", "smscode",
                              "accesskey", "privatekey", "accesstoken",
@@ -123,10 +124,29 @@ def _http(method, url, headers=None, data=None, timeout=20, verify=True, **kw):
                              "captchacode", "otpcode", "authcode",
                              "smsotp", "userpassword", "loginpassword",
                              "sessionid", "sessionkey", "signkey",
-                             "secretkey", "accesssecret"}
+                             "secretkey", "accesssecret", "signvalue",
+                             "usercode", "xapikey", "xauth", "myauth"}
+                # 元数据键不误杀：token_type/password_hint 等只是说明
+                if ps[-1] in ("type", "hint", "policy", "timeout",
+                              "count", "length", "format", "name"):
+                    return False
                 if joined in compounds or joined in strong:
                     return True
-                if any(p in strong for p in ps):
+                # 复数形 tokens/secrets/passwords 归一单数再查
+                if joined.endswith("s") and joined[:-1] in strong:
+                    return True
+                if any(p in strong or (p.endswith("s")
+                                       and p[:-1] in strong) for p in ps):
+                    return True
+                # 复合变体：x-api-key、sign_value、user_code 等相邻段组合
+                pairs = {("api", "key"), ("access", "key"),
+                         ("private", "key"), ("sign", "value"),
+                         ("user", "code"), ("verify", "code"),
+                         ("captcha", "code"), ("otp", "code"),
+                         ("auth", "code"), ("sms", "code"),
+                         ("session", "id"), ("session", "key")}
+                if any((ps[i], ps[i + 1]) in pairs
+                       for i in range(len(ps) - 1)):
                     return True
                 # 泛词独立成键才算（key=/sign=/code=），extra 限定语境
                 if len(ps) == 1 and ps[0] in extra:
@@ -176,9 +196,8 @@ def _http(method, url, headers=None, data=None, timeout=20, verify=True, **kw):
                                                  "csrf", "xsrf", "ak", "sk",
                                                  "phpsessid", "jsessionid")
                            or (str(k).lower() in ("t", "st")
-                               and len(str(_v)) >= 20
-                               and any(c.isdigit() for c in str(_v))
-                               and any(c.isalpha() for c in str(_v)))
+                               and len(str(_v)) >= 12
+                               and str(_v).isalnum())
                            for k, _v in q):
                         return True
                 # 路径内嵌 token：/token/<值>、/auth=值、JWT 形态段、
@@ -187,7 +206,8 @@ def _http(method, url, headers=None, data=None, timeout=20, verify=True, **kw):
                 segments = [s for s in path.split("/") if s]
                 for idx, seg in enumerate(segments):
                     key = seg.split("=", 1)[0].split(":", 1)[0]
-                    if _key_hit(key, ("key", "sign", "code", "pass")):
+                    if _key_hit(key, ("key", "sign", "code", "pass",
+                                      "jwt", "sid", "sig", "csrf", "xsrf")):
                         return True
                     if seg.count(".") == 2 and seg.startswith("eyj"):
                         return True  # JWT
@@ -221,7 +241,7 @@ def _http(method, url, headers=None, data=None, timeout=20, verify=True, **kw):
                 # 大多，此处兜带连字符/点号的键）
                 if re.search(r"(?<![a-z0-9_])(auth|pwd|captcha|token|secret|"
                              r"password|passwd|otp|credential)"
-                             r"(?![a-z])[\w.\-]*\s*[=:]", text):
+                             r"(?:entication|s)?[\w.\-]*\s*[=:]", text):
                     return True
                 # 复合键：access_token/user_password/captchaCode/otp_code
                 # 词边界被 _ 挡、camelCase 无边界，逐键抽名归一后查包含

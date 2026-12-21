@@ -160,6 +160,8 @@ enum PlayerPrefs {
     static func touchStartMute(owner: String) {
         let ud = UserDefaults.standard
         guard ud.string(forKey: muteOwnerKey) == owner else { return }
+        // 回页/存活心跳：alive 置真+刷新 muteAt，orphan 重试据此放弃
+        ud.set(true, forKey: muteAliveKey)
         ud.set(Date().timeIntervalSince1970, forKey: muteAtKey)
     }
     // 退场：先登记交接态，1.2 秒内无新视图 claim 才真恢复（restore 由调用方
@@ -194,15 +196,19 @@ enum PlayerPrefs {
         // age 守卫挡回必须延迟重试（退页马上关小窗 age 恒≤5 秒，旧版
         // 挡回无人重试=永久无声）；重试核 owner，新页 claim 后不误放
         guard age > 6 else {
-            guard ud.string(forKey: "muteSession.orphanRetry") != owner else { return }
-            ud.set(owner, forKey: "muteSession.orphanRetry")
-            // 同 owner 回页（claim/touch/手动静音都会刷新 muteAt）不误放：
-            // 重试核 muteAt 未变，变了说明页还活着/用户在操作，放弃补释放
+            // 去重键带 scheduledAt：回页再退 muteAt 已变，第二次 release
+            // 不被首个重试的去重挡住（丢失唤醒=永久无声）
             let scheduledAt = ud.double(forKey: muteAtKey)
+            let retryKey = owner + "|" + String(scheduledAt)
+            guard ud.string(forKey: "muteSession.orphanRetry") != retryKey
+            else { return }
+            ud.set(retryKey, forKey: "muteSession.orphanRetry")
             DispatchQueue.main.asyncAfter(
                 deadline: .now() + max(1, 7 - age)) {
-                if UserDefaults.standard.string(forKey: "muteSession.orphanRetry") == owner {
-                    UserDefaults.standard.removeObject(forKey: "muteSession.orphanRetry")
+                if UserDefaults.standard.string(
+                    forKey: "muteSession.orphanRetry") == retryKey {
+                    UserDefaults.standard.removeObject(
+                        forKey: "muteSession.orphanRetry")
                 }
                 guard UserDefaults.standard.string(forKey: muteOwnerKey)
                         == owner,
@@ -212,9 +218,7 @@ enum PlayerPrefs {
             }
             return
         }
-        if UserDefaults.standard.string(forKey: "muteSession.orphanRetry") == owner {
-                    UserDefaults.standard.removeObject(forKey: "muteSession.orphanRetry")
-                }
+        ud.removeObject(forKey: "muteSession.orphanRetry")
         let saved = ud.object(forKey: muteSavedKey) as? Double != nil
             ? Float(ud.double(forKey: muteSavedKey)) : nil
         ud.removeObject(forKey: muteOwnerKey)

@@ -124,18 +124,44 @@ enum BackupService {
         // 无法核清凭据面，备份默认不带；恢复后模块 ext 为空、配置中心可重填。
         // url 类字段递归剥嵌套同名字段；路径内嵌 token（长 hex/UUID/
         // base64 段、token=/auth 段）整字段删，不只剥 query。
+        // 键名拆段：-_. 与 camelCase 都切（accessToken/apiKey/sessionId
+        // 不漏），整段匹配防 author/design 误杀
+        func keyParts(_ key: String) -> [String] {
+            var spaced = ""
+            var prevLower = false
+            for ch in key {
+                if ch.isUppercase && prevLower { spaced.append("-") }
+                spaced.append(ch)
+                prevLower = ch.isLowercase || ch.isNumber
+            }
+            return spaced.lowercased()
+                .split(whereSeparator: { "-_.".contains($0) }).map(String.init)
+        }
+        let credMarks: Set<String> = ["token", "auth", "secret", "password",
+            "passwd", "pwd", "cookie", "credential", "credentials",
+            "authorization", "authentication", "apikey", "accesskey",
+            "privatekey", "session", "signature", "sign", "oauth", "jwt"]
+        let credCompounds: Set<String> = ["apikey", "accesskey",
+            "privatekey", "accesstoken", "refreshtoken", "authtoken",
+            "authkey", "sessionid", "sessionkey", "secretkey", "signkey"]
+        func keyIsCredential(_ key: String) -> Bool {
+            let parts = keyParts(key)
+            if parts.isEmpty { return false }
+            // sign-in/sign-up 是登录页不是签名，不误杀
+            if ["signin", "signup", "signout"].contains(parts.joined()) {
+                return false
+            }
+            if credCompounds.contains(parts.joined()) { return true }
+            // 复合段拆开逐段查，api-key/access-key 靠 joined 命中，
+            // auth-token/token 靠段命中
+            return parts.contains(where: { credMarks.contains($0) })
+        }
         func pathHasToken(_ path: String) -> Bool {
-            let marks = ["token", "auth", "secret", "password", "passwd",
-                         "cookie", "credential", "apikey", "api_key",
-                         "accesskey", "access_key", "signature", "sign"]
             for seg in path.lowercased().split(separator: "/").map(String.init) {
-                // marks 拆段匹配：/design/、/author/ 整段不误杀，
-                // /auth-token/、/token.json 复合段拆开命中不漏
-                let key = seg.split(separator: "=").first.map(String.init) ?? seg
-                let parts = key.split(whereSeparator: { "-_.".contains($0) })
+                // 段内形态 foo=token、token:abc、;token=值 都查键和值
+                let pieces = seg.split(whereSeparator: { "=:;".contains($0) })
                     .map(String.init)
-                if marks.contains(key) || marks.contains(seg)
-                    || parts.contains(where: { marks.contains($0) }) {
+                if pieces.contains(where: keyIsCredential) {
                     return true
                 }
                 // 扩展名段：<32hex>.json / <token>.m3u8 剥扩展名再判
@@ -166,13 +192,9 @@ enum BackupService {
                     if key.lowercased() == "ext" { dict.removeValue(forKey: key); continue }
                     // 嵌套凭据键整删（cookie/token/auth 等拆段命中，
                     // author/design 整段不误杀）
-                    let kparts = key.lowercased()
-                        .split(whereSeparator: { "-_.".contains($0) })
-                        .map(String.init)
-                    if kparts.contains(where: {
-                        ["cookie", "token", "authorization", "password",
-                         "passwd", "secret", "credential"].contains($0)
-                    }) { dict.removeValue(forKey: key); continue }
+                    if keyIsCredential(key) {
+                        dict.removeValue(forKey: key); continue
+                    }
                     if ["url", "subscriptionurl", "sourceurl", "icon"].contains(key.lowercased()) {
                         guard let raw = dict[key] as? String,
                               var c = URLComponents(string: raw),

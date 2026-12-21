@@ -399,7 +399,7 @@ private struct FSPlayerTrialView: View {
             @unknown default: break
             }
         }
-        .onAppear { if entryBrightness == nil { entryBrightness = UIScreen.main.brightness } }
+        .onAppear { if entryBrightness == nil { entryBrightness = UIScreen.main.brightness }; if didApplyStartMute { PlayerPrefs.touchStartMute(owner: muteOwner) } }
         .onDisappear {
             if didApplyStartMute, holder.player?.isPictureInPictureActive != true {
                 let muted = isMuted, saved = savedVolume
