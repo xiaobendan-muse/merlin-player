@@ -2664,7 +2664,6 @@ struct PlaybackSettingsView: View {
     @AppStorage("settings.autoNextEpisode") private var autoNextEpisode = true
     @AppStorage("settings.adSkip") private var adSkip = true
     @AppStorage("danmakuOn") private var danmakuOn = true
-    @AppStorage("settings.showVideoInfo") private var showVideoInfo = true
     @AppStorage(SettingsKey.defaultRate) private var defaultRate = 1.0
     @AppStorage("settings.fillMode") private var fillMode = 0
     @AppStorage(SettingsKey.rememberProgress) private var rememberProgress = true
@@ -2915,7 +2914,8 @@ struct PlaybackSettingsView: View {
                     if let err = fontLibrary.lastError {
                         Text(err).font(.caption).foregroundStyle(.orange)
                     }
-                    Toggle("显示网速 / 视频信息", isOn: $showVideoInfo)
+                    Text("视频信息在播放页设置面板里开，只作用当前屏，控件隐藏时显示。")
+                        .font(.caption2).foregroundStyle(.secondary)
                 }
             }
             if show("内核 aether fsplayer 原生 高级") {
@@ -4758,7 +4758,7 @@ struct MerlinPlayerView: View {
     @State private var showSettingsSheet = false
     @State private var settingsPage: String? = nil
     @State private var timerTick = 0
-    @AppStorage("settings.showVideoInfo") private var infoOverlayOn = true
+    @State private var infoOverlayOn = false  // 当前屏会话态，离开即灭
     @State private var speedOpen = false
     // 手势设置（播放设置「手势」区，四内核同键）
     @AppStorage(SettingsKey.longPressRate) private var longPressRate = 2.0
@@ -4964,7 +4964,7 @@ struct MerlinPlayerView: View {
                 .padding(.top, 64)
                 .allowsHitTesting(false)
             }
-            if infoOverlayOn {
+            if infoOverlayOn && !showControls {
                 PlaybackInfoOverlay(lines: infoOverlayLines)
                     .padding(.leading, 12).padding(.top, 10)
                     .frame(maxWidth: .infinity, maxHeight: .infinity,
@@ -5258,7 +5258,7 @@ struct MerlinPlayerView: View {
                 speedText: String(format: "%g×", coordinator.rate),
                 hasNext: onNext != nil && !isLive,
                 hasPiP: coordinator.pipSupported,
-                hasRotate: true),
+                hasRotate: true, infoOn: infoOverlayOn),
             actions: PlayerSettingsActions(
                 setFillMode: { mode in
                     coordinator.fillMode = mode
@@ -5274,7 +5274,8 @@ struct MerlinPlayerView: View {
                 },
                 next: onNext.map { next in { closePanel(); next() } },
                 pip: { closePanel(); coordinator.startPictureInPicture() },
-                rotate: { videoRotation = (videoRotation + 90) % 360 }),
+                rotate: { videoRotation = (videoRotation + 90) % 360 },
+                toggleInfo: { infoOverlayOn.toggle() }),
             page: $settingsPage,
             onClose: { closePanel() }
         ) { page in

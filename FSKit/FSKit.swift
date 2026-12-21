@@ -194,7 +194,7 @@ private struct FSPlayerTrialView: View {
     @State private var showSettingsSheet = false
     @State private var settingsPage: String? = nil
     @State private var timerTick = 0
-    @AppStorage("settings.showVideoInfo") private var infoOverlayOn = true
+    @State private var infoOverlayOn = false  // 当前屏会话态，离开即灭
     @State private var scrubTime: Double? = nil
     @State private var scrubbing = false
     @State private var lastSeekEnd = Date.distantPast
@@ -291,7 +291,7 @@ private struct FSPlayerTrialView: View {
                 if failed { errorLayer }
                 else if !sawPlaying { loadingLayer }
                 if let seekHintText { seekHintLayer(seekHintText, width: geo.size.width) }
-                if infoOverlayOn {
+                if infoOverlayOn && !showControls {
                     PlaybackInfoOverlay(lines: infoOverlayLines)
                         .padding(.leading, 12).padding(.top, 10)
                         .frame(maxWidth: .infinity, maxHeight: .infinity,
@@ -625,7 +625,7 @@ private struct FSPlayerTrialView: View {
                 }
             } else {
                 FullscreenPlayerChrome(
-                    title: title, infoLine: infoLine, isLive: isLive,
+                    title: title, infoLine: nil, isLive: isLive,
                     playing: playing, isFavorite: isFavorite,
                     closeAsBack: closeExitsFullscreenOnly,
                     onClose: { close() },
@@ -1534,7 +1534,7 @@ private struct FSPlayerTrialView: View {
                 speedText: String(format: "%g×", rate),
                 hasNext: onNext != nil && !isLive,
                 hasPiP: pipSupported,
-                hasRotate: false),
+                hasRotate: false, infoOn: infoOverlayOn),
             actions: PlayerSettingsActions(
                 setFillMode: { mode in
                     fillMode = mode
@@ -1551,7 +1551,8 @@ private struct FSPlayerTrialView: View {
                     { showSettingsSheet = false; panel = nil; open() }
                 },
                 next: onNext.map { next in { closePanel(); next() } },
-                pip: { closePanel(); startPiP() }),
+                pip: { closePanel(); startPiP() },
+                toggleInfo: { infoOverlayOn.toggle() }),
             page: $settingsPage,
             onClose: { closePanel() }
         ) { page in

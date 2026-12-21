@@ -61,7 +61,7 @@ struct RexOverlay: View {
             } else {
                 // 全屏照图布局；内嵌 16:9 小窗保持原样不回归
                 FullscreenPlayerChrome(
-                    title: title, infoLine: infoLine, isLive: isLive,
+                    title: title, infoLine: nil, isLive: isLive,
                     playing: !coordinator.isPaused, isFavorite: isFavorite,
                     closeAsBack: closeAsBack,
                     onClose: { onClose() },
@@ -128,12 +128,6 @@ struct RexOverlay: View {
                         .background(Theme.live, in: Capsule())
                 }
                 if geo.size.width >= 700 {
-                    if let info = infoText {
-                        Text(info).font(.caption2.monospacedDigit()).lineLimit(1).fixedSize()
-                            .padding(.horizontal, 10).padding(.vertical, 5)
-                            .background(.ultraThinMaterial, in: Capsule())
-                            .foregroundStyle(.white)
-                    }
                     Text(clockText).font(.subheadline.monospacedDigit())
                         .foregroundStyle(.white).lineLimit(1).fixedSize()
                 }

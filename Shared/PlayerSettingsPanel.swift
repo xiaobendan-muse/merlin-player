@@ -360,6 +360,7 @@ struct PlayerSettingsState {
     var hasNext: Bool
     var hasPiP: Bool
     var hasRotate: Bool
+    var infoOn: Bool = false  // 视频信息只作用当前屏（会话态，不落盘）
 }
 
 struct PlayerSettingsActions {
@@ -371,6 +372,7 @@ struct PlayerSettingsActions {
     var next: (() -> Void)? = nil
     var pip: (() -> Void)? = nil
     var rotate: (() -> Void)? = nil
+    var toggleInfo: (() -> Void)? = nil
 }
 
 struct PlayerSettingsPanel<Subpage: View>: View {
@@ -378,9 +380,8 @@ struct PlayerSettingsPanel<Subpage: View>: View {
     let actions: PlayerSettingsActions
     @Binding var page: String?
     let onClose: () -> Void
-    // 视频信息是开关不是子页（照映匣）：点开左上角常显三行真数据、面板收起；
-    // 状态存 UserDefaults，四内核同读同写
-    @AppStorage("settings.showVideoInfo") private var infoOverlayOn = true
+    // 视频信息照映匣：只作用当前屏，离开/切屏不带到别屏；
+    // 控件出来信息藏、控件隐藏才显（宿主 overlay 判 showControls）
     @ViewBuilder let subpage: (String) -> Subpage
 
     var body: some View {
@@ -468,8 +469,8 @@ struct PlayerSettingsPanel<Subpage: View>: View {
                 tile(icon: "moon.fill", tint: .cyan, label: state.timerText,
                      selected: state.timerMode != 0) { go("timer") }
                 tile(icon: "info.circle.fill", tint: .blue, label: "视频信息",
-                     selected: infoOverlayOn) {
-                    infoOverlayOn.toggle()
+                     selected: state.infoOn) {
+                    actions.toggleInfo?()
                     onClose()
                 }
                 if state.hasRotate {

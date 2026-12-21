@@ -232,7 +232,7 @@ struct AetherTrialView: View {
     @State private var showSettingsSheet = false
     @State private var settingsPage: String? = nil
     @State private var timerTick = 0
-    @AppStorage("settings.showVideoInfo") private var infoOverlayOn = true
+    @State private var infoOverlayOn = false  // 当前屏会话态，离开即灭
     @State private var probeInfo: InfoStreamProbeInfo?
     @State private var scrubTime: Double? = nil
     @AppStorage("seekSeconds") private var seekSeconds = 10
@@ -529,18 +529,17 @@ struct AetherTrialView: View {
                 .allowsHitTesting(false)
                 .transition(.opacity)
             }
-            if infoOverlayOn {
+            if infoOverlayOn && !showControls {
                 PlaybackInfoOverlay(lines: infoOverlayLines)
                     .task(id: url) {
-                        if probeInfo == nil {
-                            // 探流等首帧后再跑，不抢起播带宽（旧版 2.5 秒硬探，
-                            // 与起播同抢本地代理，网速显 0.1 且起播更慢）
-                            for _ in 0..<40 where !sawPlaying && !Task.isCancelled {
-                                try? await Task.sleep(nanoseconds: 500_000_000)
-                            }
-                            if sawPlaying && !Task.isCancelled {
-                                probeInfo = await InfoStreamProbe.probe(url: url, headers: headers)
-                            }
+                        // 信息开着周期实测刷新码率/下载，不冻结一次估算常显；
+                        // 等首帧后再探，不抢起播带宽
+                        for _ in 0..<40 where !sawPlaying && !Task.isCancelled {
+                            try? await Task.sleep(nanoseconds: 500_000_000)
+                        }
+                        while sawPlaying && !Task.isCancelled {
+                            probeInfo = await InfoStreamProbe.probe(url: url, headers: headers)
+                            try? await Task.sleep(nanoseconds: 6_000_000_000)
                         }
                     }
                     .padding(.leading, 12).padding(.top, 10)
@@ -560,7 +559,7 @@ struct AetherTrialView: View {
                         }
                     } else {
                         FullscreenPlayerChrome(
-                            title: title, infoLine: infoLine, isLive: isLive,
+                            title: title, infoLine: nil, isLive: isLive,
                             playing: playing, isFavorite: isFavorite,
                             closeAsBack: closeExitsFullscreenOnly,
                             onClose: { close() },
@@ -1290,7 +1289,7 @@ struct AetherTrialView: View {
                 speedText: String(format: "%g×", rate),
                 hasNext: onNext != nil && !isLive,
                 hasPiP: pipReady,
-                hasRotate: false),
+                hasRotate: false, infoOn: infoOverlayOn),
             actions: PlayerSettingsActions(
                 setFillMode: { mode in
                     fillMode = mode
@@ -1307,7 +1306,8 @@ struct AetherTrialView: View {
                     { showSettingsSheet = false; panel = nil; open() }
                 },
                 next: onNext.map { next in { closePanel(); next() } },
-                pip: { closePanel(); AetherPiPSession.shared.controller?.startPictureInPicture() }),
+                pip: { closePanel(); AetherPiPSession.shared.controller?.startPictureInPicture() },
+                toggleInfo: { infoOverlayOn.toggle() }),
             page: $settingsPage,
             onClose: { closePanel() }
         ) { page in
