@@ -684,6 +684,11 @@ struct AetherTrialView: View {
             Self.lastEpisodeIdentity = episodeIdentity
         }
         .onAppear { if entryBrightness == nil { entryBrightness = UIScreen.main.brightness }; if didApplyStartMute { PlayerPrefs.touchStartMute(owner: muteOwner) } }
+        .onChange(of: inline) { nowInline in
+            if nowInline && wantsPlayback && !closedExplicitly {
+                engine?.play(); playing = true
+            }
+        }
         .onDisappear {
             // 静音交接：切内核新视图 claim 后旧视图不恢复；真退场延迟恢复，
             // 用户已改音量不覆盖。PiP 活跃不恢复（小窗续播保持静音态）。

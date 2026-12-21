@@ -402,6 +402,11 @@ private struct FSPlayerTrialView: View {
             }
         }
         .onAppear { if entryBrightness == nil { entryBrightness = UIScreen.main.brightness }; if didApplyStartMute { PlayerPrefs.touchStartMute(owner: muteOwner) } }
+        .onChange(of: inline) { nowInline in
+            if nowInline && wantsPlayback && !closedExplicitly {
+                holder.player?.play(); playing = true; onPlayingChange(true)
+            }
+        }
         .onDisappear {
             if didApplyStartMute, holder.player?.isPictureInPictureActive != true {
                 let muted = isMuted, saved = savedVolume

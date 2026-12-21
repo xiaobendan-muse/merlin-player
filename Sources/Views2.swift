@@ -5142,6 +5142,10 @@ struct MerlinPlayerView: View {
                 OrientationResolver.autoRotateIfEnabled(videoSize: coordinator.naturalSize, isLive: isLive)
             }
         }
+        .onChange(of: inline) { nowInline in
+            // 切回内嵌：意图在播则恢复（画面层 updateUIView 已重挂 player）
+            if nowInline && coordinator.wantsPlayback { coordinator.play() }
+        }
         .onChange(of: scenePhase) { phase in
             // inactive（控制中心/PiP 转场/来电横幅）不快照不误停；
             // 只有真进 background 才快照，回 active 才恢复
