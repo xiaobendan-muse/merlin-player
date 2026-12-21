@@ -164,7 +164,10 @@ enum BackupService {
                 while q.last?.isNumber == true { q.removeLast() }
                 // 只剥已知复数（tokens->token），access/pass 不剥尾 s，
                 // 否则 accessKey 拆段后 pair [access,key] 对不上漏剥
-                if q.hasSuffix("s"), credMarks.contains(String(q.dropLast())) {
+                if q.hasSuffix("s"),
+                   credMarks.contains(String(q.dropLast()))
+                    || credCompounds.contains(String(q.dropLast()))
+                    || q == "keys" {
                     q.removeLast()
                 }
                 return q

@@ -366,8 +366,14 @@ final class ModuleStore: ObservableObject {
                           clearLastError: Bool = false) {
         guard let i = subscriptions.firstIndex(where: { $0.id == id }) else { return }
         subscriptions[i].probeAt = Date()
-        subscriptions[i].probeOK = ok
-        subscriptions[i].probeError = error
+        // 部分失败（lastError 记着失败 N 个）探活成功不洗全绿：降未验
+        if ok, subscriptions[i].lastError?.contains("失败") ?? false {
+            subscriptions[i].probeOK = nil
+            subscriptions[i].probeError = subscriptions[i].lastError
+        } else {
+            subscriptions[i].probeOK = ok
+            subscriptions[i].probeError = error
+        }
         if ok {
             subscriptions[i].probeDNSFailCount = 0
             subscriptions[i].probeOfflineAt = nil

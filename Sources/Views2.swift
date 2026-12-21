@@ -4384,7 +4384,7 @@ struct DirectPlayerPage: View {
         .overlay(alignment: .topLeading) {
             // Emby/直连播放常显返回：控制层隐藏、加载、报错时都在；
             // 内嵌小窗由详情悬浮返回负责只留一个，全屏时本钮退回小窗
-            if !inlineWindow {
+            if !inlineWindow && !showFullscreen {
                 FloatingBackButton(onDark: true) { closeDirectPlayer() }
                     .padding(.leading, 12)
                     .padding(.top, 54)

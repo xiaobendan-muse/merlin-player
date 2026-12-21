@@ -1781,13 +1781,13 @@ struct LibraryView: View {
         NavigationStack {
             List {
                 Section {
-                    Button { showManage = false; showCreateFolder = true } label: {
+                    Button { showManage = false; DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { showCreateFolder = true } } label: {
                         Label("新建分组", systemImage: "folder.badge.plus")
                     }
-                    Button { showManage = false; selectingSubs = true } label: {
+                    Button { showManage = false; DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { selectingSubs = true } } label: {
                         Label("批量开关 / 移除订阅", systemImage: "checkmark.circle")
                     }
-                    Button { showManage = false; toggleEditing() } label: {
+                    Button { showManage = false; DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { toggleEditing() } } label: {
                         Label("整理桌面顺序", systemImage: "arrow.up.arrow.down")
                     }
                 }
@@ -1813,7 +1813,7 @@ struct LibraryView: View {
                     }
                 }
                 Section("插件变量") {
-                    Button { showManage = false; showEnvVars = true } label: {
+                    Button { showManage = false; DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { showEnvVars = true } } label: {
                         Label("环境变量", systemImage: "slider.horizontal.3")
                     }
                 }

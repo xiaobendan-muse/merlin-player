@@ -157,7 +157,8 @@ struct HistoryView: View {
             } else { row(e) }
             }
             .onDelete { offsets in
-                for i in offsets { store.remove(store.entries[i]) }
+                let merged = store.mergedEntries
+                for i in offsets where merged.indices.contains(i) { store.remove(merged[i]) }
             }
         }
         .overlay {

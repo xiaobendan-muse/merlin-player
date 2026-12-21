@@ -26,6 +26,12 @@ struct NetdiskProvider: Identifiable {
         case "woniu": return "woniucloud.com"
         case "pikpak": return "mypikpak.com"
         case "googledrive": return "google.com"
+        case "qishui": return "qishui.com"
+        case "netease": return "163.com"
+        case "youku": return "youku.com"
+        case "tencent": return "qq.com"
+        case "iqiyi": return "iqiyi.com"
+        case "bilibili": return "bilibili.com"
         default: return URL(string: url)?.host ?? ""
         }
     }
@@ -126,9 +132,9 @@ struct NetdiskProvider: Identifiable {
         } else {
             SecureStore.set(v, forKey: provider.key)
             for n in names { SecureStore.set(v, forKey: "env.custom.\(n)") }
-            // 同步值只供注入，不进自己添加清单（环境变量页不重复显示）
+            // 登记别名供备份/drpy 枚举；环境变量页只过滤显示不删登记
             var keys = UserDefaults.standard.stringArray(forKey: "env.customKeys") ?? []
-            keys.removeAll { names.contains($0) }
+            for n in names where !keys.contains(n) { keys.append(n) }
             UserDefaults.standard.set(keys, forKey: "env.customKeys")
         }
     }

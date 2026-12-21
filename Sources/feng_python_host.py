@@ -139,8 +139,10 @@ def _http(method, url, headers=None, data=None, timeout=20, verify=True, **kw):
                 if joined in compounds or joined in strong:
                     return True
                 # 复数形 tokens/secrets/passwords 归一单数再查
-                if joined.endswith("s") and joined[:-1] in strong:
+                if joined.endswith("s") and (joined[:-1] in strong
+                                             or joined[:-1] in compounds):
                     return True
+                ps = ["key" if x == "keys" else x for x in ps]
                 if any(p in strong or (p.endswith("s")
                                        and p[:-1] in strong) for p in ps):
                     return True
