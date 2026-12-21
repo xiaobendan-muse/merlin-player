@@ -1032,7 +1032,7 @@ struct TMDBCastAvatar: View {
 }
 
 
-// 横排资源卡（Rex 形态）：一行横排左右滑，宽 200，画质大字+来源行
+// 横排资源卡紧凑：一屏两个完整（390宽：172*2+间距10+边距32=386）
 struct HorizontalResourceCard: View {
     let bucket: String
     let title: String
@@ -1061,8 +1061,8 @@ struct HorizontalResourceCard: View {
                     .lineLimit(1).truncationMode(.middle)
             }
         }
-        .frame(width: 200, alignment: .leading)
-        .padding(14)
+        .frame(width: 148, alignment: .leading)
+        .padding(12)
         .background(isPlaying ? Theme.accent.opacity(0.12) : Theme.card,
                     in: RoundedRectangle(cornerRadius: Theme.Radius.l))
         .overlay(RoundedRectangle(cornerRadius: Theme.Radius.l).stroke(
@@ -1160,7 +1160,7 @@ struct DetailResourceCard: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-        .frame(width: 260, alignment: .leading)
+        .frame(width: 148, alignment: .leading)
         .padding(10)
         .background(Theme.card, in: RoundedRectangle(cornerRadius: Theme.Radius.l))
     }
