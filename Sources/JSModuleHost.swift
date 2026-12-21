@@ -217,7 +217,21 @@ final class JSModuleHost {
                 panCookies["123"] = panCookies["pan123"]
                 panCookies["189"] = panCookies["tianyi"]
                 var envObj: [String: Any]
-                if let paths = module.envPaths {
+                // 存量模块 envPaths 是导入时扫描的旧表（蜗牛后补的键不在表里，
+                // 填了也注入不到）：运行时按代码字面引用补扫已知键合并
+                var derivedPaths = module.envPaths ?? []
+                for k in ["woniu_cookie", "quark_cookie", "pan115_cookie",
+                          "baidu_cookie", "uc_cookie", "ali_cookie"]
+                where module.code.contains(k) && !derivedPaths.contains("custom." + k) {
+                    derivedPaths.append("custom." + k)
+                }
+                for pan in ["woniu", "quark", "pan115", "baidu", "uc", "aliyun"]
+                where module.code.contains("cookies." + pan)
+                    && !derivedPaths.contains("cookies." + pan) {
+                    derivedPaths.append("cookies." + pan)
+                }
+                if !derivedPaths.isEmpty {
+                    let paths = derivedPaths
                     // 只按声明注入（安全：不认代码内标记串，伪造标记拿不到全量 env/网盘 Cookie；probe 期 envPaths=nil 注入为空，顶层代码无从外发凭据）
                     var cookies: [String: Any] = [:]
                     var custom: [String: Any] = [:]

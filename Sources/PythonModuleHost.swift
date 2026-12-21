@@ -167,6 +167,17 @@ final class PythonModuleHost {
                 out[key] = v
             }
         }
+        // 已知网盘键不依赖 customKeys 登记：只填 env.custom.woniu_cookie
+        // 未登记时也要注入（蜗牛案全链最后一环）
+        for key in ["woniu_cookie", "quark_cookie", "pan115_cookie",
+                    "baidu_cookie", "uc_cookie", "ali_cookie"]
+        where out[key] == nil && module.code.contains(key) {
+            let base = String(key.dropLast(7))
+            if let v = SecureStore.get("env.custom.\(key)")
+                ?? SecureStore.get("cookie.\(base)"), !v.isEmpty {
+                out[key] = v
+            }
+        }
         for name in ["uc", "xunlei", "quark", "baidu", "aliyun", "pan115",
                      "pan123", "tianyi", "woniu", "pikpak"] {
             guard let v = SecureStore.get("cookie.\(name)"), !v.isEmpty else { continue }
