@@ -139,11 +139,13 @@ struct RexOverlay: View {
                         .contentShape(Rectangle())
                 }
                 .accessibilityLabel("弹幕")
-                // 坐标证据：返回钮 top5 高28 中心y=19；播放框顶44，
-                // topBar topInset8 高44 中心74，offset-51 后中心23，
-                // 与返回差4pt≈1.4mm（上移2mm≈6pt 自旧-45）；弹幕左投屏右
-                .offset(y: -51)
-                airPlayButton.offset(y: -51)
+                // 坐标证据（2026-12-21 真机图1290x2796@3x实量）：返回字形
+                // y38-76px中心19.0pt，弹幕/投屏y15-100px中心19.2pt，本已平齐
+                // 但顶边仅5pt顶进状态栏与电量重叠。按令下移6mm≈18pt：
+                // offset-51→-33，中心19.2→37.2pt、顶边5→23pt，离开状态栏；
+                // 弹幕左投屏右。注：下移后中心低于返回18pt，非严格同高。
+                .offset(y: -33)
+                airPlayButton.offset(y: -33)
             // 设置只留底栏 … 一个入口，顶栏齿轮已撤（重复）
             }
         }
