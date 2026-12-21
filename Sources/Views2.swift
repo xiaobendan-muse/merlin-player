@@ -316,11 +316,13 @@ struct TMDBHomeView: View {
         Picker("数据源", selection: Binding(
             get: { effectiveSource },
             set: { discoverSource = $0 })) {
-            Text("豆瓣").tag("douban")
             Text(tmdbKey.isEmpty ? "TMDB（未填 Key）" : "TMDB").tag("tmdb")
+            Text("豆瓣").tag("douban")
         }
         .pickerStyle(.segmented)
-        .padding(.horizontal, 16).padding(.vertical, 8)
+        .scaleEffect(1.15)
+        .frame(height: 44)
+        .padding(.horizontal, 16).padding(.vertical, 10)
     }
     var body: some View {
         NavigationStack {
@@ -331,6 +333,7 @@ struct TMDBHomeView: View {
                     // 发现页数据源切换：豆瓣无 Key 默认，TMDB 填 Key 开
                     VStack(spacing: 0) {
                         discoverPicker
+                        ContinueWatchingView()
                         ModuleHomeView(module: m)
                     }
                 } else if tmdbKey.isEmpty {
@@ -5981,11 +5984,15 @@ struct GlobalSearchView: View {
         }
     }
     private var scopedModules: [JSModule] {
+        // 搜索顺序（管理页拖动，search.moduleOrder）：靠前先搜、结果靠前
+        let order = SearchOrderStore.order
         // 协议 1.2.0：supportSearch=false 聚合搜索跳过；脚本加载后以 capabilities 为准
-        store.enabledModules.filter {
+        return store.enabledModules.filter {
             MatchScope.includes(moduleId: $0.id)
                 && $0.supportSearch != false
                 && ($0.capabilities == nil || $0.capabilities?.contains("search") == true)
+        }.sorted {
+            (order.firstIndex(of: $0.id) ?? 9999) < (order.firstIndex(of: $1.id) ?? 9999)
         }
     }
     var body: some View {
@@ -6202,7 +6209,16 @@ struct GlobalSearchView: View {
             searched += 1
             if let result {
                 if result.2 { searchFailed += 1 }
-                else { results.append((result.0, result.1)) }
+                else {
+                    results.append((result.0, result.1))
+                    let ord = SearchOrderStore.order
+                    if !ord.isEmpty {
+                        results.sort {
+                            (ord.firstIndex(of: $0.0.id) ?? 9999)
+                                < (ord.firstIndex(of: $1.0.id) ?? 9999)
+                        }
+                    }
+                }
             }
         }
         if gen == searchGen, !Task.isCancelled {

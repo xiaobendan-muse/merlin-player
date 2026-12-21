@@ -1775,8 +1775,8 @@ struct LibraryView: View {
     }
 
 
-    // 管理页照映匣：只接已有真能力（新建分组/检测/顺序/变量/自动更新/
-    // 批量开关/移除），搜索顺序与 DoH 无能力不造假入口
+    // 管理页照映匣：新建分组/检测/顺序/变量/自动更新/批量开关/移除/
+    // 搜索顺序/DoH，全部接真能力
     private var manageSheet: some View {
         NavigationStack {
             List {
@@ -1806,6 +1806,14 @@ struct LibraryView: View {
                               systemImage: "arrow.triangle.2.circlepath")
                     }.disabled(updatingAll)
                     Toggle("自动更新订阅", isOn: $autoUpdate)
+                }
+                Section("搜索与解析") {
+                    NavigationLink { SearchOrderView() } label: {
+                        Label("搜索顺序", systemImage: "arrow.up.arrow.down")
+                    }
+                    NavigationLink { DoHSettingsView() } label: {
+                        Label("DoH", systemImage: "lock.shield")
+                    }
                 }
                 Section("插件变量") {
                     Button { showManage = false; showEnvVars = true } label: {

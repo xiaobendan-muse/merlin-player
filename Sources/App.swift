@@ -2400,6 +2400,9 @@ struct PlayerPage: View {
     // 重封装失败回退状态位（按 URL 记）：压过分离音轨强制重封装条件，
     // 否则失败只改 kernel、useRemux 仍 true，停在 spinner 假出口。手动再选重封装时清除重试
     @State private var resolveGen = 0
+    // 预加载下一集：当前集起播后后台 resolve 下一集缓存，切集直接用
+    // （签名地址会过期，缓存只活 10 分钟）
+    @State private var preloadCache: [String: (result: ResolveResult, at: Date)] = [:]
     @State private var showFullscreen = false
     @State private var didStartFullscreen = false
     @State private var currentVariant = 0
@@ -3234,11 +3237,19 @@ struct PlayerPage: View {
         resolveGen += 1; let gen = resolveGen
         loading = true; error = nil; currentURL = nil; resolved = nil; aetherTime = 0
         do {
-            var params: [String: Any] = [
-                "itemId": detail.id, "sourceId": source.id, "episodeId": episode.id,
-                "mediaTitle": detail.title, "episodeName": episode.name, "extra": [:]]
-            params["ref"] = episode.ref?.foundation ?? [:]
-            let r: ResolveResult = try await ModuleHost(module: module).call("resolve", params: params)
+            let cacheKey = "\(source.id)|\(episode.id)"
+            let r: ResolveResult
+            if let hit = preloadCache[cacheKey],
+               Date().timeIntervalSince(hit.at) < 600 {
+                r = hit.result
+                preloadCache.removeValue(forKey: cacheKey)
+            } else {
+                var params: [String: Any] = [
+                    "itemId": detail.id, "sourceId": source.id, "episodeId": episode.id,
+                    "mediaTitle": detail.title, "episodeName": episode.name, "extra": [:]]
+                params["ref"] = episode.ref?.foundation ?? [:]
+                r = try await ModuleHost(module: module).call("resolve", params: params)
+            }
             guard gen == resolveGen else { return }
             resolved = r
             // 模块自报 kernel 生效：旧模块钉的 ffmpeg 软解档映射 auto（Aether 本就是
@@ -3336,7 +3347,34 @@ struct PlayerPage: View {
                 advanceToNextSource(reason: "解析失败")
             }
         }
-        if gen == resolveGen { loading = false }
+        if gen == resolveGen {
+            loading = false
+            if currentURL != nil { preloadNextEpisode() }
+        }
+    }
+
+    /// 后台预解析下一集（同线路）：只 resolve 拿地址不下载媒体，
+    /// 不抢当前播放带宽；失败静默，切集时正常 resolve。
+    private func preloadNextEpisode() {
+        guard let idx = source.episodes.firstIndex(where: { $0.id == episode.id }),
+              idx + 1 < source.episodes.count else { return }
+        let next = source.episodes[idx + 1]
+        let key = "\(source.id)|\(next.id)"
+        if let hit = preloadCache[key],
+           Date().timeIntervalSince(hit.at) < 600 { return }
+        let module = self.module, detail = self.detail, source = self.source
+        Task.detached(priority: .background) {
+            var params: [String: Any] = [
+                "itemId": detail.id, "sourceId": source.id, "episodeId": next.id,
+                "mediaTitle": detail.title, "episodeName": next.name, "extra": [:]]
+            params["ref"] = next.ref?.foundation ?? [:]
+            if let r: ResolveResult = try? await ModuleHost(module: module)
+                .call("resolve", params: params) {
+                await MainActor.run {
+                    preloadCache[key] = (r, Date())
+                }
+            }
+        }
     }
 }
 
