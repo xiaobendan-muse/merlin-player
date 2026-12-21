@@ -818,7 +818,7 @@ struct LibraryView: View {
     // MARK: 网格几何（竖屏 3 列，横屏自适应更多列）
 
     private func columnCount(width: CGFloat) -> Int {
-        if width < 520 { return 3 }
+        if width < 520 { return 2 }  // 资料库两列（照映匣）
         return max(4, Int((width + 12) / 124))
     }
 
@@ -830,7 +830,7 @@ struct LibraryView: View {
     private func iconSize(width: CGFloat) -> CGFloat {
         let cols = CGFloat(columnCount(width: width))
         let cellWidth = (width - (cols - 1) * 12) / cols
-        return cellWidth * 0.6
+        return cellWidth * 0.42
     }
 
     private func jiggleAngle(index: Int, phase: Double) -> Double {
@@ -844,6 +844,8 @@ struct LibraryView: View {
     private func filterContent(width: CGFloat) -> some View {
         switch filter {
         case .all:
+            summaryBigCard
+            libraryTiles
             if !store.subscriptions.filter({ $0.enabled }).isEmpty {
                 subscriptionCards(store.subscriptions.filter { $0.enabled })
             }
@@ -970,6 +972,7 @@ struct LibraryView: View {
                 }
                 .font(.subheadline)
             }
+            if selectingSubs {
             ForEach(records) { record in
                 HStack(spacing: 10) {
                     if selectingSubs {
@@ -1010,6 +1013,95 @@ struct LibraryView: View {
                             }
                         },
                         onDelete: { pendingDeleteSubscription = record })
+                }
+            }
+            } else {
+                // 订阅横排货架（照映匣）：横向滚动封面卡
+                ScrollView(.horizontal, showsIndicators: false) {
+                    LazyHStack(spacing: 12) {
+                        ForEach(records) { record in
+                            SubscriptionCardView(
+                                record: record,
+                                moduleCount: store.modules(in: record).count,
+                                onTap: { openSubscriptionId = record.id },
+                                onToggle: { on in store.setSubscriptionEnabled(record.id, on) },
+                                onUpdate: {
+                                    Task {
+                                        do { alertMessage = try await store.updateSubscription(record) }
+                                        catch { alertMessage = error.localizedDescription }
+                                    }
+                                },
+                                onDelete: { pendingDeleteSubscription = record })
+                            .frame(width: 300)
+                        }
+                    }
+                    .padding(.vertical, 4)
+                }
+            }
+        }
+    }
+
+    // 大卡汇总（照映匣）：总源数 + 订阅/模块/Emby/猫源 + 健康三态
+    private var summaryBigCard: some View {
+        let ok = store.subscriptions.filter { $0.health == .ok }.count
+        let bad = store.subscriptions.filter { $0.health == .bad }.count
+        let un = store.subscriptions.count - ok - bad
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text("\(entries.count)").font(.largeTitle.bold()).foregroundStyle(.white)
+                Text("点播源").foregroundStyle(.white.opacity(0.85))
+                Spacer()
+                Text("\(store.subscriptions.count) 订阅 · \(store.modules.count) 模块")
+                    .font(.caption).foregroundStyle(.white.opacity(0.85))
+            }
+            HStack(spacing: 12) {
+                Text("● 正常 \(ok)").foregroundStyle(.green)
+                Text("● 异常 \(bad)").foregroundStyle(.red)
+                Text("● 未验 \(un)").foregroundStyle(.white.opacity(0.8))
+                Spacer()
+                if embyStore.servers.count > 0 {
+                    Text("Emby \(embyStore.servers.count)").foregroundStyle(.white.opacity(0.85))
+                }
+                if !catBase.isEmpty { Text("猫源 1").foregroundStyle(.white.opacity(0.85)) }
+            }
+            .font(.caption.bold())
+        }
+        .padding(18)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Theme.gradient, in: RoundedRectangle(cornerRadius: Theme.Radius.xl))
+    }
+
+    // 资料库两列瓷砖（照映匣）：点进对应筛选
+    private var libraryTiles: some View {
+        let tiles: [(String, String, LibraryFilter, Int)] = [
+            ("square.grid.2x2.fill", "全部源", .all, entries.count),
+            ("square.stack.3d.up.fill", "订阅", .subscriptions,
+             store.subscriptions.filter { $0.enabled }.count),
+            ("server.rack", "Emby", .emby, embyStore.servers.count),
+            ("cat.fill", "猫源", .cat, catBase.isEmpty ? 0 : 1),
+            ("pause.circle.fill", "已关闭", .disabled,
+             store.subscriptions.filter { !$0.enabled }.count),
+        ]
+        return VStack(alignment: .leading, spacing: 12) {
+            Text("资料库").font(.title3.bold())
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 12),
+                                GridItem(.flexible(), spacing: 12)], spacing: 12) {
+                ForEach(tiles, id: \.1) { tile in
+                    Button { filter = tile.2 } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: tile.0).font(.title3)
+                                .foregroundStyle(Theme.accent)
+                                .frame(width: 36, height: 36)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(tile.1).font(.headline).foregroundStyle(.primary)
+                                Text("\(tile.3)").font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                        }
+                        .padding(12)
+                        .background(Theme.card, in: RoundedRectangle(cornerRadius: 16))
+                    }
+                    .buttonStyle(PressableButtonStyle())
                 }
             }
         }
