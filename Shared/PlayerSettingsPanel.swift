@@ -931,6 +931,7 @@ struct FullscreenPlayerChrome<AirPlay: View, Progress: View>: View {
     var isLive = false
     var playing = true
     var isFavorite: Bool? = nil
+    var closeAsBack = false  // 内嵌全屏左上返回箭头回详情，不用关闭语义
     var onClose: () -> Void
     var onRotate: () -> Void
     var onRefresh: () -> Void
@@ -998,12 +999,12 @@ struct FullscreenPlayerChrome<AirPlay: View, Progress: View>: View {
                 .shadow(color: .black.opacity(0.8), radius: 2, y: 1)
                 .frame(maxWidth: max(40, geo.size.width - 400))
             HStack(spacing: 14) {
-                iconButton("xmark", label: "关闭", action: onClose)
+                iconButton(closeAsBack ? "chevron.left" : "xmark", label: closeAsBack ? "返回" : "关闭", action: onClose)
                 if PlayerPrefs.buttonVisible("airplay") {
                     airPlay().frame(width: 36, height: 36)
                 }
                 if PlayerPrefs.buttonVisible("rotate") {
-                    iconButton("rotate.right", label: "旋转", action: onRotate)
+                    iconButton("rotate.right", label: "切竖屏", action: onRotate)
                 }
                 if PlayerPrefs.buttonVisible("refresh") {
                     iconButton("arrow.clockwise", label: "刷新重拉", action: onRefresh)

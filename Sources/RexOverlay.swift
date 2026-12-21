@@ -28,6 +28,7 @@ struct RexOverlay: View {
     // isLive 单一口径：宿主判定传入，不再用 totalTime==0 自判（点播加载期也为 0 会误判直播）
     var isLive = false
     var inline = false
+    var closeAsBack = false
     // 全屏布局（照图）：标题/喜欢/选集由宿主下传，无收藏身份不显喜欢钮
     var title: String = ""
     var isFavorite: Bool? = nil
@@ -62,6 +63,7 @@ struct RexOverlay: View {
                 FullscreenPlayerChrome(
                     title: title, infoLine: infoLine, isLive: isLive,
                     playing: !coordinator.isPaused, isFavorite: isFavorite,
+                    closeAsBack: closeAsBack,
                     onClose: { onClose() },
                     onRotate: { onFullscreen() },
                     onRefresh: { coordinator.retryPlayback() },

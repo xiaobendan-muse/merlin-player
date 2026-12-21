@@ -562,6 +562,7 @@ struct AetherTrialView: View {
                         FullscreenPlayerChrome(
                             title: title, infoLine: infoLine, isLive: isLive,
                             playing: playing, isFavorite: isFavorite,
+                            closeAsBack: closeExitsFullscreenOnly,
                             onClose: { close() },
                             onRotate: { onFullscreen() },
                             onRefresh: {

@@ -3886,11 +3886,12 @@ struct DirectPlayerPage: View {
         }
     }
     private func toggleDirectFullscreen() {
-        if inlineEmbedded {
-            showFullscreen.toggle()
-            onFullscreenChange?(showFullscreen)
+        if inlineEmbedded && !showFullscreen {
+            showFullscreen = true
+            onFullscreenChange?(true)
         } else {
-            OrientationResolver.toggleFullscreen()
+            // 已全屏点切屏：切竖屏/横屏留在全屏，返回箭头才回详情
+            OrientationResolver.togglePortraitFullscreen()
         }
     }
     @State private var historyRecordedEp: Int? = nil
@@ -4984,7 +4985,7 @@ struct MerlinPlayerView: View {
                                else { withAnimation(Theme.Motion.drawer) { panel = kind } }
                            },
                            onNext: onNext, onPrev: onPrev,
-                           isLive: isLive, inline: inline,
+                           isLive: isLive, inline: inline, closeAsBack: closeExitsFullscreenOnly,
                            title: title, isFavorite: isFavorite,
                            onFavorite: onToggleFavorite,
                            hasEpisodes: !episodeNames.isEmpty,
@@ -5728,6 +5729,13 @@ enum OrientationResolver {
         manualOverride = false
         userEnteredFullscreen = false
         apply(.portrait)
+    }
+    // 切屏钮：全屏内横竖互切，不退出全屏不黑屏（返回箭头才回详情）
+    static func togglePortraitFullscreen() {
+        manualOverride = true
+        userEnteredFullscreen = true
+        inlineMode = false
+        apply(isLandscape ? .portrait : .landscape)
     }
     static func toggleFullscreen() {
         // 全屏钮是进横屏的唯一入口：进全屏按「全屏方向」设置转，
