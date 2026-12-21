@@ -185,7 +185,12 @@ struct MediaLibraryView: View {
                         .onDrag { draggingId = sub.id
                             return NSItemProvider(object: sub.id as NSString) }
                         .onDrop(of: [.text], isTargeted: nil) { _ in
-                            if let d = draggingId { moveSub(d, onto: sub.id) }
+                            if let d = draggingId {
+                                // 拖的是独立源=移回这个文件夹；拖的是订阅=排序
+                                if store.modules.contains(where: { $0.id == d }) {
+                                    store.attachModule(d, toSubscription: sub.id)
+                                } else { moveSub(d, onto: sub.id) }
+                            }
                             draggingId = nil
                             return true
                         }
@@ -225,6 +230,18 @@ struct MediaLibraryView: View {
                             if let d = draggingId { moveModule(d, onto: module.id) }
                             draggingId = nil
                             return true
+                        }
+                        .contextMenu {
+                            if !enabledSubs.isEmpty {
+                                Menu("移回文件夹") {
+                                    ForEach(enabledSubs) { sub in
+                                        Button(sub.name) {
+                                            store.attachModule(module.id,
+                                                               toSubscription: sub.id)
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }

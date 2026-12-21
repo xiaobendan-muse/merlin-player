@@ -116,6 +116,13 @@ final class ModuleStore: ObservableObject {
         modules[i].subscriptionId = nil
         save()
     }
+    /// 移出的源移回文件夹：重新归到所选订阅（长按菜单/拖到文件夹都走这里）
+    func attachModule(_ id: String, toSubscription subId: String) {
+        guard subscriptions.contains(where: { $0.id == subId }),
+              let i = modules.firstIndex(where: { $0.id == id }) else { return }
+        modules[i].subscriptionId = subId
+        save()
+    }
     private func saveSubscriptions() { saveJSON(subscriptions, to: subscriptionsURL) }
 
     // MARK: 订阅记录
