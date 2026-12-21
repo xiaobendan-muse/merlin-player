@@ -13,7 +13,7 @@ jobs:
       - name: Select Xcode
         run: |
           ls -d /Applications/Xcode*.app
-          X=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1)
+          X=/Applications/Xcode_26.3.app
           [ -n "$X" ] || X=$(ls -d /Applications/Xcode*.app | sort -V | tail -1)
           echo "DEVELOPER_DIR=$X/Contents/Developer" >> "$GITHUB_ENV"
           "$X/Contents/Developer/usr/bin/xcodebuild" -version
