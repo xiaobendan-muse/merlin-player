@@ -689,7 +689,11 @@ struct AetherTrialView: View {
             }
             Self.lastEpisodeIdentity = episodeIdentity
         }
-        .onAppear { if entryBrightness == nil { entryBrightness = UIScreen.main.brightness }; if didApplyStartMute { PlayerPrefs.touchStartMute(owner: muteOwner) } }
+        .onAppear {
+            NotificationCenter.default.post(
+                name: Notification.Name("MerlinControlsVisible"),
+                object: showControls)
+            if entryBrightness == nil { entryBrightness = UIScreen.main.brightness }; if didApplyStartMute { PlayerPrefs.touchStartMute(owner: muteOwner) } }
         .onChange(of: inline) { nowInline in
             if nowInline && wantsPlayback && !closedExplicitly {
                 engine?.play(); playing = true

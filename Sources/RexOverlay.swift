@@ -150,6 +150,8 @@ struct RexOverlay: View {
                 airPlayButton.offset(y: -33)
             // 设置只留底栏 … 一个入口，顶栏齿轮已撤（重复）
             }
+            // 与 Aether/FS 逐字同构：HStack 44 高居中，同位由构造保证
+            .frame(width: geo.size.width, height: 44)
         }
         .frame(height: 44)
         // 横向安全区与 Aether 页同公式 max(12, safeArea+4)，横屏刘海侧不贴边

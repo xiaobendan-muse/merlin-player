@@ -360,23 +360,9 @@ final class PythonModuleHost {
            !cfg.isEmpty {
             ext = cfg
         }
-        // probe 期顶层不可读凭据类 ext/config（与 env 不注入同口径）：
-        // ext 是 JSON 串时解析剥键再序列化，解析不了的凭据形态整串不给
-        if entry == "__meta" {
-            if let dict = ext as? [String: Any] {
-                ext = EnvAccess.strippingCredentials(dict)
-            } else if let str = ext as? String, !str.isEmpty,
-                      let data = str.data(using: .utf8),
-                      let obj = (try? JSONSerialization.jsonObject(with: data))
-                        as? [String: Any] {
-                let stripped = EnvAccess.strippingCredentials(obj)
-                ext = (try? JSONSerialization.data(withJSONObject: stripped))
-                    .flatMap { String(data: $0, encoding: .utf8) } ?? ""
-            } else if let str = ext as? String,
-                      EnvAccess.isCredentialLikeKey(str) {
-                ext = ""
-            }
-        }
+        // probe 期 ext 整串不给（顶层代码可经栈帧读 payload，
+        // moduleConfig 回落份是用户凭据）；正式调用路径不变
+        if entry == "__meta" { ext = "" }
         let payload: [String: Any] = [
             "moduleId": module.id,
             "code": module.code,

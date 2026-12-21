@@ -1092,6 +1092,9 @@ def __feng_call(payload_json):
             _injected_env_keys = [str(_k) for _k in _env]
         global _LAST_FETCH_ERROR
         _LAST_FETCH_ERROR = None
+        if payload.get("entry") == "__meta":
+            # probe 期 ext 清空再 load：顶层经栈帧也读不到凭据类 config
+            payload["ext"] = ""
         entry = _load_spider(payload)
         spider = entry["spider"]
         op = payload["entry"]

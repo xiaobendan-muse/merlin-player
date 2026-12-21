@@ -296,8 +296,19 @@ struct TMDBHomeView: View {
     @EnvironmentObject var store: ModuleStore
     @AppStorage("discover.source") private var discoverSource = "douban"
     private var tmdbKey: String { SecureStore.get(SettingsKey.tmdbKey) ?? "" }
+    private var doubanAvailable: Bool {
+        guard let m = store.modules.first(where: { $0.id == "lab.douban-discover" })
+        else { return false }
+        return store.isModuleEnabled(m)
+    }
     private var effectiveSource: String {
-        tmdbKey.isEmpty ? "douban" : discoverSource
+        // 豆瓣被关时回落 TMDB（有Key）/源推荐（无Key），高亮与内容一致
+        if discoverSource == "douban" {
+            if doubanAvailable { return "douban" }
+            return tmdbKey.isEmpty ? "source" : "tmdb"
+        }
+        return tmdbKey.isEmpty ? (doubanAvailable ? "douban" : "source")
+            : discoverSource
     }
     @State private var sections: [(String, [TMDBItem])] = []
     private var orderedSections: [(String, [TMDBItem])] {
@@ -316,6 +327,7 @@ struct TMDBHomeView: View {
     // 程序化导航：点击先清后设重触发，防手势竞态/identity 残留吞点击（偶发没反应）
     @State private var navItem: TMDBItem?
     @State private var showTMDBKeyHint = false
+    @State private var showDoubanDisabledHint = false
 
     private var discoverPicker: some View {
         HStack(spacing: 10) {
@@ -330,6 +342,8 @@ struct TMDBHomeView: View {
             // 无 Key 点 TMDB 不做死按钮：给提示去设置填 Key
             if value == "tmdb", tmdbKey.isEmpty {
                 showTMDBKeyHint = true
+            } else if value == "douban", !doubanAvailable {
+                showDoubanDisabledHint = true
             } else {
                 discoverSource = value
             }
@@ -479,6 +493,11 @@ struct TMDBHomeView: View {
             }
             .navigationDestination(item: $navItem) { item in
                 TMDBDetailView(item: item)
+            }
+            .alert("豆瓣发现已关闭", isPresented: $showDoubanDisabledHint) {
+                Button("知道了", role: .cancel) {}
+            } message: {
+                Text("到点播源里开启「豆瓣发现」模块（或其所属订阅）后可用。")
             }
             .alert("还没填 TMDB Key", isPresented: $showTMDBKeyHint) {
                 Button("知道了", role: .cancel) {}

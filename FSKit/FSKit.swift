@@ -405,7 +405,11 @@ private struct FSPlayerTrialView: View {
             @unknown default: break
             }
         }
-        .onAppear { if entryBrightness == nil { entryBrightness = UIScreen.main.brightness }; if didApplyStartMute { PlayerPrefs.touchStartMute(owner: muteOwner) } }
+        .onAppear {
+            NotificationCenter.default.post(
+                name: Notification.Name("MerlinControlsVisible"),
+                object: showControls)
+            if entryBrightness == nil { entryBrightness = UIScreen.main.brightness }; if didApplyStartMute { PlayerPrefs.touchStartMute(owner: muteOwner) } }
         .onChange(of: inline) { nowInline in
             if nowInline && wantsPlayback && !closedExplicitly {
                 holder.player?.play(); playing = true; onPlayingChange(true)
