@@ -49,6 +49,7 @@ public struct FSExternalSubtitle {
     failedKernels: [String] = [],
     onFailure: ((String) -> Void)? = nil,
     inline: Bool = false,
+    closeExitsFullscreenOnly: Bool = false,
     isFavorite: Bool? = nil,
     onToggleFavorite: (() -> Void)? = nil,
     decryptKey: String? = nil
@@ -67,7 +68,7 @@ public struct FSExternalSubtitle {
     v.externalSubtitles = externalSubtitles
     v.onVideoSize = onVideoSize
     v.onMarkIntro = onMarkIntro; v.onMarkOutro = onMarkOutro; v.onResetSkip = onResetSkip
-    v.skipOutro = skipOutro; v.onFailure = onFailure; v.failedKernels = failedKernels; v.inline = inline
+    v.skipOutro = skipOutro; v.onFailure = onFailure; v.failedKernels = failedKernels; v.inline = inline; v.closeExitsFullscreenOnly = closeExitsFullscreenOnly
     v.isFavorite = isFavorite; v.onToggleFavorite = onToggleFavorite; v.decryptKey = decryptKey
     return AnyView(v)
 }
@@ -174,6 +175,7 @@ private struct FSPlayerTrialView: View {
     var onFailure: ((String) -> Void)? = nil
     // 内嵌小窗：不扩安全区，顶栏留在窗内
     var inline = false
+    var closeExitsFullscreenOnly = false
     var isFavorite: Bool? = nil
     var onToggleFavorite: (() -> Void)? = nil
     var decryptKey: String? = nil
@@ -1271,6 +1273,7 @@ private struct FSPlayerTrialView: View {
     }
 
     private func close() {
+        if closeExitsFullscreenOnly { onClose(); return }
         closedExplicitly = true
         if holder.player?.isPictureInPictureActive == true {
             holder.player?.stopPictureInPicture()

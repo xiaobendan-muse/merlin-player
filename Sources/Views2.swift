@@ -3877,6 +3877,9 @@ struct DirectPlayerPage: View {
     private func closeDirectPlayer() {
         if showFullscreen {
             showFullscreen = false
+            onFullscreenChange?(false)  // 状态栏/父页布局立即恢复，不等onChange
+            OrientationResolver.setFullscreenCover(false)
+            OrientationResolver.exitPlayer()
         } else {
             OrientationResolver.exitPlayer()
             dismiss()
@@ -3885,6 +3888,7 @@ struct DirectPlayerPage: View {
     private func toggleDirectFullscreen() {
         if inlineEmbedded {
             showFullscreen.toggle()
+            onFullscreenChange?(showFullscreen)
         } else {
             OrientationResolver.toggleFullscreen()
         }
@@ -4143,7 +4147,7 @@ struct DirectPlayerPage: View {
                                 && nativeFallbackURL == activeURL {
                                 advanceDirectAfterFailure()
                             } else { kernel = "avplayer" }
-                        }, inline: inlineWindow,
+                        }, inline: inlineWindow, closeExitsFullscreenOnly: inlineEmbedded && showFullscreen,
                         isFavorite: isFavorite, onToggleFavorite: { toggleFavorite() })
                         .id(activeURL + "|fsplayer|\(curEp)")
                         .onAppear { NativePiPSession.shared.takeover(except: nil) }
@@ -4204,7 +4208,7 @@ struct DirectPlayerPage: View {
                             UserDefaults.standard.removeObject(forKey: "skipIntro." + show)
                             UserDefaults.standard.removeObject(forKey: "skipOutro." + show)
                         }, skipOutro: isLive ? 0 : Double(UserDefaults.standard.integer(forKey: "skipOutro." + showName)),
-                        failedKernels: failedKernelList, inline: inlineWindow,
+                        failedKernels: failedKernelList, inline: inlineWindow, closeExitsFullscreenOnly: inlineEmbedded && showFullscreen,
                         isFavorite: isFavorite, onToggleFavorite: { toggleFavorite() })
                         .id(activeURL + "|aether|" + (kernel ?? effectiveStartKernel) + "|\(curEp)")
                         // Aether 页接管：停旧 Native 小窗，防跨内核双播
@@ -4252,6 +4256,7 @@ struct DirectPlayerPage: View {
                         failedKernels: failedKernelList,
                                  onErrorFallback: { StallMemory.clear(line: stallLine, ifBadKernel: "aether"); kernel = "aether" },
                                  onFullscreenTap: { toggleDirectFullscreen() }, inline: inlineWindow,
+                                 closeExitsFullscreenOnly: inlineEmbedded && showFullscreen,
                                  isFavorite: isFavorite, onToggleFavorite: { toggleFavorite() })
                     .id(activeURL + (kernel ?? effectiveStartKernel) + "|\(curEp)")
                     .ignoresSafeArea(edges: inlineWindow ? [] : .all)
@@ -4723,6 +4728,7 @@ struct MerlinPlayerView: View {
     var onFullscreenTap: (() -> Void)? = nil
     // 内嵌小窗标记：顶栏边距按窗内算，不扩安全区
     var inline = false
+    var closeExitsFullscreenOnly = false
     // 全屏喜欢钮：宿主下传收藏态+切换（同步详情收藏），无身份传 nil 不显钮
     var isFavorite: Bool? = nil
     var onToggleFavorite: (() -> Void)? = nil
@@ -5370,6 +5376,8 @@ struct MerlinPlayerView: View {
 
     // 退出：先停播、转回竖屏，等旋转动画再关页，旧版同帧叠加＝跳一下
     private func closePlayer() {
+        // 内嵌全屏X只退全屏继续播，不暂停不关页
+        if closeExitsFullscreenOnly { onFullscreenTap?(); return }
         manualOrientationOverride = true
         coordinator.pause()
         if OrientationResolver.isLandscape {

@@ -166,6 +166,7 @@ struct AetherTrialView: View {
     var onFullscreen: () -> Void = {}
     // 内嵌小窗：不扩安全区，顶栏留在窗内（扩了会被 16:9 裁掉）
     var inline = false
+    var closeExitsFullscreenOnly = false  // 内嵌全屏X只退全屏不停引擎
     var title: String = ""
     var episodeNames: [String] = []
     var currentEpisode: Int = 0
@@ -1890,6 +1891,8 @@ struct AetherTrialView: View {
         readyURL = nil
     }
     @MainActor private func close() {
+        // 内嵌全屏点X：只退回内嵌继续播，不停引擎/不拆PiP/不释放静音
+        if closeExitsFullscreenOnly { onClose(); return }
         invalidateLoad()
         closedExplicitly = true
         AetherPiPSession.shared.teardown()
@@ -2123,7 +2126,7 @@ public func stopAetherPiPSession() {
                                 onOpenDanmakuPanel: (() -> Void)? = nil,
                                 externalSubtitles: [AetherExternalSubtitle] = [],
                                 onKernel: ((String) -> Void)? = nil, onAutoFailure: (() -> Void)? = nil, onTime: ((Double) -> Void)? = nil, onPlayingChange: ((Bool) -> Void)? = nil, onVideoSize: ((CGSize) -> Void)? = nil, startAt: Double = 0,
-                                onMarkIntro: ((Double) -> Void)? = nil, onMarkOutro: ((Double) -> Void)? = nil, onResetSkip: (() -> Void)? = nil, skipOutro: Double = 0, failedKernels: [String] = [], inline: Bool = false,
+                                onMarkIntro: ((Double) -> Void)? = nil, onMarkOutro: ((Double) -> Void)? = nil, onResetSkip: (() -> Void)? = nil, skipOutro: Double = 0, failedKernels: [String] = [], inline: Bool = false, closeExitsFullscreenOnly: Bool = false,
                                 isFavorite: Bool? = nil, onToggleFavorite: (() -> Void)? = nil) -> AnyView {
     var v = AetherTrialView(url: url, headers: headers)
     v.onClose = onClose
@@ -2156,6 +2159,7 @@ public func stopAetherPiPSession() {
     v.skipOutro = skipOutro
     v.failedKernels = failedKernels
     v.inline = inline
+    v.closeExitsFullscreenOnly = closeExitsFullscreenOnly
     v.isFavorite = isFavorite
     v.onToggleFavorite = onToggleFavorite
     return AnyView(v)
