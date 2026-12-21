@@ -2503,6 +2503,12 @@ struct PlayerPage: View {
     @State private var danmakuPlaying = true
     @StateObject private var danmaku = DanmakuController()
     @StateObject private var audioCompanion = AudioCompanion()
+    // 字幕样式实时生效：@AppStorage 变更触发 overlay 重绘（暂停时也生效）
+    @AppStorage("subtitle.fontSize") private var subFontSize = 17.0
+    @AppStorage("subtitle.bottom") private var subBottom = 28.0
+    @AppStorage("subtitle.color") private var subColor = "white"
+    @AppStorage("subtitle.background") private var subBackground = 0.0
+    @AppStorage("subtitle.outline") private var subOutline = true
     @State private var showDanmakuPanel = false
     @ObservedObject private var watchlist = WatchlistStore.shared
     // 全屏喜欢与详情收藏同一份：同 module+item 切换，详情钮同步亮灭
@@ -3154,6 +3160,8 @@ struct PlayerPage: View {
                             .background(.black.opacity(PlayerPrefs.subtitleBackground), in: RoundedRectangle(cornerRadius: 8))
                             .padding(.horizontal, 24).padding(.bottom, CGFloat(PlayerPrefs.subtitleBottom))
                     }
+                    // 满高贴底：无 frame 时 VStack 收缩到内容高，Spacer 塌陷字幕居中
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                     .allowsHitTesting(false)
                 }
     }

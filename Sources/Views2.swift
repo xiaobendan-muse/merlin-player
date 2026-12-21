@@ -4098,6 +4098,11 @@ struct EpisodeResolution {
 
 struct DirectPlayerPage: View {
     @Environment(\.dismiss) private var dismiss
+    @AppStorage("subtitle.fontSize") private var subFontSize = 17.0
+    @AppStorage("subtitle.bottom") private var subBottom = 28.0
+    @AppStorage("subtitle.color") private var subColor = "white"
+    @AppStorage("subtitle.background") private var subBackground = 0.0
+    @AppStorage("subtitle.outline") private var subOutline = true
     @State private var kernel: String? = nil
     let title: String
     let urlString: String
@@ -4549,6 +4554,7 @@ struct DirectPlayerPage: View {
                         .background(.black.opacity(PlayerPrefs.subtitleBackground), in: RoundedRectangle(cornerRadius: 8))
                         .padding(.horizontal, 24).padding(.bottom, CGFloat(PlayerPrefs.subtitleBottom))
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                 .allowsHitTesting(false)
             }
             // 弹幕宿主层：三内核共用一份渲染+面板，切内核不丢不重下

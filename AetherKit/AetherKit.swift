@@ -1635,8 +1635,9 @@ struct AetherTrialView: View {
                                     .background(Color.black.opacity(PlayerPrefs.subtitleBackground),
                                                 in: RoundedRectangle(cornerRadius: AetherTheme.Radius.s))
                                     .padding(.horizontal, 24)
-                                    .padding(.bottom, showControls ? 118 : PlayerPrefs.subtitleBottom)
+                                    .padding(.bottom, PlayerPrefs.subtitleBottom)
                             }
+                            .frame(width: width, height: height, alignment: .bottom)
                         }
                     case .image(let image):
                         Image(decorative: image.cgImage, scale: 1)
