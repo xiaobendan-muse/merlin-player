@@ -115,7 +115,7 @@ struct RexOverlay: View {
     // 信息胶囊/时钟仅宽≥700 显示，旋转/字幕音轨/信息/PiP 收进更多菜单。
     private var topBar: some View {
         GeometryReader { geo in
-            HStack(spacing: 10) {
+            HStack(spacing: 18) {
                 // 内嵌详情已有悬浮返回钮常显，这里再放一个会双箭头重叠，只留悬浮那个
                 if !inline {
                     glassButton("chevron.left") { onClose() }
@@ -133,21 +133,20 @@ struct RexOverlay: View {
                 }
                 Button { onInteract(); onPanel("danmaku") } label: {
                     Text("D").font(.footnote.bold())
-                        .overlay(RoundedRectangle(cornerRadius: 5).stroke(.white.opacity(0.9), lineWidth: 1.5).frame(width: 16, height: 16)).foregroundStyle(.white)
-                        .frame(width: 18, height: 18)
+                        .overlay(RoundedRectangle(cornerRadius: 5).stroke(.white.opacity(0.9), lineWidth: 1.5).frame(width: 20, height: 20)).foregroundStyle(.white)
+                        .frame(width: 44, height: 44)
                         .shadow(color: .black.opacity(0.8), radius: 2, y: 1)
-                        // 热区扩到 44（offset 后在 frame 外，小热区点不中）；
-                        // 视觉与布局不动，不凭疑差移位
-                        .contentShape(Rectangle().inset(by: -13))
+                        .contentShape(Rectangle())
                 }
                 .accessibilityLabel("弹幕")
                 // 坐标证据（2026-12-21 真机图1290x2796@3x实量）：返回字形
                 // y38-76px中心19.0pt，弹幕/投屏y15-100px中心19.2pt，本已平齐
                 // 但顶边仅5pt顶进状态栏与电量重叠。按令下移6mm≈18pt：
-                // offset-51→-33→-24（再下移3mm≈9pt），中心约46.2pt；
-                // 返回 padding.top 5→32 中心同约46pt，三核与返回同高。
-                .offset(y: -24)
-                airPlayButton.offset(y: -24)
+                // 对齐公式：窗顶48+topInset8+顶栏居中22+offset(-26)=52pt；
+                // 返回 padding.top 38+14=52pt。三钮同高（旧右上54低8pt已校正，
+                // 返回按令下移2mm到52，右上净上移2pt与之平齐）。
+                .offset(y: -26)
+                airPlayButton.offset(y: -26)
             // 设置只留底栏 … 一个入口，顶栏齿轮已撤（重复）
             }
             // 与 Aether/FS 逐字同构：HStack 44 高居中，同位由构造保证
@@ -164,11 +163,8 @@ struct RexOverlay: View {
 
     @ViewBuilder private var airPlayButton: some View {
         AirPlayRouteButton()
-            // UIKit 钮热区须真 frame：44 宽高、负 padding 保布局占位 20，
-            // 字形居中位置不变
+            // 三钮同尺寸：布局占位28、真 frame44 热区（负 padding -8）
             .frame(width: 44, height: 44)
-            .padding(.horizontal, -12)
-            .padding(.vertical, -12)
             .accessibilityLabel("AirPlay 投屏")
     }
 
@@ -214,10 +210,10 @@ struct RexOverlay: View {
                 else { coordinator.pause() }
             } label: {
                 Image(systemName: coordinator.isPaused ? "play.fill" : "pause.fill")
-                    .font(.title2).foregroundStyle(.white)
-                    .frame(width: 34, height: 34)
+                    .font(.system(size: 20)).foregroundStyle(.white)
+                    .frame(width: 28, height: 28)
                     .shadow(color: .black.opacity(0.8), radius: 2, y: 1)
-                    .contentShape(Rectangle())
+                    .contentShape(Rectangle().inset(by: -8))
             }
             .accessibilityLabel(coordinator.isPaused ? "播放" : "暂停")
             if !isLive {
@@ -365,7 +361,7 @@ struct RexOverlay: View {
             .compactMap { $0 as? UIWindowScene }.first?.windows.first?.safeAreaInsets ?? .zero
     }
     // 内嵌竖屏小窗在状态栏下方，顶栏只需小边距；按全屏安全区加会把按钮顶出窗外被裁
-    private var topInset: CGFloat { inline ? 8 : max(12, windowSafeArea.top + 4) }
+    private var topInset: CGFloat { inline ? 8 : max(12, windowSafeArea.top + 4) } // inline与Aether/FS同公式
     private var clockText: String {
         let f = DateFormatter(); f.dateFormat = "HH:mm"
         return f.string(from: Date())
@@ -395,18 +391,19 @@ struct RexOverlay: View {
     private func pill(_ text: String) -> some View {
         Text(text).font(.footnote.bold()).foregroundStyle(.white).lineLimit(1).fixedSize()
             .padding(.horizontal, 10).padding(.vertical, 5)
-            .frame(minHeight: 30)
+            .frame(height: 28)
             .background(.ultraThinMaterial, in: Capsule())
             .overlay(Capsule().stroke(.white.opacity(0.25), lineWidth: 0.5))
-            .contentShape(Rectangle())
+            .contentShape(Rectangle().inset(by: -8))
     }
 
     private func glassButton(_ icon: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Image(systemName: icon).font(.footnote).foregroundStyle(.white)
+            Image(systemName: icon).font(.system(size: 20)).foregroundStyle(.white)
                 .frame(width: 28, height: 28)
                 .shadow(color: .black.opacity(0.8), radius: 2, y: 1)
-                .contentShape(Rectangle())
+                // 全播放钮统一：视觉28、热区44
+                .contentShape(Rectangle().inset(by: -8))
         }
     }
 }

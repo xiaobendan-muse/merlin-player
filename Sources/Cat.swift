@@ -1048,9 +1048,9 @@ struct CatDetailView: View {
                 }
                 catWindow(width: geo.size.width, height: playerHeight, safeTop: safeTop)
                 if !playerFullscreen {
-                    FloatingBackButton(onDark: true, followsControls: true) { dismissDetail() }
-                        .padding(.leading, 12)
-                        .padding(.top, 32)
+                    FloatingBackButton(onDark: true) { dismissDetail() } // 黑边常驻不跟控件隐
+                        .padding(.leading, 4)
+                        .padding(.top, 30)
                         .zIndex(20)
                 }
             }
@@ -1065,6 +1065,11 @@ struct CatDetailView: View {
         .toolbar(.hidden, for: .navigationBar)
         .edgeSwipeBack(enabled: !playerFullscreen)
         .task { if detail == nil { await loadDetail() } }
+        .onDisappear {
+            // 退出详情取消解析：不写历史、不在后台继续解析（状态栏随页恢复）
+            resolveTask?.cancel(); resolveTask = nil
+            resolveGen += 1
+        }
     }
     @ViewBuilder
     private func catWindow(width: CGFloat, height: CGFloat, safeTop: CGFloat) -> some View {
@@ -1417,6 +1422,7 @@ struct CatDetailView: View {
         resolveTask?.cancel(); resolveTask = nil
         playContext = nil
         resolveGen += 1
+        let loadGen = resolveGen
         groupIndex = -1
         if !manualEpisodePick { selectedEpisodeKey = nil }
         defer {
@@ -1439,7 +1445,9 @@ struct CatDetailView: View {
         let client = CatClient(base: base)
         do {
             let requestedId = effItemId
-            detail = try await client.detail(site: effSite, id: requestedId)
+            let fetched = try await client.detail(site: effSite, id: requestedId)
+            guard loadGen == resolveGen, !Task.isCancelled else { return }
+            detail = fetched
             if detail != nil { detailLoadedId = requestedId }
         } catch {
             detail = nil

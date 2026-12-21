@@ -71,6 +71,14 @@ extension KeyedDecodingContainer {
     func flexString(_ key: Key) -> String? {
         (try? decodeIfPresent(FlexString.self, forKey: key))??.value
     }
+    // 首个非空：空串占位不许堵死后面的真封面（优酷类源海报全没嫌疑之一）
+    func flexFirstNonEmpty(_ keys: [Key]) -> String? {
+        for k in keys {
+            if let v = flexString(k)?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !v.isEmpty { return v }
+        }
+        return nil
+    }
     func flexStringDict(_ key: Key) -> [String: String]? {
         guard let raw = (try? decodeIfPresent([String: FlexString].self, forKey: key)) ?? nil
         else { return nil }
@@ -160,6 +168,8 @@ struct SubscriptionRecord: Codable, Identifiable, Hashable {
             }
             return .ok
         }
+        // 部分失败降未验不标红（探活通、个别模块失败）
+        if probeError?.hasPrefix("部分失败") == true { return .unverified }
         if lastError?.isEmpty == false { return .bad }
         return .unverified
     }
@@ -280,11 +290,11 @@ extension KeyedDecodingContainer {
 struct Item: Codable, Identifiable, Hashable {
     var id: String
     var title: String
-    enum CodingKeys: String, CodingKey { case id, title, poster, cover, image, pic, thumbnail, backdrop, summary, status, genres, genre, type, category, ref, aspectRatio }
+    enum CodingKeys: String, CodingKey { case id, title, poster, cover, image, pic, thumbnail, backdrop, summary, status, genres, genre, type, category, ref, aspectRatio, vod_pic, posterUrl, coverUrl, img, thumb }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         title = c.flexString(.title) ?? ""
-        poster = c.flexString(.poster) ?? c.flexString(.cover) ?? c.flexString(.image) ?? c.flexString(.pic) ?? c.flexString(.thumbnail); backdrop = c.flexString(.backdrop)
+        poster = c.flexFirstNonEmpty([.poster, .cover, .image, .pic, .thumbnail, .vod_pic, .posterUrl, .coverUrl, .img, .thumb]); backdrop = c.flexFirstNonEmpty([.backdrop])
         id = c.flexString(.id) ?? stableFallbackID([title, poster])
         summary = c.flexString(.summary); status = c.flexString(.status)
         genres = c.flexGenres([.genres, .genre, .type, .category])
@@ -392,14 +402,14 @@ struct DetailResult: Codable {
     struct CastMember: Codable, Hashable { var id: String?; var name: String; var avatar: String?; var character: String?; var ref: JSONValue? }
     var sources: [Source]
     enum CodingKeys: String, CodingKey {
-        case id, title, poster, cover, image, pic, thumbnail, backdrop, previewPoster, summary, year, status, genres, genre, type, category, actors, cast, sources
+        case id, title, poster, cover, image, pic, thumbnail, backdrop, previewPoster, summary, year, status, genres, genre, type, category, actors, cast, sources, vod_pic, posterUrl, coverUrl, img, thumb
         case rating, score, vote_average, doubanRating, douban_score
     }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = c.flexString(.id) ?? ""
         title = c.flexString(.title) ?? ""
-        poster = c.flexString(.poster) ?? c.flexString(.cover) ?? c.flexString(.image) ?? c.flexString(.pic) ?? c.flexString(.thumbnail); backdrop = c.flexString(.backdrop)
+        poster = c.flexFirstNonEmpty([.poster, .cover, .image, .pic, .thumbnail, .vod_pic, .posterUrl, .coverUrl, .img, .thumb]); backdrop = c.flexFirstNonEmpty([.backdrop])
         previewPoster = c.flexString(.previewPoster); summary = c.flexString(.summary)
         year = c.flexString(.year); status = c.flexString(.status)
         genres = c.flexGenres([.genres, .genre, .type, .category])

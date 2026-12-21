@@ -665,10 +665,10 @@ private struct FSPlayerTrialView: View {
                             onKernel("avplayer")
                         } label: {
                             Image(systemName: "airplayvideo")
-                                .font(.system(size: 19)).foregroundStyle(.white)
-                                .frame(width: 36, height: 36)
+                                .font(.system(size: 20)).foregroundStyle(.white)
+                                .frame(width: 28, height: 28)
                                 .shadow(color: .black.opacity(0.8), radius: 2, y: 1)
-                                .contentShape(Rectangle())
+                                .contentShape(Rectangle().inset(by: -8))
                         }
                         .accessibilityLabel("AirPlay 投屏（切原生）")
                     },
@@ -692,7 +692,7 @@ private struct FSPlayerTrialView: View {
 
     private var topBar: some View {
         GeometryReader { geo in
-            HStack(spacing: 10) {
+            HStack(spacing: 18) {
                 // 内嵌详情已有悬浮返回常显，这里再放会双钮重叠，只留悬浮那个
                 if !inline {
                     glassButton("chevron.left") { close() }
@@ -715,20 +715,20 @@ private struct FSPlayerTrialView: View {
                         .foregroundStyle(.white).lineLimit(1).fixedSize()
                 }
                 // 全详情页统一（原生/Aether/FS）：弹幕左投屏右、小尺寸、
-                // offset-24 进黑顶带（再下移3mm与返回同高、与原生同位，坐标见 RexOverlay）
+                // offset-26 进黑顶带（三钮28视觉44热区中心同52pt，坐标见 RexOverlay）
                 if onOpenDanmakuPanel != nil || onToggleDanmaku != nil {
                     Button {
                         pokeControls()
                         openSettings(page: "danmaku")
                     } label: {
                         Text("D").font(.footnote.bold())
-                            .overlay(RoundedRectangle(cornerRadius: 5).stroke(.white.opacity(0.9), lineWidth: 1.5).frame(width: 16, height: 16)).foregroundStyle(.white)
-                            .frame(width: 18, height: 18)
+                            .overlay(RoundedRectangle(cornerRadius: 5).stroke(.white.opacity(0.9), lineWidth: 1.5).frame(width: 20, height: 20)).foregroundStyle(.white)
+                            .frame(width: 44, height: 44)
                             .shadow(color: .black.opacity(0.8), radius: 2, y: 1)
-                            .contentShape(Rectangle().inset(by: -13))
+                            .contentShape(Rectangle())
                     }
                     .accessibilityLabel("弹幕")
-                    .offset(y: -24)
+                    .offset(y: -26)
                 }
                 Button {
                     // FS 是 FFmpeg 本地渲染，无外部播放：点 AirPlay 切原生再投，不假装能投
@@ -739,12 +739,12 @@ private struct FSPlayerTrialView: View {
                     onKernel("avplayer")
                 } label: {
                     Image(systemName: "airplayvideo").font(.system(size: 15)).foregroundStyle(.white)
-                        .frame(width: 20, height: 20)
+                        .frame(width: 44, height: 44)
                         .shadow(color: .black.opacity(0.8), radius: 2, y: 1)
-                        .contentShape(Rectangle().inset(by: -12))
+                        .contentShape(Rectangle())
                 }
                 .accessibilityLabel("AirPlay 投屏（切原生）")
-                .offset(y: -24)
+                .offset(y: -26)
             // 设置只留底栏 … 一个入口，顶栏齿轮已撤（重复）
             }
             .frame(width: geo.size.width, height: 44)
@@ -811,10 +811,10 @@ private struct FSPlayerTrialView: View {
             }
             Button { togglePlay(); pokeControls() } label: {
                 Image(systemName: playing ? "pause.fill" : "play.fill")
-                    .font(.title2).foregroundStyle(.white)
-                    .frame(width: 34, height: 34)
+                    .font(.system(size: 20)).foregroundStyle(.white)
+                    .frame(width: 28, height: 28)
                     .shadow(color: .black.opacity(0.8), radius: 2, y: 1)
-                    .contentShape(Rectangle())
+                    .contentShape(Rectangle().inset(by: -8))
             }
             .accessibilityLabel(playing ? "暂停" : "播放")
             if !isLive {
@@ -1172,23 +1172,24 @@ private struct FSPlayerTrialView: View {
             Image(systemName: text == "选集"
                   ? "list.bullet.rectangle"
                   : "gauge.with.dots.needle.33percent")
-                .font(.subheadline)
+                .font(.system(size: 20))
             if text != "选集" && text != "倍速" {
                 Text(text).font(.caption2.bold())
             }
         }
         .foregroundStyle(.white)
-        .frame(minWidth: 32, minHeight: 32)
+        .frame(minWidth: 28, minHeight: 28)
         .shadow(color: .black.opacity(0.8), radius: 2, y: 1)
-        .contentShape(Rectangle())
+        .contentShape(Rectangle().inset(by: -8))
     }
 
     private func glassButton(_ icon: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Image(systemName: icon).font(.subheadline).foregroundStyle(.white)
-                .frame(width: 32, height: 32)
+            Image(systemName: icon).font(.system(size: 20)).foregroundStyle(.white)
+                .frame(width: 28, height: 28)
                 .shadow(color: .black.opacity(0.8), radius: 2, y: 1)
-                .contentShape(Rectangle())
+                // 全播放钮统一：视觉28、热区44
+                .contentShape(Rectangle().inset(by: -8))
         }
     }
 

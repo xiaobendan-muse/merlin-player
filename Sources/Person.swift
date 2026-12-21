@@ -4,7 +4,7 @@ import SwiftUI
 struct PersonView: View {
     let name: String
     var personId: Int? = nil
-    private var tmdbKey: String { SecureStore.get(SettingsKey.tmdbKey) ?? "" }
+    private var tmdbKey: String { SecureStore.tmdbKey }
     @State private var person: TMDBPerson?
     @State private var credits: [TMDBItem] = []
     @State private var loading = true

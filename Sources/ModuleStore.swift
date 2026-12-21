@@ -99,11 +99,19 @@ final class ModuleStore: ObservableObject {
     /// 内置豆瓣发现（大老板定：打开就能用）：包内脚本首启装入，
     /// 已有同 id 不覆盖用户版；删掉后下次启动会再装（内置件口径）。
     private func installBuiltinDouban() {
-        guard !modules.contains(where: { $0.id == "lab.douban-discover" }),
-              let url = Bundle.main.url(forResource: "douban-discover", withExtension: "js"),
+        guard let url = Bundle.main.url(forResource: "douban-discover", withExtension: "js"),
               let code = try? String(contentsOf: url, encoding: .utf8) else { return }
+        // 内置件随 App 升级覆盖旧版（旧版只首装不覆盖，分类/详情修复到不了存量）
+        if let i = modules.firstIndex(where: { $0.id == "lab.douban-discover" }) {
+            guard modules[i].sourceURL == nil,
+                  Self.compareVersions(modules[i].version, "1.1.0") < 0 else { return }
+            modules[i].code = code
+            modules[i].version = "1.1.0"
+            save()
+            return
+        }
         modules.append(JSModule(
-            id: "lab.douban-discover", name: "豆瓣发现", version: "1.0.0",
+            id: "lab.douban-discover", name: "豆瓣发现", version: "1.1.0",
             icon: nil, code: code, sourceURL: nil,
             capabilities: ["home", "category", "detail"],
             supportSections: true, supportSearch: false))
@@ -457,7 +465,8 @@ final class ModuleStore: ObservableObject {
         if ok, subscriptions[i].lastError?.contains("失败") ?? false {
             // 部分失败（lastError 记着失败 N 个）探活成功不洗全绿
             subscriptions[i].probeOK = nil
-            subscriptions[i].probeError = subscriptions[i].lastError
+            subscriptions[i].probeError = "部分失败：" + (subscriptions[i].lastError ?? "")
+            subscriptions[i].probeFailCount = 0
         } else if !ok, subscriptions[i].probeOK == true,
                   (subscriptions[i].probeFailCount ?? 0) + 1 < 2 {
             subscriptions[i].probeFailCount = (subscriptions[i].probeFailCount ?? 0) + 1
@@ -684,7 +693,13 @@ final class ModuleStore: ObservableObject {
                     if modules[i].capabilities == nil, let caps = m.capabilities {
                         modules[i].capabilities = caps; changed = true
                     }
-                    // 同版重导刷新变量请求清单（旧版 nil 才补，补扫键永不进环境页）
+                    // 同版重导刷新清单前，存量未建账先按旧请求建账，
+                    // 新声明键不借刷新直接注入（2号打回）
+                    if modules[i].envGrants == nil {
+                        modules[i].envGrants = EnvAccess.requests(module: modules[i])
+                            .map { $0.canonical }
+                        changed = true
+                    }
                     if modules[i].envPaths != m.envPaths {
                         modules[i].envPaths = m.envPaths; changed = true
                     }
@@ -722,13 +737,10 @@ final class ModuleStore: ObservableObject {
             save()
             return .updated
         }
-        // 首装自动授权并进可审计清单（装源+账号中心填值即意图表达；
-        // 严格逐键点选会让网盘/音乐源首开全空且找不到开关，取舍见交件）
+        // 首装不自动全授权（2号打回）：建空账，环境页逐键放行才注入；
+        // 空数组≠nil，nil 是存量 grandfather 口径不许新装再产生
         var fresh = m
-        if fresh.envGrants == nil {
-            fresh.envGrants = EnvAccess.requests(module: fresh)
-                .map { $0.canonical }
-        }
+        if fresh.envGrants == nil { fresh.envGrants = [] }
         modules.append(fresh)
         save()
         return .installed
@@ -842,11 +854,19 @@ final class ModuleStore: ObservableObject {
                 next.subscriptionId = modules[i].subscriptionId
                 next.subscriptionName = modules[i].subscriptionName
                 next.subscriptionURL = modules[i].subscriptionURL
+                // 重导保留授权账与撤销、移回凭据（2号打回：不许抹撤销全放行）
+                next.envGrants = modules[i].envGrants
+                    ?? EnvAccess.requests(module: modules[i]).map { $0.canonical }
+                next.envDenied = modules[i].envDenied
+                next.detachedFromSubscriptionId = modules[i].detachedFromSubscriptionId
+                next.manuallyAttached = modules[i].manuallyAttached
                 modules[i] = next
                 save()
                 result.updated = 1
             } else {
-                modules.append(m)
+                var fresh = m
+                if fresh.envGrants == nil { fresh.envGrants = [] }
+                modules.append(fresh)
                 save()
                 result.installed = 1
             }

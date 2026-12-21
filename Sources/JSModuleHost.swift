@@ -197,6 +197,7 @@ final class JSModuleHost {
                 timer = entryTimer
                 entryTimer.start(after: timeout, message: "入口超时（\(Int(timeout)) 秒）")
                 self.installBridges(ctx: ctx, queue: queue, registry: registry,
+                                    sandbox: entry == "__meta",
                                     isFinished: {
                                         lock.lock(); defer { lock.unlock() }
                                         return finished
@@ -393,6 +394,7 @@ final class JSModuleHost {
     // MARK: - 原生桥
     private func installBridges(ctx: JSContext, queue: DispatchQueue,
                                 registry: HamoHandleRegistry,
+                                sandbox: Bool = false,
                                 isFinished: @escaping () -> Bool,
                                 onFirstDownload: @escaping () -> Void) {
         let moduleId = module.id
@@ -428,6 +430,11 @@ final class JSModuleHost {
                     cb.call(withArguments: args)
                 }
                 if sync { deliver() } else { queue.async(execute: deliver) }
+            }
+            // probe 沙盒：__meta 期顶层代码只许纯计算（crypto/decode/log/sleep），
+            // 网络/文件/KV/剪贴板/弹窗一律拒绝——导入未启用前不许跑副作用
+            if sandbox, !["crypto", "decodeText", "log", "sleep"].contains(name) {
+                done("probe 沙盒禁止调用 \(name)", nil); return
             }
             switch name {
             case "http":

@@ -4,12 +4,19 @@ const base = "https://movie.douban.com/";
 const tags = ["热门", "最新", "经典", "豆瓣高分", "冷门佳片", "华语", "欧美", "韩国", "日本",
   "动作", "喜剧", "爱情", "科幻", "悬疑", "恐怖", "治愈", "动画"];
 const groups = [
-  { id: "recommended", name: "推荐" },
-  { id: "cn", name: "国产剧" },
-  { id: "us", name: "美剧" },
-  { id: "kr", name: "韩剧" },
-  { id: "movie", name: "电影", filters: [{ key: "tag", name: "标签",
-    options: tags.map((name, i) => ({ name, value: i ? name : "" })) }] }
+  { id: "recommended", name: "推荐", type: "tv", tag: "热门" },
+  { id: "movie", name: "电影", type: "movie", tag: "热门",
+    filters: [{ key: "tag", name: "标签",
+      options: tags.map((name, i) => ({ name, value: i ? name : "" })) }] },
+  { id: "cn", name: "国产剧", type: "tv", tag: "国产剧" },
+  { id: "us", name: "美剧", type: "tv", tag: "美剧" },
+  { id: "kr", name: "韩剧", type: "tv", tag: "韩剧" },
+  { id: "jp", name: "日剧", type: "tv", tag: "日剧" },
+  { id: "uk", name: "英剧", type: "tv", tag: "英剧" },
+  { id: "hk", name: "港剧", type: "tv", tag: "港剧" },
+  { id: "anime", name: "动画", type: "tv", tag: "日本动画" },
+  { id: "variety", name: "综艺", type: "tv", tag: "综艺" },
+  { id: "doc", name: "纪录片", type: "tv", tag: "纪录片" }
 ];
 
 function artwork(url) {
@@ -30,8 +37,8 @@ async function get(url, params, Referer, timeout = 9000) {
 async function category({ categoryId, page = 1, filters = {}, siteId }) {
   const group = groups.find(g => g.id === categoryId);
   const movie = categoryId === "movie";
-  const type = movie ? "movie" : "tv";
-  const tag = movie ? filters.tag || "热门" : categoryId === "recommended" ? "热门" : group?.name;
+  const type = group?.type || "tv";
+  const tag = movie ? filters.tag || "热门" : group?.tag;
   if (!group || (siteId && siteId !== "douban") || !Number.isSafeInteger(page) || page < 1 ||
       Object.keys(filters).some(key => key !== "tag" || !movie) || (movie && !tags.includes(tag)))
     throw new Error("豆瓣分类、筛选或页码无效");
@@ -79,7 +86,7 @@ async function home(params = {}) {
   result.sections = [
     { id: "movies", title: "热门电影", layout: "poster", categoryId: "movie" },
     { id: "tv", title: "热播剧集 TOP 10", layout: "ranking", categoryId: "recommended", limit: 10 },
-    ...groups.slice(1, 4).map(g => ({ id: g.id, title: g.name, layout: "poster", categoryId: g.id }))
+    ...groups.filter(g => ["cn", "us", "kr"].includes(g.id)).map(g => ({ id: g.id, title: g.name, layout: "poster", categoryId: g.id }))
   ];
   result.categories = groups.map(g => g.id === "recommended" ? { ...g, layout: "ranking" } : g);
   try {
@@ -131,7 +138,7 @@ async function detail({ itemId, ref }) {
 
 globalThis.hawk = {
   apiVersion: 3, type: "source",
-  meta: { id: "lab.douban-discover", name: "豆瓣发现", category: "video", version: "1.0.0",
+  meta: { id: "lab.douban-discover", name: "豆瓣发现", category: "video", version: "1.1.0",
     author: "Lab", homepage: base, supportSections: true, description: "热门电影预告片、热播剧集与分类浏览" },
   capabilities: ["home", "category", "detail"],
   cache: { home: { ttl: 0 } },

@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import AVFoundation
 import ImageIO
 import AetherKit
 import FSKit
@@ -236,6 +237,46 @@ struct EpisodeGridSkeleton: View {
     }
 }
 
+// 分离音轨合流（YouTube 4K 等 video-only + audio 分离）：三内核均无
+// split 接口，旧版只挂「可能无声」提示从不下传 audio。宿主伴随
+// AVPlayer 只播音轨，按视频时钟纠偏同步（漂移>1.2s seek 对齐），
+// 播放/暂停跟随；视频本身无音轨不双声。
+final class AudioCompanion: ObservableObject {
+    private var player: AVPlayer?
+    private var loadedURL: String?
+    private var lastSeek = Date.distantPast
+    func start(urlString: String, headers: [String: String], at time: Double) {
+        guard loadedURL != urlString, let url = URL(string: urlString) else { return }
+        loadedURL = urlString
+        let asset = AVURLAsset(url: url, options: headers.isEmpty ? nil :
+            ["AVURLAssetHTTPHeaderFieldsKey": headers])
+        let item = AVPlayerItem(asset: asset)
+        item.preferredForwardBufferDuration = 10
+        player = AVPlayer(playerItem: item)
+        player?.automaticallyWaitsToMinimizeStalling = true
+        if time > 1 { player?.seek(to: CMTime(seconds: time, preferredTimescale: 600)) }
+        player?.play()
+    }
+    func sync(time: Double, playing: Bool) {
+        guard let player, loadedURL != nil else { return }
+        if playing {
+            if player.rate == 0 { player.play() }
+            let cur = player.currentTime().seconds
+            if cur.isFinite, abs(cur - time) > 1.2,
+               Date().timeIntervalSince(lastSeek) > 2 {
+                lastSeek = Date()
+                player.seek(to: CMTime(seconds: time, preferredTimescale: 600),
+                            toleranceBefore: .zero, toleranceAfter: .zero)
+            }
+        } else if player.rate != 0 {
+            player.pause()
+        }
+    }
+    func stop() {
+        player?.pause(); player = nil; loadedURL = nil
+    }
+}
+
 // 悬浮返回钮：深色/海报页白箭头深玻璃底；浅色页深箭头白底+描边阴影。
 // 旧版一律白箭头 ultraThinMaterial，浅色页（订阅详情等）几乎看不见。
 struct FloatingBackButton: View {
@@ -246,7 +287,7 @@ struct FloatingBackButton: View {
     @State private var visible = true
     var body: some View {
         Button(action: action) {
-            Image(systemName: "chevron.left").font(.footnote.bold())
+            Image(systemName: "chevron.left").font(.system(size: 20, weight: .bold))
                 .foregroundStyle(onDark ? Color.white : Color.primary)
                 .frame(width: 28, height: 28)
                 .background(onDark ? Color.clear
@@ -254,6 +295,10 @@ struct FloatingBackButton: View {
                 .overlay(Circle().stroke(Color.black.opacity(onDark ? 0 : 0.12),
                                          lineWidth: 1))
                 .shadow(color: .black.opacity(onDark ? 0.8 : 0.18), radius: 3, y: 1)
+                // 真44 frame热区（contentShape负inset在overlay里扩不出父框，
+                // 真机按了没反应）；字形20居中，视觉仍28
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
         }
         .buttonStyle(PressableButtonStyle())
         .accessibilityLabel("返回")
@@ -319,7 +364,7 @@ struct FullScreenBackModifier: ViewModifier {
             // 安全区已让出状态栏，top 只留 8 与导航行对齐；旧版再加 54
             // 把钮压到卡片上被遮。zIndex 保钮恒在内容之上可点。
             FloatingBackButton { dismiss() }
-                .padding(.leading, 12).padding(.top, 8)
+                .padding(.leading, 4).padding(.top, 0)
                 .zIndex(10)
             }
         }
@@ -1507,9 +1552,9 @@ struct DetailView: View {
                     }
                     .overlay(alignment: .topLeading) {
                         if !playerFullscreen {
-                            FloatingBackButton(onDark: true, followsControls: true) { dismissDetail() }
-                                .padding(.leading, 12)
-                                .padding(.top, 32)
+                            FloatingBackButton(onDark: true) { dismissDetail() } // 黑边常驻不跟控件隐
+                                .padding(.leading, 4)
+                                .padding(.top, 30)
                                 .zIndex(20)
                         }
                     }
@@ -1987,63 +2032,63 @@ struct DetailView: View {
                     }
                 }
             }
-            ForEach(matchResults, id: \.0.id) { pair in
-                VStack(alignment: .leading, spacing: 8) {
-                    Text(pair.0.name).font(.subheadline.bold())
-                    ForEach(pair.1.prefix(6)) { found in
-                        Button {
-                            // 手动选定后自动播不再抢
-                            didAutoMatchPlay = true
-                            matchedLoadingId = pair.0.id + "|" + found.id
-                            Task {
-                                var params: [String: Any] = ["itemId": found.id, "extra": [:]]
-                                params["ref"] = found.ref?.foundation ?? [:]
-                                if let detail: DetailResult = try? await ModuleHost(module: pair.0)
-                                    .call("detail", params: params, timeout: 15),
-                                   detail.sources.contains(where: { !$0.episodes.isEmpty }) {
-                                    matchedPlayback = (pair.0, found, detail)
-                                } else {
-                                    NotificationCenter.default.post(
-                                        name: Notification.Name("MerlinToast"),
-                                        object: "该源暂无可播集数，换一个试试")
-                                }
-                                matchedLoadingId = nil
+            // 资源卡两列完整（与 TMDB/Emby/猫源同口径，不再竖排单列另一套）
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 10),
+                                GridItem(.flexible(), spacing: 10)], spacing: 10) {
+                ForEach(Array(matchResults.flatMap { pair in
+                    pair.1.prefix(6).map { (pair.0, $0) }
+                }.enumerated()), id: \.offset) { _, pair in
+                    Button {
+                        didAutoMatchPlay = true
+                        matchedLoadingId = pair.0.id + "|" + pair.1.id
+                        Task {
+                            var params: [String: Any] = ["itemId": pair.1.id, "extra": [:]]
+                            params["ref"] = pair.1.ref?.foundation ?? [:]
+                            if let detail: DetailResult = try? await ModuleHost(module: pair.0)
+                                .call("detail", params: params, timeout: 15),
+                               detail.sources.contains(where: { !$0.episodes.isEmpty }) {
+                                matchedPlayback = (pair.0, pair.1, detail)
+                            } else {
+                                NotificationCenter.default.post(
+                                    name: Notification.Name("MerlinToast"),
+                                    object: "该源暂无可播集数，换一个试试")
                             }
-                        } label: {
-                            HStack(spacing: 10) {
-                                PosterImage(urlString: found.poster, module: pair.0)
-                                    .frame(width: 44, height: 62)
-                                    .clipShape(RoundedRectangle(cornerRadius: 6))
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(found.title).lineLimit(2)
-                                    if let st = found.status, !st.isEmpty {
-                                        Text(st).font(.caption)
-                                            .foregroundStyle(.secondary).lineLimit(1)
-                                    }
-                                }
-                                Spacer()
+                            matchedLoadingId = nil
+                        }
+                    } label: {
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack {
+                                Text(pair.0.name).font(.headline.bold()).lineLimit(1)
+                                Spacer(minLength: 0)
                                 if matchedPlayback?.module.id == pair.0.id
-                                    && matchedPlayback?.item.id == found.id {
+                                    && matchedPlayback?.item.id == pair.1.id {
                                     Label("正在播放", systemImage: "waveform")
                                         .font(.caption.bold()).foregroundStyle(Theme.accent)
-                                } else if matchedLoadingId == pair.0.id + "|" + found.id {
+                                } else if matchedLoadingId == pair.0.id + "|" + pair.1.id {
                                     ProgressView().controlSize(.small)
                                 } else {
                                     Image(systemName: "play.circle.fill")
                                         .foregroundStyle(Theme.accent)
                                 }
                             }
-                        }.buttonStyle(.plain)
-                        .padding(10)
+                            Text(pair.1.title).font(.subheadline).lineLimit(2)
+                                .multilineTextAlignment(.leading)
+                            if let st = pair.1.status, !st.isEmpty {
+                                Text(st).font(.caption)
+                                    .foregroundStyle(.secondary).lineLimit(1)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(12)
                         .background(matchedPlayback?.module.id == pair.0.id
-                                    && matchedPlayback?.item.id == found.id
-                                    ? Theme.accent.opacity(0.12) : Color.clear,
-                                    in: RoundedRectangle(cornerRadius: 12))
-                        .overlay(RoundedRectangle(cornerRadius: 12).stroke(
+                                    && matchedPlayback?.item.id == pair.1.id
+                                    ? Theme.accent.opacity(0.12) : Theme.card,
+                                    in: RoundedRectangle(cornerRadius: Theme.Radius.l))
+                        .overlay(RoundedRectangle(cornerRadius: Theme.Radius.l).stroke(
                             matchedPlayback?.module.id == pair.0.id
-                                && matchedPlayback?.item.id == found.id
+                                && matchedPlayback?.item.id == pair.1.id
                                 ? Theme.accent : Color.clear, lineWidth: 1.5))
-                    }
+                    }.buttonStyle(.plain)
                 }
             }
         }
@@ -2309,8 +2354,9 @@ struct DetailView: View {
 
     // 恢复上次看到的线路/集，大播放键与选集高亮都对准它
     private func restoreSelection(_ d: DetailResult) {
-        // 关「记住进度」不定位续播集（从第1集开始），扫描兜底同样受门控
-        guard UserDefaults.standard.object(forKey: SettingsKey.rememberProgress) as? Bool ?? true
+        // 关「记住进度」不自动定位；但显式点继续观看（resumeKey）不受门控
+        guard resumeKey != nil
+            || (UserDefaults.standard.object(forKey: SettingsKey.rememberProgress) as? Bool ?? true)
         else { return }
         // 先认历史 progressKey（最近观看那集）；对不上扫落盘进度，
         // 按集号从大到小（最近看到的集）定位，不按秒数抢位——
@@ -2345,10 +2391,10 @@ struct DetailView: View {
                 if key == resumeKey { seedResume(d, si: si, ei: ei) }
                 return
             }
-            // 线路 id 也变了：按集名全线路找
+            // 线路 id 也变了：按集名全线路找（集 id 通用序号不跨线路认，防错集种子）
             for (si, src) in d.sources.enumerated() {
                 if let ei = src.episodes.firstIndex(
-                    where: { $0.id == parts[3] || $0.name == parts[4] }) {
+                    where: { $0.name == parts[4] }) {
                     sourceIndex = si; episodeIndex = ei
                     if key == resumeKey { seedResume(d, si: si, ei: ei) }
                     return
@@ -2456,6 +2502,7 @@ struct PlayerPage: View {
     }
     @State private var danmakuPlaying = true
     @StateObject private var danmaku = DanmakuController()
+    @StateObject private var audioCompanion = AudioCompanion()
     @State private var showDanmakuPanel = false
     @ObservedObject private var watchlist = WatchlistStore.shared
     // 全屏喜欢与详情收藏同一份：同 module+item 切换，详情钮同步亮灭
@@ -2666,6 +2713,7 @@ struct PlayerPage: View {
             if !shown { OrientationResolver.exitPlayer() }
         }
         .onDisappear {
+            audioCompanion.stop()
             // 离开详情时若还挂着全屏态，宿主外框与方向一起复位，防回来是全屏框/横屏
             if showFullscreen {
                 onFullscreenChange?(false)
@@ -2708,10 +2756,10 @@ struct PlayerPage: View {
                 // 分离音轨三内核都提示（旧版只挂原生，默认 Aether/FS 无声无提示）
                 if resolved?.audio != nil {
                     VStack {
-                        Text("分离音轨未合流，可能无声")
+                        Text("分离音轨已合流")
                             .font(.caption.bold()).foregroundStyle(.white)
                             .padding(.horizontal, 10).padding(.vertical, 5)
-                            .background(.orange.opacity(0.9), in: Capsule())
+                            .background(.green.opacity(0.85), in: Capsule())
                         Spacer()
                     }
                     .padding(.top, inline ? 44 : 16)
@@ -2792,6 +2840,26 @@ struct PlayerPage: View {
                     danmaku.prepare(title: detail.title, episodeIndex: epNum - 1,
                                     isLive: isLiveStream, providedURL: resolved?.danmaku,
                                     identity: progressKey)
+                }
+                .task(id: (resolved?.audio?.url ?? "") + "|" + (currentURL?.absoluteString ?? "")) {
+                    // 分离音轨伴随合流：起播即挂音轨，时钟纠偏在 onChange
+                    if let audio = resolved?.audio, currentURL != nil {
+                        audioCompanion.start(urlString: audio.url,
+                                             headers: audio.headers ?? currentHeaders,
+                                             at: aetherStartAt)
+                    } else {
+                        audioCompanion.stop()
+                    }
+                }
+                .onChange(of: aetherTime) { _, t in
+                    if resolved?.audio != nil {
+                        audioCompanion.sync(time: t, playing: danmakuPlaying)
+                    }
+                }
+                .onChange(of: danmakuPlaying) { _, playing in
+                    if resolved?.audio != nil {
+                        audioCompanion.sync(time: aetherTime, playing: playing)
+                    }
                 }
                 .task(id: (currentURL?.absoluteString ?? "") + (autoRouteEligible ? "|probe" : "")) {
                     guard !isLiveStream, resolved?.audio == nil, autoRouteEligible, let url = currentURL else { return }

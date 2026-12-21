@@ -94,7 +94,13 @@ struct MediaLibraryView: View {
         }
     }
     private func matches(_ name: String) -> Bool {
-        searchText.isEmpty || name.localizedCaseInsensitiveContains(searchText)
+        let q = searchText.trimmingCharacters(in: .whitespaces)
+        return q.isEmpty || name.localizedCaseInsensitiveContains(q)
+    }
+    // 模块搜索面：名字+id+订阅名（英文名模块搜中文订阅名也能中）
+    private func matchesModule(_ m: JSModule) -> Bool {
+        matches(m.name) || matches(m.id)
+            || matches(m.subscriptionName ?? "")
     }
 
     var body: some View {
@@ -198,17 +204,31 @@ struct MediaLibraryView: View {
                     // 搜索时直达源：订阅文件夹里的模块也按名搜（旧版只搜
                     // 文件夹名+散装模块，源在订阅里永远搜不到）
                     if !searchText.trimmingCharacters(in: .whitespaces).isEmpty {
-                        ForEach(store.modules.filter {
-                            store.isModuleEnabled($0) && matches($0.name)
-                        }) { module in
-                            NavigationLink {
-                                ModuleHomeView(module: module)
-                            } label: {
-                                MediaGridCell(title: module.name) {
-                                    ModuleIconView(module: module, size: 48)
+                        // 停用的也显（灰+已停用），不许搜不到没线索（优酷案）；
+                        // 点停用只提示去开启，不进模块不播放
+                        ForEach(store.modules.filter { matchesModule($0) }) { module in
+                            if store.isModuleEnabled(module) {
+                                NavigationLink {
+                                    ModuleHomeView(module: module)
+                                } label: {
+                                    MediaGridCell(title: module.name) {
+                                        ModuleIconView(module: module, size: 48)
+                                    }
                                 }
+                                .buttonStyle(.plain)
+                            } else {
+                                Button {
+                                    NotificationCenter.default.post(
+                                        name: Notification.Name("MerlinToast"),
+                                        object: "「\(module.name)」已停用，去点播源里开启")
+                                } label: {
+                                    MediaGridCell(title: module.name + " · 已停用") {
+                                        ModuleIconView(module: module, size: 48)
+                                            .grayscale(1).opacity(0.45)
+                                    }
+                                }
+                                .buttonStyle(.plain)
                             }
-                            .buttonStyle(.plain)
                         }
                     }
                     // 单个 JS 模块大图标

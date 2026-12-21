@@ -247,8 +247,8 @@ struct ContinueWatchingView: View {
                                                    item: EmbyItem(Id: iid, Name: e.title,
                                                                   type: { if case .string(let t)? = e.itemRef { return t }; return nil }()))
                                 } else if let mid = e.moduleId, let iid = e.itemId,
-                                   let m = store.modules.first(where: { $0.id == mid }) {
-                                    DetailView(module: m, item: { var it = Item(id: iid, title: e.title, poster: e.poster); it.ref = e.itemRef; return it }(), resumeKey: e.progressKey, resumeSeconds: historyStore.progressSeconds(e) ?? 0)
+                                   let m = store.modules.first(where: { $0.id == mid }), store.isModuleEnabled(m) {
+                                    DetailView(module: m, item: { var it = Item(id: iid, title: e.title, poster: e.poster); it.ref = e.itemRef; return it }(), resumeKey: e.progressKey, resumeSeconds: historyStore.exactProgressSeconds(e))
                                 } else {
                                     Text("旧记录无来源，重新播放一次即可续播").foregroundStyle(.secondary)
                                 }
@@ -298,10 +298,7 @@ struct DiscoverSourcePicker: View {
     @Binding var showTMDBKeyHint: Bool
     @Binding var showDoubanDisabledHint: Bool
     var onReselectTMDB: (() -> Void)? = nil
-    private var tmdbKey: String {
-        (SecureStore.get(SettingsKey.tmdbKey) ?? "")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-    }
+    private var tmdbKey: String { SecureStore.tmdbKey }
     private var doubanAvailable: Bool {
         guard let m = store.modules.first(where: { $0.id == "lab.douban-discover" })
         else { return false }
@@ -363,7 +360,7 @@ struct DiscoverSourcePicker: View {
 struct TMDBHomeView: View {
     @EnvironmentObject var store: ModuleStore
     @AppStorage("discover.source") private var discoverSource = "douban"
-    private var tmdbKey: String { SecureStore.get(SettingsKey.tmdbKey) ?? "" }
+    private var tmdbKey: String { SecureStore.tmdbKey }
     private var doubanAvailable: Bool {
         guard let m = store.modules.first(where: { $0.id == "lab.douban-discover" })
         else { return false }
@@ -657,7 +654,7 @@ struct TMDBGridView: View {
     let path: String
     // 分类页顶部常显双胶囊（放筛选上面），与首页同位
     var topHeader: AnyView? = nil
-    private var tmdbKey: String { SecureStore.get(SettingsKey.tmdbKey) ?? "" }
+    private var tmdbKey: String { SecureStore.tmdbKey }
     @State private var items: [TMDBItem] = []
     @State private var page = 0
     @State private var loading = false
@@ -1110,7 +1107,7 @@ struct TMDBCastAvatar: View {
     }
     private func load() async {
         if let hit = Self.cache[name] { profilePath = hit; return }
-        let key = SecureStore.get(SettingsKey.tmdbKey) ?? ""
+        let key = SecureStore.tmdbKey
         guard !key.isEmpty else { return }
         var comps = URLComponents(string: "https://api.themoviedb.org/3/search/person")!
         comps.queryItems = [URLQueryItem(name: "api_key", value: key),
@@ -1129,7 +1126,9 @@ struct TMDBCastAvatar: View {
 }
 
 
-// 横排资源卡紧凑：一屏两个完整（390宽：172*2+间距10+边距32=386）
+// 横排资源卡紧凑：一屏两个完整。卡宽按屏宽动态算：
+// 外宽=(屏宽-40边距-10间距)/2，390宽外宽170两卡+间距=350=内容宽不裁边
+// （旧版写死172、注释按边距32算错，第二张裁4pt）
 struct HorizontalResourceCard: View {
     let bucket: String
     let title: String
@@ -1158,7 +1157,8 @@ struct HorizontalResourceCard: View {
                     .lineLimit(1).truncationMode(.middle)
             }
         }
-        .frame(width: 148, alignment: .leading)
+        .frame(width: max(120, (UIScreen.main.bounds.width - 50) / 2 - 24),
+               alignment: .leading)
         .padding(12)
         .background(isPlaying ? Theme.accent.opacity(0.12) : Theme.card,
                     in: RoundedRectangle(cornerRadius: Theme.Radius.l))
@@ -1257,7 +1257,8 @@ struct DetailResourceCard: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-        .frame(width: 148, alignment: .leading)
+        .frame(width: max(120, (UIScreen.main.bounds.width - 50) / 2 - 20),
+               alignment: .leading)
         .padding(10)
         .background(Theme.card, in: RoundedRectangle(cornerRadius: Theme.Radius.l))
     }
@@ -1459,7 +1460,7 @@ struct TMDBDetailView: View {
     // 用户手动选过集/季（未起播时只定位）：不再触发自动播逻辑抢播
     @State private var manualEpisodePick = false
     @State private var matchTask: Task<Void, Never>? = nil
-    private var tmdbKey: String { SecureStore.get(SettingsKey.tmdbKey) ?? "" }
+    private var tmdbKey: String { SecureStore.tmdbKey }
     // 切季/首载集数加载期：selectedEpisode 已清、episodes 未到，
     // 资源区只显骨架，不按未选集展开全部集数刷屏
     private var episodesLoading: Bool { item.isTV && !episodesLoaded }
@@ -1691,9 +1692,9 @@ struct TMDBDetailView: View {
             }
             .overlay(alignment: .topLeading) {
                 if !playerFullscreen {
-                    FloatingBackButton(onDark: true, followsControls: true) { dismissDetail() }
-                        .padding(.leading, 12)
-                        .padding(.top, 32)
+                    FloatingBackButton(onDark: true) { dismissDetail() } // 黑边常驻不跟控件隐
+                        .padding(.leading, 4)
+                        .padding(.top, 30)
                         .zIndex(20)
                 }
             }
@@ -2431,7 +2432,7 @@ struct WatchlistView: View {
                                     }
                                 }
                                 .listRowBackground(Color.clear)
-                            } else if let module = store.modules.first(where: { $0.id == entry.moduleId }) {
+                            } else if let module = store.modules.first(where: { $0.id == entry.moduleId }), store.isModuleEnabled(module) {
                                 NavigationLink { DetailView(module: module, item: entry.item) } label: {
                                     HStack(spacing: 12) {
                                         PosterImage(urlString: entry.item.poster, module: module)
@@ -3307,8 +3308,8 @@ struct SettingsView: View {
                 if show("tmdb 数据源 海报 key") {
                     Section("数据源") {
                         MaskedField("TMDB API Key（首页海报必填）", text: $tmdbKey)
-                            .onAppear { tmdbKey = SecureStore.get(SettingsKey.tmdbKey) ?? "" }
-                            .onChange(of: tmdbKey) { SecureStore.set($0, forKey: SettingsKey.tmdbKey) }
+                            .onAppear { tmdbKey = SecureStore.tmdbKey }
+                            .onChange(of: tmdbKey) { SecureStore.set($0.trimmingCharacters(in: .whitespacesAndNewlines), forKey: SettingsKey.tmdbKey) }
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                     }
@@ -3894,9 +3895,9 @@ struct EmbyDetailView: View {
             }
             .overlay(alignment: .topLeading) {
                 if !playerFullscreen {
-                    FloatingBackButton(onDark: true, followsControls: true) { dismissDetail() }
-                        .padding(.leading, 12)
-                        .padding(.top, 32)
+                    FloatingBackButton(onDark: true) { dismissDetail() } // 黑边常驻不跟控件隐
+                        .padding(.leading, 4)
+                        .padding(.top, 30)
                         .zIndex(20)
                 }
             }
@@ -4597,8 +4598,8 @@ struct DirectPlayerPage: View {
             // 内嵌小窗由详情悬浮返回负责只留一个，全屏时本钮退回小窗
             if !inlineWindow && !showFullscreen {
                 FloatingBackButton(onDark: true) { closeDirectPlayer() }
-                    .padding(.leading, 12)
-                    .padding(.top, 54)
+                    .padding(.leading, 4)
+                    .padding(.top, 46)
                     .zIndex(50)
             }
         }

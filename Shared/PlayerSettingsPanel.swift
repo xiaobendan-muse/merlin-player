@@ -1035,7 +1035,7 @@ struct FullscreenPlayerChrome<AirPlay: View, Progress: View>: View {
             HStack(spacing: 14) {
                 iconButton(closeAsBack ? "chevron.left" : "xmark", label: closeAsBack ? "返回" : "关闭", action: onClose)
                 if PlayerPrefs.buttonVisible("airplay") {
-                    airPlay().frame(width: 36, height: 36)
+                    airPlay().frame(width: 28, height: 28)
                 }
                 if PlayerPrefs.buttonVisible("rotate") {
                     iconButton("rotate.right", label: "切竖屏", action: onRotate)
@@ -1082,11 +1082,11 @@ struct FullscreenPlayerChrome<AirPlay: View, Progress: View>: View {
             if let onDanmaku, PlayerPrefs.buttonVisible("danmaku") {
                 Button { onInteract(); onDanmaku() } label: {
                     Text("D").font(.footnote.bold()).foregroundStyle(.white)
-                        .frame(width: 22, height: 22)
-                        .overlay(Circle().stroke(.white, lineWidth: 1.4))
-                        .frame(width: 36, height: 36)
+                        .frame(width: 20, height: 20)
+                        .overlay(RoundedRectangle(cornerRadius: 5).stroke(.white, lineWidth: 1.4))
+                        .frame(width: 28, height: 28)
                         .shadow(color: .black.opacity(0.8), radius: 2, y: 1)
-                        .contentShape(Rectangle())
+                        .contentShape(Rectangle().inset(by: -8))
                 }
                 .accessibilityLabel("弹幕")
             }
@@ -1103,10 +1103,10 @@ struct FullscreenPlayerChrome<AirPlay: View, Progress: View>: View {
                 }
                 Button { onInteract(); onPlayPause() } label: {
                     Image(systemName: playing ? "pause.fill" : "play.fill")
-                        .font(.title3).foregroundStyle(.white)
-                        .frame(width: 40, height: 40)
+                        .font(.system(size: 20)).foregroundStyle(.white)
+                        .frame(width: 28, height: 28)
                         .shadow(color: .black.opacity(0.8), radius: 2, y: 1)
-                        .contentShape(Rectangle())
+                        .contentShape(Rectangle().inset(by: -8))
                 }
                 .accessibilityLabel(playing ? "暂停" : "播放")
                 if let onNext, !isLive {
@@ -1128,11 +1128,11 @@ struct FullscreenPlayerChrome<AirPlay: View, Progress: View>: View {
                             action: @escaping () -> Void) -> some View {
         Button { onInteract(); action() } label: {
             Image(systemName: icon)
-                .font(.system(size: 19, weight: .regular))
+                .font(.system(size: 20, weight: .regular))
                 .foregroundStyle(.white)
-                .frame(width: 36, height: 36)
+                .frame(width: 28, height: 28)
                 .shadow(color: .black.opacity(0.8), radius: 2, y: 1)
-                .contentShape(Rectangle())
+                .contentShape(Rectangle().inset(by: -8))
         }
         .accessibilityLabel(label)
     }

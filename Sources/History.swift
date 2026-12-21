@@ -52,19 +52,24 @@ final class HistoryStore: ObservableObject {
     }
     static func normTitle(_ t: String) -> String {
         var v = t.lowercased()
-        for sep in ["·第", " 第", "·ep", " ep"] {
+        // 季号进归一键（第1/2季不误合并），集号段整段剥（纯数字集名也合并）
+        var season = ""
+        if let r = v.range(of: #"第(\d{1,2})季"#, options: .regularExpression) {
+            season = "s" + v[r].filter { $0.isNumber }
+        }
+        if let r = v.range(of: "·") { v = String(v[..<r.lowerBound]) }
+        for sep in ["第", " ep"] {
             if let r = v.range(of: sep) { v = String(v[..<r.lowerBound]) }
         }
-        return v.components(separatedBy: CharacterSet.alphanumerics.inverted).joined()
+        return v.components(separatedBy: CharacterSet.alphanumerics.inverted).joined() + season
     }
-    /// 存量同片多条合并显示：取进度最大（最新看到处），同进度取最近日期
+    /// 存量同片多条合并显示：取最近看的一条（重看/新集不被旧大进度盖）
     var mergedEntries: [HistoryEntry] {
         var best: [String: HistoryEntry] = [:]
         for e in entries {
             let k = Self.normTitle(e.title)
             if let cur = best[k] {
-                let a = progressSeconds(e) ?? 0, b = progressSeconds(cur) ?? 0
-                if a > b || (a == b && e.date > cur.date) { best[k] = e }
+                if e.date > cur.date { best[k] = e }
             } else { best[k] = e }
         }
         return best.values.sorted { $0.date > $1.date }
@@ -85,6 +90,13 @@ final class HistoryStore: ObservableObject {
             return min(1, Double(s) / Double(d))
         }
         return nil
+    }
+    /// 续播种子只认 progressKey 精确命中，前缀候选秒数不许种子到别的集
+    func exactProgressSeconds(_ e: HistoryEntry) -> Int {
+        guard let k = e.progressKey,
+              let dict = UserDefaults.standard.dictionary(forKey: SettingsKey.progress)
+                as? [String: Int] else { return 0 }
+        return dict[k] ?? 0
     }
     func progressSeconds(_ e: HistoryEntry) -> Int? {
         guard let dict = UserDefaults.standard.dictionary(forKey: SettingsKey.progress) as? [String: Int]
@@ -153,8 +165,8 @@ struct HistoryView: View {
                                                   type: { if case .string(let t)? = e.itemRef { return t }; return nil }()))
                 } label: { row(e) }
             } else if let mid = e.moduleId, let iid = e.itemId,
-               let m = modules.modules.first(where: { $0.id == mid }) {
-                NavigationLink { DetailView(module: m, item: { var it = Item(id: iid, title: e.title, poster: e.poster); it.ref = e.itemRef; return it }(), resumeKey: e.progressKey, resumeSeconds: store.progressSeconds(e) ?? 0) } label: { row(e) }
+               let m = modules.modules.first(where: { $0.id == mid }), modules.isModuleEnabled(m) {
+                NavigationLink { DetailView(module: m, item: { var it = Item(id: iid, title: e.title, poster: e.poster); it.ref = e.itemRef; return it }(), resumeKey: e.progressKey, resumeSeconds: store.exactProgressSeconds(e)) } label: { row(e) }
             } else { row(e) }
             }
             .onDelete { offsets in

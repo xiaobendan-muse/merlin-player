@@ -32,6 +32,11 @@ enum SecureStore {
         }
     }
 
+    /// TMDB Key 全链统一 trim（存取/判空/请求同口径，2号打回）
+    static var tmdbKey: String {
+        (get(SettingsKey.tmdbKey) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
     static func remove(_ key: String) {
         UserDefaults.standard.removeObject(forKey: key)
         keychainDelete(key)
