@@ -1614,7 +1614,7 @@ struct DetailView: View {
                            height: playerFullscreen
                                ? containerSize.height
                                : containerSize.width * 9 / 16)
-                    .clipped()
+                    // 不 clipped：顶栏投屏/弹幕 offset 进黑顶带与返回平齐，裁了看不见点不到
                     .background(Color.black)
             )
         }
@@ -1630,7 +1630,7 @@ struct DetailView: View {
                            height: playerFullscreen
                                ? containerSize.height
                                : containerSize.width * 9 / 16)
-                    .clipped()
+                    // 不 clipped：顶栏投屏/弹幕 offset 进黑顶带与返回平齐，裁了看不见点不到
                     .background(Color.black)
             )
         }
@@ -2526,7 +2526,7 @@ struct PlayerPage: View {
                     .frame(width: geo.size.width,
                            height: (showFullscreen || isLandscape)
                                ? geo.size.height : geo.size.width * 9 / 16)
-                    .clipped()
+                    // 不 clipped：顶栏投屏/弹幕 offset 进黑顶带与返回平齐，裁了看不见点不到
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
                         if let variants = resolved?.variants, variants.count > 1 {

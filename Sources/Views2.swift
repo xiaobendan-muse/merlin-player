@@ -1637,7 +1637,7 @@ struct TMDBDetailView: View {
                        episode: play.episode, sourceItem: play.item, inlineEmbedded: true,
                        onFullscreenChange: { playerFullscreen = $0 })
                 .id("tmdb|" + play.module.id + "|" + play.detail.id + "|" + play.source.id + "|" + play.episode.id)
-                .clipped()
+                // 不 clipped：顶栏投屏/弹幕 offset 进黑顶带与返回平齐，裁了看不见点不到
                 .background(Color.black)
         } else if let em = inlineEmbyPlayback {
             EmbyDirectPlayView(server: em.server, item: em.item,
@@ -1646,7 +1646,7 @@ struct TMDBDetailView: View {
                                inlineEmbedded: true,
                                onFullscreenChange: { playerFullscreen = $0 })
                 .id("tmdb-emby|" + em.server.id + "|" + em.item.Id + "|\(selectedSeason)|\(selectedEpisode?.episode_number ?? 0)")
-                .clipped()
+                // 不 clipped：顶栏投屏/弹幕 offset 进黑顶带与返回平齐，裁了看不见点不到
                 .background(Color.black)
         } else {
             UnifiedDetailWindow(
