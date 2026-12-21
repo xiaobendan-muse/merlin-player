@@ -3752,7 +3752,7 @@ struct EmbyDetailView: View {
                        mediaSourceId: selectedVariantId
                            ?? (variantsForId == ep.Id ? sortedVariants.first?.id : nil))
                 .id("emby-inline|" + ep.Id + "|" + (selectedVariantId ?? "default"))
-                .clipped()
+                // 不 clipped：投屏/弹幕 offset 进黑顶带，裁了看不见点不到（4号）
                 .background(Color.black)
         } else {
             UnifiedDetailWindow(
@@ -4423,7 +4423,7 @@ struct DirectPlayerPage: View {
         }
         .frame(maxWidth: .infinity,
                maxHeight: inlineWindow ? UIScreen.main.bounds.width * 9 / 16 : .infinity)
-        .clipped()
+        // 不 clipped：同上，顶栏按钮 offset 出窗外不许被裁
         .animation(Theme.Motion.drawer, value: showDanmakuPanel)
         .navigationTitle(activeTitle)
         .navigationBarTitleDisplayMode(.inline)

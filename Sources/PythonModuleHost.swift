@@ -172,7 +172,8 @@ final class PythonModuleHost {
         for key in ["woniu_cookie", "quark_cookie", "pan115_cookie",
                     "baidu_cookie", "uc_cookie", "ali_cookie"]
         where out[key] == nil && (module.code.contains("\"\(key)\"")
-            || module.code.contains("'\(key)'")) {
+            || module.code.contains("'\(key)'")
+            || module.code.contains(".\(key)")) {
             let base = String(key.dropLast(7))
             if let v = SecureStore.get("env.custom.\(key)")
                 ?? SecureStore.get("cookie.\(base)"), !v.isEmpty {

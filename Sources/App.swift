@@ -2338,14 +2338,18 @@ struct DetailView: View {
                let ei = d.sources[si].episodes.firstIndex(
                    where: { $0.id == parts[3] || $0.name == parts[4] }) {
                 sourceIndex = si; episodeIndex = ei
-                seedResume(d, si: si, ei: ei); return
+                // 种子只认继续观看那条 key，扫描兜底命中的别的集不许
+                // 被 resumeSeconds 污染落盘（4号：续播种子污染）
+                if key == resumeKey { seedResume(d, si: si, ei: ei) }
+                return
             }
             // 线路 id 也变了：按集名全线路找
             for (si, src) in d.sources.enumerated() {
                 if let ei = src.episodes.firstIndex(
                     where: { $0.id == parts[3] || $0.name == parts[4] }) {
                     sourceIndex = si; episodeIndex = ei
-                    seedResume(d, si: si, ei: ei); return
+                    if key == resumeKey { seedResume(d, si: si, ei: ei) }
+                    return
                 }
             }
         }

@@ -227,7 +227,8 @@ final class JSModuleHost {
                     for k in ["woniu_cookie", "quark_cookie", "pan115_cookie",
                               "baidu_cookie", "uc_cookie", "ali_cookie"]
                     where (module.code.contains("\"" + k + "\"")
-                           || module.code.contains("'" + k + "'"))
+                           || module.code.contains("'" + k + "'")
+                           || module.code.contains("." + k))
                         && !derivedPaths.contains("custom." + k) {
                         derivedPaths.append("custom." + k)
                     }

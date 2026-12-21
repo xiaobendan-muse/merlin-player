@@ -86,7 +86,7 @@ struct MediaLibraryView: View {
     private var standaloneModules: [JSModule] {
         let order = UserDefaults.standard.stringArray(forKey: "media.modOrder") ?? []
         return store.modules.filter { m in
-            guard m.isEnabled else { return false }
+            guard store.isModuleEnabled(m) else { return false }
             guard let sid = m.subscriptionId else { return true }
             return !store.subscriptions.contains { $0.id == sid }
         }.sorted {
@@ -171,7 +171,7 @@ struct MediaLibraryView: View {
                             SubscriptionModulesGridView(subscription: sub)
                         } label: {
                             MediaGridCell(title: sub.name) {
-                                let mods = Array(store.modules(in: sub).filter { $0.isEnabled }.prefix(9))
+                                let mods = Array(store.modules(in: sub).filter { store.isModuleEnabled($0) }.prefix(9))
                                 LazyVGrid(columns: Array(repeating: GridItem(.fixed(16), spacing: 3), count: 3),
                                           spacing: 3) {
                                     ForEach(mods) { m in
@@ -194,7 +194,7 @@ struct MediaLibraryView: View {
                     // 文件夹名+散装模块，源在订阅里永远搜不到）
                     if !searchText.trimmingCharacters(in: .whitespaces).isEmpty {
                         ForEach(store.modules.filter {
-                            $0.isEnabled && matches($0.name)
+                            store.isModuleEnabled($0) && matches($0.name)
                         }) { module in
                             NavigationLink {
                                 ModuleHomeView(module: module)
@@ -286,7 +286,7 @@ struct SubscriptionModulesGridView: View {
     @State private var searchText = ""
 
     private var modules: [JSModule] {
-        store.modules(in: subscription).filter { $0.isEnabled }
+        store.modules(in: subscription).filter { store.isModuleEnabled($0) }
             .filter { searchText.isEmpty || $0.name.localizedCaseInsensitiveContains(searchText) }
     }
 

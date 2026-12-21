@@ -370,9 +370,15 @@ final class ModuleStore: ObservableObject {
         if ok, subscriptions[i].lastError?.contains("失败") ?? false {
             subscriptions[i].probeOK = nil
             subscriptions[i].probeError = subscriptions[i].lastError
+        } else if !ok, subscriptions[i].probeOK == true,
+                  (subscriptions[i].probeFailCount ?? 0) + 1 < 2 {
+            // 健康跳变收口：单次探活失败不把绿直接打红，连续2次才标红
+            subscriptions[i].probeFailCount = (subscriptions[i].probeFailCount ?? 0) + 1
+            subscriptions[i].probeError = error
         } else {
             subscriptions[i].probeOK = ok
             subscriptions[i].probeError = error
+            subscriptions[i].probeFailCount = ok ? 0 : (subscriptions[i].probeFailCount ?? 0) + 1
         }
         if ok {
             subscriptions[i].probeDNSFailCount = 0
