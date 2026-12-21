@@ -4558,7 +4558,7 @@ struct DirectPlayerPage: View {
                 .allowsHitTesting(false)
             }
             // 弹幕宿主层：三内核共用一份渲染+面板，切内核不丢不重下
-            if validURL != nil {
+            if validURL != nil && terminalError == nil {
                 DanmakuOverlay(controller: danmaku, currentTime: aetherTime, isPlaying: danmakuPlaying)
                     .ignoresSafeArea()
             }
@@ -4596,7 +4596,7 @@ struct DirectPlayerPage: View {
                     .background(.ultraThinMaterial, in: Capsule())
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(Color.black.opacity(0.88))
+                .background(Color.black)
             }
         }
         .overlay(alignment: .topLeading) {

@@ -2490,6 +2490,7 @@ struct PlayerPage: View {
     @State private var subtitleCues: [(start: Double, end: Double, text: String)] = []
     @State private var subtitleCueKey = ""
     @Environment(\.dismiss) private var dismissPage
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     // 横屏（iPhone 高度 compact）：播放窗铺满全屏，不被下方选集区挤成小窗
     private var isLandscape: Bool { verticalSizeClass == .compact }
@@ -2718,6 +2719,16 @@ struct PlayerPage: View {
             OrientationResolver.setFullscreenCover(shown)
             if !shown { OrientationResolver.exitPlayer() }
         }
+        .onChange(of: scenePhase) { _, phase in
+            // 回前台黑屏/连不上 CDN(-11828)：自动现铸重连续原位，不停失败层
+            if phase == .active, terminalError != nil || error != nil {
+                terminalError = nil; error = nil
+                triedSourceIds = []; triedVariantIdx = []
+                fsFailedURL = nil; nativeFallbackURL = nil; aetherFailedURL = nil
+                kernel = "auto"; kernelManuallySet = false
+                Task { await resolve(forceFresh: true) }
+            }
+        }
         .onDisappear {
             audioCompanion.stop()
             // 离开详情时若还挂着全屏态，宿主外框与方向一起复位，防回来是全屏框/横屏
@@ -2760,7 +2771,7 @@ struct PlayerPage: View {
                 Color.black.ignoresSafeArea(edges: inline ? [] : .all)
                 kernelBranch(inline: inline)
                 // 分离音轨三内核都提示（旧版只挂原生，默认 Aether/FS 无声无提示）
-                if resolved?.audio != nil {
+                if resolved?.audio != nil && terminalError == nil {
                     VStack {
                         Text("分离音轨已合流")
                             .font(.caption.bold()).foregroundStyle(.white)
@@ -2773,7 +2784,7 @@ struct PlayerPage: View {
                 }
                 subtitleOverlay
                 // 弹幕宿主层：三内核共用一份渲染+面板，切内核不丢不重下
-                if currentURL != nil {
+                if currentURL != nil && terminalError == nil {
                     DanmakuOverlay(controller: danmaku, currentTime: aetherTime, isPlaying: danmakuPlaying)
                         .ignoresSafeArea(edges: inline ? [] : .all)
                 }
@@ -2815,7 +2826,7 @@ struct PlayerPage: View {
                         .background(.ultraThinMaterial, in: Capsule())
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(Color.black.opacity(0.88))
+                    .background(Color.black) // 失败只一层：不透明盖住内核失败UI/诊断重叠
                 }
             }
                 .animation(Theme.Motion.drawer, value: showDanmakuPanel)
