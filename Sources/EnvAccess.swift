@@ -221,7 +221,7 @@ enum EnvAccess {
                             }
                             out.append(chars[i]); i += 1
                         }
-                        out.append(")+")
+                        out.append(contentsOf: ")+")
                         i += 1  // 跳过 }
                         continue
                     }
