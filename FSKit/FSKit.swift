@@ -715,7 +715,7 @@ private struct FSPlayerTrialView: View {
                         .foregroundStyle(.white).lineLimit(1).fixedSize()
                 }
                 // 全详情页统一（原生/Aether/FS）：弹幕左投屏右、小尺寸、
-                // offset-33 进黑顶带（下移6mm后与原生同位，坐标见 RexOverlay）
+                // offset-24 进黑顶带（再下移3mm与返回同高、与原生同位，坐标见 RexOverlay）
                 if onOpenDanmakuPanel != nil || onToggleDanmaku != nil {
                     Button {
                         pokeControls()
@@ -728,7 +728,7 @@ private struct FSPlayerTrialView: View {
                             .contentShape(Rectangle().inset(by: -13))
                     }
                     .accessibilityLabel("弹幕")
-                    .offset(y: -33)
+                    .offset(y: -24)
                 }
                 Button {
                     // FS 是 FFmpeg 本地渲染，无外部播放：点 AirPlay 切原生再投，不假装能投
@@ -744,7 +744,7 @@ private struct FSPlayerTrialView: View {
                         .contentShape(Rectangle().inset(by: -12))
                 }
                 .accessibilityLabel("AirPlay 投屏（切原生）")
-                .offset(y: -33)
+                .offset(y: -24)
             // 设置只留底栏 … 一个入口，顶栏齿轮已撤（重复）
             }
             .frame(width: geo.size.width, height: 44)

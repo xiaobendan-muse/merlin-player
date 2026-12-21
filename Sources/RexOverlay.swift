@@ -144,10 +144,10 @@ struct RexOverlay: View {
                 // 坐标证据（2026-12-21 真机图1290x2796@3x实量）：返回字形
                 // y38-76px中心19.0pt，弹幕/投屏y15-100px中心19.2pt，本已平齐
                 // 但顶边仅5pt顶进状态栏与电量重叠。按令下移6mm≈18pt：
-                // offset-51→-33，中心19.2→37.2pt、顶边5→23pt，离开状态栏；
-                // 弹幕左投屏右。注：下移后中心低于返回18pt，非严格同高。
-                .offset(y: -33)
-                airPlayButton.offset(y: -33)
+                // offset-51→-33→-24（再下移3mm≈9pt），中心约46.2pt；
+                // 返回 padding.top 5→32 中心同约46pt，三核与返回同高。
+                .offset(y: -24)
+                airPlayButton.offset(y: -24)
             // 设置只留底栏 … 一个入口，顶栏齿轮已撤（重复）
             }
             // 与 Aether/FS 逐字同构：HStack 44 高居中，同位由构造保证

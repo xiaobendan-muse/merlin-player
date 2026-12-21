@@ -1050,7 +1050,7 @@ struct CatDetailView: View {
                 if !playerFullscreen {
                     FloatingBackButton(onDark: true, followsControls: true) { dismissDetail() }
                         .padding(.leading, 12)
-                        .padding(.top, 5)
+                        .padding(.top, 32)
                         .zIndex(20)
                 }
             }
