@@ -2249,16 +2249,25 @@ struct DetailView: View {
 
     // 恢复上次看到的线路/集，大播放键与选集高亮都对准它
     private func restoreSelection(_ d: DetailResult) {
-        // 先认历史 progressKey；对不上（源站 id/集名变了）扫落盘进度
-        // 同剧前缀取进度最大的一条定位续播集，不默认第1集从0播
+        // 关「记住进度」不定位续播集（从第1集开始），扫描兜底同样受门控
+        guard UserDefaults.standard.object(forKey: SettingsKey.rememberProgress) as? Bool ?? true
+        else { return }
+        // 先认历史 progressKey（最近观看那集）；对不上扫落盘进度，
+        // 按集号从大到小（最近看到的集）定位，不按秒数抢位——
+        // 第1集看3000秒、第10集刚看100秒应回第10集
         let dict = UserDefaults.standard.dictionary(forKey: SettingsKey.progress)
             as? [String: Int] ?? [:]
         var keys: [String] = []
         if let entry = HistoryStore.shared.entries.first(
             where: { $0.id == "\(module.id)|\(d.id)" }),
            let key = entry.progressKey { keys.append(key) }
+        func epNum(_ key: String) -> Int {
+            let name = key.split(separator: "|").last.map(String.init) ?? ""
+            let digits = name.filter { $0.isNumber }
+            return Int(digits) ?? 0
+        }
         keys += dict.filter { $0.key.hasPrefix("\(module.id)|\(d.id)|") && $0.value > 5 }
-            .sorted { $0.value > $1.value }.map(\.key)
+            .sorted { epNum($0.key) > epNum($1.key) }.map(\.key)
         for key in keys {
             let parts = key.split(separator: "|", maxSplits: 4).map(String.init)
             guard parts.count == 5 else { continue }
@@ -2420,16 +2429,18 @@ struct PlayerPage: View {
         guard !isLiveStream else { return 0 }
         let defaults = UserDefaults.standard
         let dict = defaults.dictionary(forKey: SettingsKey.progress) as? [String: Int] ?? [:]
-        var saved = (defaults.object(forKey: SettingsKey.rememberProgress) as? Bool ?? true)
-            ? Double(dict[progressKey] ?? 0) : 0
-        if saved <= 5 {
-            // exact key 对不上（集名/id 变）扫同剧同集落盘进度兜底
+        let remember = defaults.object(forKey: SettingsKey.rememberProgress) as? Bool ?? true
+        var saved = remember ? Double(dict[progressKey] ?? 0) : 0
+        if remember && saved <= 5 {
+            // exact key 对不上（集名/id 变）扫同剧同集落盘进度兜底；
+            // 按 | 分段整段比对，短 id 不串段；多线路取中位不取最大防超集长
             let prefix = "\(module.id)|\(detail.id)|"
-            saved = Double(dict.filter {
-                $0.key.hasPrefix(prefix)
-                    && ($0.key.contains("|\(episode.id)|")
-                        || $0.key.hasSuffix("|\(episode.name)"))
-            }.values.max() ?? 0)
+            let vals = dict.filter { kv in
+                guard kv.key.hasPrefix(prefix) else { return false }
+                let parts = kv.key.split(separator: "|", maxSplits: 4).map(String.init)
+                return parts.count == 5 && (parts[3] == episode.id || parts[4] == episode.name)
+            }.values.sorted()
+            saved = vals.isEmpty ? 0 : Double(vals[vals.count / 2])
         }
         // 只按本剧标记跳片头，不用全局默认秒数（用户定版）；续播位置更靠后时以续播为准。
         // 实时进度优先于落盘值（落盘约5秒一写）：万一视图重建也续回当前秒，不归0
@@ -2575,6 +2586,17 @@ struct PlayerPage: View {
         }
     ) }
 
+    // 切屏：内嵌进全屏；已全屏横竖互切留在全屏，返回箭头才回详情
+    private func togglePlayerFullscreen() {
+        if inlineEmbedded && !showFullscreen {
+            showFullscreen = true
+            onFullscreenChange?(true)
+        } else if showFullscreen {
+            OrientationResolver.togglePortraitFullscreen()
+        } else {
+            showFullscreen = true
+        }
+    }
     // 内核返回钮：全屏退回小窗，小窗退页面（详情内嵌则退详情），不叠外层返回钮
     private func closePlayerPage() {
         if showFullscreen {
@@ -2709,7 +2731,7 @@ struct PlayerPage: View {
                         makeFSPlayerTrialView(
                             url: url, headers: currentHeaders,
                             onClose: { closePlayerPage() },
-                            onFullscreen: { showFullscreen.toggle() },
+                            onFullscreen: { togglePlayerFullscreen() },
                             title: "\(detail.title) · \(episode.name)",
                             episodeNames: source.episodes.map { $0.name },
                             currentEpisode: source.episodes.firstIndex { $0.id == episode.id } ?? 0,
@@ -2773,6 +2795,7 @@ struct PlayerPage: View {
                                     kernel = "avplayer"
                                 }
                             }, inline: inline,
+                            closeExitsFullscreenOnly: inlineEmbedded && showFullscreen,
                             isFavorite: isFavorite, onToggleFavorite: { toggleFavorite() },
                             decryptKey: resolved?.decryptKey)
                             .ignoresSafeArea(edges: inline ? [] : .all)
@@ -2782,7 +2805,7 @@ struct PlayerPage: View {
                     } else if kernel == "aether" || kernel == "auto" {
                         makeAetherTrialView(url: url, headers: currentHeaders,
                                             onClose: { closePlayerPage() },
-                                            onFullscreen: { showFullscreen.toggle() },
+                                            onFullscreen: { togglePlayerFullscreen() },
                                             title: "\(detail.title) · \(episode.name)",
                                             episodeNames: source.episodes.map { $0.name },
                                             currentEpisode: source.episodes.firstIndex { $0.id == episode.id } ?? 0,
@@ -2854,6 +2877,7 @@ struct PlayerPage: View {
                                             },
                                             skipOutro: isLiveStream ? 0 : Double(UserDefaults.standard.integer(forKey: "skipOutro." + detail.title)),
                                             failedKernels: failedKernelList, inline: inline,
+                                            closeExitsFullscreenOnly: inlineEmbedded && showFullscreen,
                                             isFavorite: isFavorite, onToggleFavorite: { toggleFavorite() })
                             .ignoresSafeArea(edges: inline ? [] : .all)
                             .id("aether" + url.absoluteString + kernel + episode.id)
@@ -2916,7 +2940,9 @@ struct PlayerPage: View {
                                           kernel = "aether"
                                       },
                                       resumeAt: aetherStartAt,
-                                      onFullscreenTap: { showFullscreen.toggle() }, inline: inline,
+                                      onFullscreenTap: { togglePlayerFullscreen() }, inline: inline,
+                                      closeExitsFullscreenOnly: inlineEmbedded && showFullscreen,
+                                      onCloseTap: { closePlayerPage() },
                                       isFavorite: isFavorite, onToggleFavorite: { toggleFavorite() })
                         .ignoresSafeArea(edges: inline ? [] : .all)
                         .id("fs" + url.absoluteString + kernel + episode.id)

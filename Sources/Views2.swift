@@ -4259,6 +4259,7 @@ struct DirectPlayerPage: View {
                                  resumeAt: aetherStartAt,
                                  onFullscreenTap: { toggleDirectFullscreen() }, inline: inlineWindow,
                                  closeExitsFullscreenOnly: inlineEmbedded && showFullscreen,
+                                 onCloseTap: { closeDirectPlayer() },
                                  isFavorite: isFavorite, onToggleFavorite: { toggleFavorite() })
                     .id(activeURL + (kernel ?? effectiveStartKernel) + "|\(curEp)")
                     .ignoresSafeArea(edges: inlineWindow ? [] : .all)
@@ -4731,6 +4732,9 @@ struct MerlinPlayerView: View {
     // 内嵌小窗标记：顶栏边距按窗内算，不扩安全区
     var inline = false
     var closeExitsFullscreenOnly = false
+    // 全屏返回箭头专用回调（回详情），与切屏 onFullscreenTap 分开，
+    // 旧版共用导致 Direct 原生点箭头只旋转不回详情
+    var onCloseTap: (() -> Void)? = nil
     // 全屏喜欢钮：宿主下传收藏态+切换（同步详情收藏），无身份传 nil 不显钮
     var isFavorite: Bool? = nil
     var onToggleFavorite: (() -> Void)? = nil
@@ -5064,6 +5068,7 @@ struct MerlinPlayerView: View {
             coordinator.onFailure = onPlaybackFailure
             coordinator.progressKey = progressKey
             let startAt: Double = {
+                // resumeAt 由宿主按记住进度门控后下传（含跳片头/实时进度），此处直接用
                 if !isLive, resumeAt > 5 { return resumeAt }
                 guard !isLive, !progressKey.isEmpty,
                       UserDefaults.standard.object(forKey: SettingsKey.rememberProgress) as? Bool ?? true,
@@ -5384,7 +5389,7 @@ struct MerlinPlayerView: View {
     // 退出：先停播、转回竖屏，等旋转动画再关页，旧版同帧叠加＝跳一下
     private func closePlayer() {
         // 内嵌全屏X只退全屏继续播，不暂停不关页
-        if closeExitsFullscreenOnly { onFullscreenTap?(); return }
+        if closeExitsFullscreenOnly { (onCloseTap ?? onFullscreenTap)?(); return }
         manualOrientationOverride = true
         coordinator.pause()
         if OrientationResolver.isLandscape {

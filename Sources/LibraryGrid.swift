@@ -911,7 +911,7 @@ struct LibraryView: View {
             HStack(spacing: 14) {
                 Text("订阅")
                     .font(.title3.bold())
-                Text("\(store.subscriptions.count)")
+                Text("\(records.count)")
                     .font(.title3)
                     .foregroundStyle(.secondary)
                 Spacer()
@@ -1042,16 +1042,22 @@ struct LibraryView: View {
     }
 
     // 大卡汇总（照映匣）：总源数 + 订阅/模块/Emby/猫源 + 健康三态
+    // 计数口径统一：只数已启用（模块含订阅启用态），已关闭另计
+    private var enabledEntryCount: Int {
+        store.modules.filter { store.isModuleEnabled($0) }.count
+            + embyStore.servers.count + (catBase.isEmpty ? 0 : 1)
+    }
     private var summaryBigCard: some View {
-        let ok = store.subscriptions.filter { $0.health == .ok }.count
-        let bad = store.subscriptions.filter { $0.health == .bad }.count
-        let un = store.subscriptions.count - ok - bad
+        let enabledSubs = store.subscriptions.filter { $0.enabled }
+        let ok = enabledSubs.filter { $0.health == .ok }.count
+        let bad = enabledSubs.filter { $0.health == .bad }.count
+        let un = enabledSubs.count - ok - bad
         return VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text("\(entries.count)").font(.largeTitle.bold()).foregroundStyle(.white)
+                Text("\(enabledEntryCount)").font(.largeTitle.bold()).foregroundStyle(.white)
                 Text("点播源").foregroundStyle(.white.opacity(0.85))
                 Spacer()
-                Text("\(store.subscriptions.count) 订阅 · \(store.modules.count) 模块")
+                Text("\(enabledSubs.count) 订阅 · \(store.modules.filter { store.isModuleEnabled($0) }.count) 模块")
                     .font(.caption).foregroundStyle(.white.opacity(0.85))
             }
             HStack(spacing: 12) {
@@ -1074,13 +1080,14 @@ struct LibraryView: View {
     // 资料库两列瓷砖（照映匣）：点进对应筛选
     private var libraryTiles: some View {
         let tiles: [(String, String, LibraryFilter, Int)] = [
-            ("square.grid.2x2.fill", "全部源", .all, entries.count),
+            ("square.grid.2x2.fill", "全部源", .all, enabledEntryCount),
             ("square.stack.3d.up.fill", "订阅", .subscriptions,
              store.subscriptions.filter { $0.enabled }.count),
             ("server.rack", "Emby", .emby, embyStore.servers.count),
             ("cat.fill", "猫源", .cat, catBase.isEmpty ? 0 : 1),
             ("pause.circle.fill", "已关闭", .disabled,
-             store.subscriptions.filter { !$0.enabled }.count),
+             store.subscriptions.filter { !$0.enabled }.count
+                + store.looseModules.filter { !$0.isEnabled }.count),
         ]
         return VStack(alignment: .leading, spacing: 12) {
             Text("资料库").font(.title3.bold())

@@ -116,7 +116,7 @@ def _http(method, url, headers=None, data=None, timeout=20, verify=True, **kw):
                           "apikey", "secret", "session", "password",
                           "passwd", "pwd", "credential", "credentials",
                           "captcha", "otp", "verification", "signature",
-                          "authentication", "oauth", "jwt"}
+                          "authentication", "oauth", "jwt", "passphrase"}
                 joined = "".join(ps)
                 compounds = {"apikey", "verifycode", "smscode",
                              "accesskey", "privatekey", "accesstoken",
@@ -125,11 +125,17 @@ def _http(method, url, headers=None, data=None, timeout=20, verify=True, **kw):
                              "smsotp", "userpassword", "loginpassword",
                              "sessionid", "sessionkey", "signkey",
                              "secretkey", "accesssecret", "signvalue",
-                             "usercode", "xapikey", "xauth", "myauth"}
+                             "usercode", "xapikey", "xauth", "myauth", "appsign",
+                             "appkey", "encryptionkey", "activationcode",
+                             "userpass", "jwttoken"}
                 # 元数据键不误杀：token_type/password_hint 等只是说明
+                # name 不豁免：token_name=<实际令牌> 是凭据面
                 if ps[-1] in ("type", "hint", "policy", "timeout",
-                              "count", "length", "format", "name"):
+                              "count", "length", "format"):
                     return False
+                # 数字后缀归一：token2/oauth2/apiKey2
+                ps = [re.sub(r"\d+$", "", x) or x for x in ps]
+                joined = "".join(ps)
                 if joined in compounds or joined in strong:
                     return True
                 # 复数形 tokens/secrets/passwords 归一单数再查
@@ -144,7 +150,9 @@ def _http(method, url, headers=None, data=None, timeout=20, verify=True, **kw):
                          ("user", "code"), ("verify", "code"),
                          ("captcha", "code"), ("otp", "code"),
                          ("auth", "code"), ("sms", "code"),
-                         ("session", "id"), ("session", "key")}
+                         ("session", "id"), ("session", "key"), ("app", "sign"),
+                         ("app", "key"), ("encryption", "key"),
+                         ("activation", "code")}
                 if any((ps[i], ps[i + 1]) in pairs
                        for i in range(len(ps) - 1)):
                     return True
@@ -178,8 +186,10 @@ def _http(method, url, headers=None, data=None, timeout=20, verify=True, **kw):
                                 or rp.fragment:
                             return True
                         rsegs = [x for x in urllib.parse.unquote(
-                            rp.path or "").lower().split("/") if x]
-                        if any(_key_hit(x.split("=")[0])
+                            rp.path or "").split("/") if x]
+                        if any(_key_hit(x.split("=")[0],
+                                        ("jwt", "sid", "sig", "csrf",
+                                         "xsrf", "ak", "sk"))
                                or (len(x) >= 32
                                    and any(c.isdigit() for c in x)
                                    and any(c.isalpha() for c in x))
@@ -196,24 +206,29 @@ def _http(method, url, headers=None, data=None, timeout=20, verify=True, **kw):
                                                  "csrf", "xsrf", "ak", "sk",
                                                  "phpsessid", "jsessionid")
                            or (str(k).lower() in ("t", "st")
-                               and len(str(_v)) >= 12
-                               and str(_v).isalnum())
+                               and len(str(_v)) >= 16
+                               and str(_v).isalnum()
+                               and any(c.isalpha() for c in str(_v))
+                               and any(c.isdigit() for c in str(_v)))
                            for k, _v in q):
                         return True
                 # 路径内嵌 token：/token/<值>、/auth=值、JWT 形态段、
                 # 长 token 形段（hex/base64url ≥40 且含字母数字混合）
-                path = urllib.parse.unquote(parts.path or "").lower()
+                path = urllib.parse.unquote(parts.path or "")
                 segments = [s for s in path.split("/") if s]
                 for idx, seg in enumerate(segments):
                     key = seg.split("=", 1)[0].split(":", 1)[0]
                     if _key_hit(key, ("key", "sign", "code", "pass",
-                                      "jwt", "sid", "sig", "csrf", "xsrf")):
+                                      "jwt", "sid", "sig", "csrf", "xsrf",
+                                      "ak", "sk", "phpsessid",
+                                      "jsessionid")):
                         return True
-                    if seg.count(".") == 2 and seg.startswith("eyj"):
+                    if seg.count(".") == 2 and seg.lower().startswith("eyj"):
                         return True  # JWT
                     # 扩展名段剥扩展名再判：<token>.m3u8/.html 不漏
-                    base = seg.rsplit(".", 1)[0] if "." in seg \
-                        and len(seg.rsplit(".", 1)[1]) <= 5 else seg
+                    base = (seg.rsplit(".", 1)[0] if "." in seg
+                            and len(seg.rsplit(".", 1)[1]) <= 5
+                            else seg).lower()
                     if len(base) >= 32 and re.fullmatch(
                             r"[a-z0-9_+\-/=]+", base) and any(
                             c.isdigit() for c in base) and any(
@@ -227,8 +242,9 @@ def _http(method, url, headers=None, data=None, timeout=20, verify=True, **kw):
             if body:
                 # unquote 后再查：表单里验证码等中文键是百分号编码，
                 # 原文子串查永远漏；auth/pwd/验证码类字段名同查
-                text = urllib.parse.unquote(
-                    body.decode("utf-8", "ignore")).lower()
+                raw_text = urllib.parse.unquote(
+                    body.decode("utf-8", "ignore"))
+                text = raw_text.lower()
                 body_marks = marks + ("验证码", "校验码", "动态码",
                                       "verify", "code", "pass", "key",
                                       "sign")
@@ -246,7 +262,8 @@ def _http(method, url, headers=None, data=None, timeout=20, verify=True, **kw):
                 # 复合键：access_token/user_password/captchaCode/otp_code
                 # 词边界被 _ 挡、camelCase 无边界，逐键抽名归一后查包含
                 for k in re.findall(
-                        r'["\']?([a-z][a-z0-9_.\-]*)["\']?\s*[:=]', text):
+                        r'["\']?([A-Za-z][A-Za-z0-9_.\-]*)["\']?\s*[:=]',
+                        raw_text):
                     if _key_hit(k, ("code", "pass", "key", "sign", "verify")):
                         return True
             return False

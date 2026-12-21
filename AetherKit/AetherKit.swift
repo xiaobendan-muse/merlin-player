@@ -529,6 +529,7 @@ struct AetherTrialView: View {
                 .allowsHitTesting(false)
                 .transition(.opacity)
             }
+            .onChange(of: url) { _ in probeInfo = nil }
             if infoOverlayOn && !showControls {
                 PlaybackInfoOverlay(lines: infoOverlayLines)
                     .task(id: url) {

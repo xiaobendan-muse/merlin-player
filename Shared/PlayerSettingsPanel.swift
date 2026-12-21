@@ -839,14 +839,46 @@ enum InfoStreamProbe {
         return info
     }
 
+    // 流式截断拉取：服务端忽略 Range 回 200 整文件时收到上限即断，
+    // 不整片下载抢带宽；206 才认 Range 语义，200 截断数据只作测速/清单头
+    private final class CappedFetch: NSObject, URLSessionDataDelegate {
+        var data = Data()
+        var status = 0
+        let cap: Int
+        var done: ((Data, Int) -> Void)?
+        init(cap: Int) { self.cap = cap }
+        func urlSession(_ session: URLSession, dataTask: URLSessionDataTask,
+                        didReceive response: URLResponse,
+                        completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+            status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            completionHandler(.allow)
+        }
+        func urlSession(_ session: URLSession, dataTask: URLSessionDataTask,
+                        didReceive chunk: Data) {
+            data.append(chunk.prefix(max(0, cap - data.count)))
+            if data.count >= cap { dataTask.cancel() }
+        }
+        func urlSession(_ session: URLSession, task: URLSessionTask,
+                        didCompleteWithError error: Error?) {
+            done?(data, status)
+        }
+    }
     private static func fetch(_ url: URL, headers: [String: String],
                               rangeBytes: Int) async -> (Data, Double)? {
         var req = URLRequest(url: url, timeoutInterval: 8)
         for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) }
         req.setValue("bytes=0-\(rangeBytes - 1)", forHTTPHeaderField: "Range")
         let start = Date()
-        guard let (data, _) = try? await URLSession.shared.data(for: req),
-              !data.isEmpty else { return nil }
+        let capped = CappedFetch(cap: rangeBytes)
+        let session = URLSession(configuration: .ephemeral, delegate: capped,
+                                 delegateQueue: nil)
+        let result: (Data, Int) = await withCheckedContinuation { cont in
+            capped.done = { cont.resume(returning: ($0, $1)) }
+            session.dataTask(with: req).resume()
+        }
+        session.invalidateAndCancel()
+        let (data, status) = result
+        guard !data.isEmpty, status == 200 || status == 206 else { return nil }
         let elapsed = max(Date().timeIntervalSince(start), 0.001)
         return (data, Double(data.count) / elapsed)
     }
@@ -862,7 +894,7 @@ enum InfoStreamProbe {
             let bw = attr(line, "BANDWIDTH").flatMap(Double.init) ?? 0
             if bw >= bestBandwidth {
                 bestBandwidth = bw
-                if info.bitrate <= 0, bw > 0 { info.bitrate = bw }
+                if bw > 0 { info.bitrate = bw }  // 跟最高档走，不留首档码率
                 if let codecs = attr(line, "CODECS") {
                     let parts = codecs.split(separator: ",").map(String.init)
                     if let v = parts.first(where: {

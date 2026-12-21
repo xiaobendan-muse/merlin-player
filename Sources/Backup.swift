@@ -128,11 +128,16 @@ enum BackupService {
         // 不漏），整段匹配防 author/design 误杀
         func keyParts(_ key: String) -> [String] {
             var spaced = ""
-            var prevLower = false
-            for ch in key {
-                if ch.isUppercase && prevLower { spaced.append("-") }
+            let chars = Array(key)
+            for (i, ch) in chars.enumerated() {
+                // camelCase + 缩略词边界：accessToken、JWTToken 都切开
+                if ch.isUppercase, i > 0,
+                   chars[i - 1].isLowercase || chars[i - 1].isNumber
+                   || (chars[i - 1].isUppercase && i + 1 < chars.count
+                       && chars[i + 1].isLowercase) {
+                    spaced.append("-")
+                }
                 spaced.append(ch)
-                prevLower = ch.isLowercase || ch.isNumber
             }
             return spaced.lowercased()
                 .split(whereSeparator: { "-_.".contains($0) }).map(String.init)
@@ -140,10 +145,12 @@ enum BackupService {
         let credMarks: Set<String> = ["token", "auth", "secret", "password",
             "passwd", "pwd", "cookie", "credential", "credentials",
             "authorization", "authentication", "apikey", "accesskey",
-            "privatekey", "session", "signature", "sign", "oauth", "jwt"]
+            "privatekey", "session", "signature", "sign", "oauth", "jwt",
+            "captcha", "otp", "passphrase", "verifycode"]
         let credCompounds: Set<String> = ["apikey", "accesskey",
             "privatekey", "accesstoken", "refreshtoken", "authtoken",
-            "authkey", "sessionid", "sessionkey", "secretkey", "signkey"]
+            "authkey", "sessionid", "sessionkey", "secretkey", "signkey",
+            "xapikey", "jwttoken", "verifycode", "captchacode", "otpcode"]
         func keyIsCredential(_ key: String) -> Bool {
             let parts = keyParts(key)
             if parts.isEmpty { return false }
@@ -151,13 +158,23 @@ enum BackupService {
             if ["signin", "signup", "signout"].contains(parts.joined()) {
                 return false
             }
-            if credCompounds.contains(parts.joined()) { return true }
-            // 复合段拆开逐段查，api-key/access-key 靠 joined 命中，
-            // auth-token/token 靠段命中
-            return parts.contains(where: { credMarks.contains($0) })
+            // 复数/数字后缀归一：tokens/secrets/token2/oauth2
+            let norm = parts.map { p -> String in
+                var q = p
+                while q.last?.isNumber == true { q.removeLast() }
+                if q.hasSuffix("s"), q.count > 1 { q.removeLast() }
+                return q
+            }
+            if credCompounds.contains(norm.joined()) { return true }
+            // 相邻段组合：x-api-key（api+key）、api_key_id
+            let pairs: Set<[String]> = [["api", "key"], ["access", "key"],
+                ["private", "key"], ["sign", "value"], ["user", "code"]]
+            for i in norm.indices.dropLast()
+            where pairs.contains([norm[i], norm[i + 1]]) { return true }
+            return norm.contains(where: { credMarks.contains($0) })
         }
         func pathHasToken(_ path: String) -> Bool {
-            for seg in path.lowercased().split(separator: "/").map(String.init) {
+            for seg in path.split(separator: "/").map(String.init) {
                 // 段内形态 foo=token、token:abc、;token=值 都查键和值
                 let pieces = seg.split(whereSeparator: { "=:;".contains($0) })
                     .map(String.init)
@@ -165,10 +182,10 @@ enum BackupService {
                     return true
                 }
                 // 扩展名段：<32hex>.json / <token>.m3u8 剥扩展名再判
-                var base = seg
+                var base = seg.lowercased()
                 if let dot = seg.lastIndex(of: "."),
                    seg.distance(from: dot, to: seg.endIndex) <= 6 {
-                    base = String(seg[..<dot])
+                    base = String(seg[..<dot]).lowercased()
                 }
                 if base.count >= 32,
                    base.range(of: "^[0-9a-f]{32,}$", options: .regularExpression) != nil
@@ -180,7 +197,7 @@ enum BackupService {
                     return true
                 }
                 // JWT 段（eyJ…两点）整段删
-                if seg.hasPrefix("eyj"), seg.filter({ $0 == "." }).count == 2 {
+                if seg.lowercased().hasPrefix("eyj"), seg.filter({ $0 == "." }).count == 2 {
                     return true
                 }
             }

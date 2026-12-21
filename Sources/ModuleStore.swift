@@ -195,17 +195,33 @@ final class ModuleStore: ObservableObject {
     }
 
     private func upsertSubscriptionRecord(id: String, name: String, url: String?,
-                                          error: String?) {
+                                          error: String?,
+                                          preserveHealth: Bool = false,
+                                          dnsFailure: Bool = false) {
         // 健康检查：调用时模块已落表，现数即更新后模块数；旧数挪 prev 算增减
         let count = modules.filter { $0.subscriptionId == id }.count
         if let i = subscriptions.firstIndex(where: { $0.id == id }) {
             subscriptions[i].name = name
             if let url { subscriptions[i].url = url }
-            subscriptions[i].updatedAt = Date()
+            // 部分 transient 失败：不刷新 updatedAt、不清旧错，旧绿不续命
+            if !preserveHealth { subscriptions[i].updatedAt = Date() }
             subscriptions[i].lastAttemptAt = Date()
             subscriptions[i].prevModuleCount = subscriptions[i].lastModuleCount
             subscriptions[i].lastModuleCount = count
-            subscriptions[i].lastError = error.map { Self.humanImportError(JSError.message($0)) }
+            if !preserveHealth {
+                subscriptions[i].lastError = error.map { Self.humanImportError(JSError.message($0)) }
+            }
+            if dnsFailure {
+                // 部分 DNS 也累计，长期半死攒满 3 次标红，不永远洗绿
+                let n = (subscriptions[i].probeDNSFailCount ?? 0) + 1
+                subscriptions[i].probeDNSFailCount = n
+                if n >= 3 {
+                    subscriptions[i].probeOK = false
+                    subscriptions[i].probeError = "域名解析失败（连续 \(n) 次，订阅地址可能已失效）"
+                }
+            } else if !preserveHealth {
+                subscriptions[i].probeDNSFailCount = 0
+            }
         } else {
             let order = (subscriptions.map { $0.sortOrder }.max() ?? -1) + 1
             subscriptions.append(SubscriptionRecord(
@@ -853,6 +869,12 @@ final class ModuleStore: ObservableObject {
             let isPy = URL(string: api)?.pathExtension.lowercased() == "py"
             return (key, name, api, ext, isPy ? "python" : (type == 3 ? "js" : "maccms"))
         }
+        // 缺 api 的 site 不静默丢弃：计 failure（hide=1 除外）
+        for site in sites where (site["hide"] as? NSNumber)?.intValue != 1 {
+            if ((site["api"] as? String) ?? "").isEmpty {
+                unsupported.append("\((site["name"] as? String) ?? "未命名")：缺 api，已跳过")
+            }
+        }
         result.failures.append(contentsOf: unsupported)
         // transientOnly 按来源打标：unsupported/probe 失败是非 transient，
         // 不许靠 failures 计数垫数把真失败洗掉
@@ -893,6 +915,14 @@ final class ModuleStore: ObservableObject {
                     throw JSError.message("下载未完成")
                 }
                 var code: String
+                if entry.kind == "maccms",
+                   case .failure(let e) = downloaded[index] ?? .success(Data()) {
+                    // maccms api 拉不到不吞：计失败不进 probe，不洗全绿
+                    if !Self.isTransientError(e) { nonTransientFailures += 1 }
+                    result.failures.append(
+                        "\(entry.name)：MacCMS 接口拉取失败（\(Self.humanImportError(e))）")
+                    continue
+                }
                 if entry.kind == "maccms" {
                     code = DrpyAdapter.wrapMaccms(api: entry.api, id: "maccms." + entry.key,
                                                   name: entry.name)
@@ -966,7 +996,15 @@ final class ModuleStore: ObservableObject {
         upsertSubscriptionRecord(id: subId, name: subName, url: sourceURL,
                                  error: result.failures.isEmpty || transientOnly
                                      ? nil
-                                     : "失败 \(result.failures.count) 个")
+                                     : "失败 \(result.failures.count) 个",
+                                 preserveHealth: transientOnly && !result.failures.isEmpty,
+                                 dnsFailure: downloaded.values.contains {
+                                     if case .failure(let e) = $0 {
+                                         return [.cannotFindHost, .dnsLookupFailed]
+                                             .contains((e as? URLError)?.code)
+                                     }
+                                     return false
+                                 })
         return result
     }
 
@@ -1163,7 +1201,15 @@ final class ModuleStore: ObservableObject {
         upsertSubscriptionRecord(id: subId, name: subName, url: sourceURL,
                                  error: result.failures.isEmpty || transientOnly
                                      ? nil
-                                     : "失败 \(result.failures.count) 个（旧版保留）")
+                                     : "失败 \(result.failures.count) 个（旧版保留）",
+                                 preserveHealth: transientOnly && !result.failures.isEmpty,
+                                 dnsFailure: downloaded.values.contains {
+                                     if case .failure(let e) = $0 {
+                                         return [.cannotFindHost, .dnsLookupFailed]
+                                             .contains((e as? URLError)?.code)
+                                     }
+                                     return false
+                                 })
         return result
     }
 }
