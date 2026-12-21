@@ -1030,7 +1030,8 @@ struct FullscreenPlayerChrome<AirPlay: View, Progress: View>: View {
                 .font(.subheadline).foregroundStyle(.white)
                 .lineLimit(1).truncationMode(.middle)
                 .shadow(color: .black.opacity(0.8), radius: 2, y: 1)
-                .frame(maxWidth: max(40, geo.size.width - 400))
+                .frame(maxWidth: max(40, geo.size.width - 32))
+                .offset(y: 30)
             HStack(spacing: 14) {
                 iconButton(closeAsBack ? "chevron.left" : "xmark", label: closeAsBack ? "返回" : "关闭", action: onClose)
                 if PlayerPrefs.buttonVisible("airplay") {
@@ -1053,9 +1054,10 @@ struct FullscreenPlayerChrome<AirPlay: View, Progress: View>: View {
                     }
                 }
             }
+            .offset(y: -6)
         }
         }
-        .frame(height: 44)
+        .frame(height: 72)
     }
 
     private var lowerRow: some View {
