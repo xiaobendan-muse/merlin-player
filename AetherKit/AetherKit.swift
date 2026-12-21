@@ -591,6 +591,7 @@ struct AetherTrialView: View {
                     }
                 }
                 .task(id: url) {
+                    probeInfo = nil  // 切集/切档清旧，控件态也不拼旧行
                     if probeInfo == nil {
                         for _ in 0..<40 where !sawPlaying && !Task.isCancelled {
                             try? await Task.sleep(nanoseconds: 500_000_000)

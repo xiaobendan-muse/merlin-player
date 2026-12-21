@@ -162,7 +162,11 @@ enum BackupService {
             let norm = parts.map { p -> String in
                 var q = p
                 while q.last?.isNumber == true { q.removeLast() }
-                if q.hasSuffix("s"), q.count > 1 { q.removeLast() }
+                // 只剥已知复数（tokens->token），access/pass 不剥尾 s，
+                // 否则 accessKey 拆段后 pair [access,key] 对不上漏剥
+                if q.hasSuffix("s"), credMarks.contains(String(q.dropLast())) {
+                    q.removeLast()
+                }
                 return q
             }
             if credCompounds.contains(norm.joined()) { return true }

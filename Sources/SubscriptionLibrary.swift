@@ -63,6 +63,7 @@ struct SubscriptionCardView: View {
     let onToggle: (Bool) -> Void
     let onUpdate: () -> Void
     let onDelete: () -> Void
+    var compact: Bool = false
 
     private var hostText: String {
         guard let url = record.url, !url.isEmpty else { return "无地址" }
@@ -92,6 +93,54 @@ struct SubscriptionCardView: View {
     }
 
     var body: some View {
+        if compact { compactBody } else { fullBody }
+    }
+
+    // 横排小卡照映匣：渐变底、标题左下、绿点+N 个来源·更新于
+    private var compactBody: some View {
+        ZStack(alignment: .topTrailing) {
+        Button(action: onTap) {
+            VStack(alignment: .leading, spacing: 4) {
+                Spacer(minLength: 0)
+                Text(record.name.isEmpty ? "未命名订阅" : record.name)
+                    .font(.headline).foregroundStyle(.white)
+                    .lineLimit(2).multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: 5) {
+                    Circle().fill(record.health == .ok ? Color.green
+                                  : record.health == .bad ? Theme.live
+                                  : Color.white.opacity(0.6))
+                        .frame(width: 7, height: 7)
+                    Text("\(moduleCount) 个来源 · \(attemptText)")
+                        .font(.caption).foregroundStyle(.white.opacity(0.9))
+                        .lineLimit(1).truncationMode(.tail)
+                }
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+            .background(Theme.gradient,
+                        in: RoundedRectangle(cornerRadius: Theme.Radius.xl))
+            .opacity(record.enabled ? 1 : 0.5)
+            .contentShape(RoundedRectangle(cornerRadius: Theme.Radius.xl))
+        }
+        .buttonStyle(PressableButtonStyle())
+        Toggle("", isOn: Binding(get: { record.enabled },
+                                  set: { onToggle($0) }))
+            .labelsHidden().tint(.white).scaleEffect(0.75)
+            .padding(6)
+            .accessibilityLabel("\(record.name) 订阅开关")
+        }
+        .contextMenu {
+            Button { onUpdate() } label: {
+                Label("更新订阅", systemImage: "arrow.clockwise")
+            }
+            Button(role: .destructive) { onDelete() } label: {
+                Label("删除订阅", systemImage: "trash")
+            }
+        }
+    }
+
+    private var fullBody: some View {
         HStack(spacing: Theme.Space.m) {
             Button(action: onTap) {
                 HStack(spacing: 14) {

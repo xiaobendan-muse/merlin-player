@@ -625,13 +625,21 @@ struct LibraryView: View {
                                 }
                                 if editing { editBar }
                                 if searchQuery.isEmpty {
-                                    LibraryFilterChips(selection: $filter)
+                                    // 照映匣：无顶部筛选 chips，分类入口只在资料库瓷砖；
+                                    // 子筛选页给返回全部，不与瓷砖重复
+                                    if filter != .all {
+                                        Button { filter = .all } label: {
+                                            Label("全部", systemImage: "chevron.left")
+                                                .font(.subheadline.bold())
+                                        }
+                                    }
                                     filterContent(width: geo.size.width - 32)
                                 } else {
                                     searchGrid(width: geo.size.width - 32)
                                 }
                             }
                             .padding(16)
+                            .padding(.bottom, 96)
                         }
                     }
                 }
@@ -818,7 +826,7 @@ struct LibraryView: View {
     // MARK: 网格几何（竖屏 3 列，横屏自适应更多列）
 
     private func columnCount(width: CGFloat) -> Int {
-        if width < 520 { return 2 }  // 资料库两列（照映匣）
+        if width < 520 { return 3 }  // 主网格/搜索三列；资料库瓷砖自有两列，不波及
         return max(4, Int((width + 12) / 124))
     }
 
@@ -845,10 +853,10 @@ struct LibraryView: View {
         switch filter {
         case .all:
             summaryBigCard
-            libraryTiles
             if !store.subscriptions.filter({ $0.enabled }).isEmpty {
                 subscriptionCards(store.subscriptions.filter { $0.enabled })
             }
+            libraryTiles
             if store.importProgress != nil {
                 HStack(spacing: 8) {
                     ProgressView()
@@ -867,7 +875,13 @@ struct LibraryView: View {
                 entryList(catEntries, emptyText: "")
             }
             sectionHeader("模块", count: store.looseModules.count)
-            mainGrid(width: width)
+            if entries.isEmpty {
+                Text("暂无点播源，点右上角 + 添加订阅")
+                    .font(.subheadline).foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity).padding(.top, 24)
+            } else {
+                mainGrid(width: width)
+            }
         case .subscriptions:
             if store.subscriptions.filter({ $0.enabled }).isEmpty {
                 Text("暂无已启用的订阅，点右上角 + 添加订阅导入")
@@ -1031,8 +1045,9 @@ struct LibraryView: View {
                                         catch { alertMessage = error.localizedDescription }
                                     }
                                 },
-                                onDelete: { pendingDeleteSubscription = record })
-                            .frame(width: 300)
+                                onDelete: { pendingDeleteSubscription = record },
+                                compact: true)
+                            .frame(width: 216, height: 124)
                         }
                     }
                     .padding(.vertical, 4)
@@ -1080,7 +1095,7 @@ struct LibraryView: View {
     // 资料库两列瓷砖（照映匣）：点进对应筛选
     private var libraryTiles: some View {
         let tiles: [(String, String, LibraryFilter, Int)] = [
-            ("square.grid.2x2.fill", "全部源", .all, enabledEntryCount),
+            ("square.grid.2x2.fill", "全部源", .all, entries.count), // 全部=含已关闭，与本页列表同口径；大卡另数已启用
             ("square.stack.3d.up.fill", "订阅", .subscriptions,
              store.subscriptions.filter { $0.enabled }.count),
             ("server.rack", "Emby", .emby, embyStore.servers.count),

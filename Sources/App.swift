@@ -2263,8 +2263,12 @@ struct DetailView: View {
            let key = entry.progressKey { keys.append(key) }
         func epNum(_ key: String) -> Int {
             let name = key.split(separator: "|").last.map(String.init) ?? ""
-            let digits = name.filter { $0.isNumber }
-            return Int(digits) ?? 0
+            // 「第1季第10集」取集号 10 不拼成 110：优先第N集，其次末尾数字组
+            if let r = name.range(of: #"第(\d+)集"#, options: .regularExpression) {
+                return Int(name[r].filter { $0.isNumber }) ?? 0
+            }
+            let groups = name.split(whereSeparator: { !$0.isNumber })
+            return groups.last.flatMap { Int($0) } ?? 0
         }
         keys += dict.filter { $0.key.hasPrefix("\(module.id)|\(d.id)|") && $0.value > 5 }
             .sorted { epNum($0.key) > epNum($1.key) }.map(\.key)
@@ -2444,7 +2448,7 @@ struct PlayerPage: View {
         }
         // 只按本剧标记跳片头，不用全局默认秒数（用户定版）；续播位置更靠后时以续播为准。
         // 实时进度优先于落盘值（落盘约5秒一写）：万一视图重建也续回当前秒，不归0
-        return max(saved, liveResumeAt, Double(defaults.integer(forKey: "skipIntro." + detail.title)))
+        return max(saved, remember ? liveResumeAt : 0, Double(defaults.integer(forKey: "skipIntro." + detail.title)))
     }
 
     var body: some View { AnyView(playerPageContent) }
@@ -3006,6 +3010,15 @@ struct PlayerPage: View {
                                source newSource: DetailResult.Source? = nil) {
         if let newSource { source = newSource }
         episode = ep
+        // 换集/换线同步历史：继续观看标题与 progressKey 跟到当前集，
+        // 不停在首集（续播定位先认 history，旧值会定错集）
+        HistoryStore.shared.record(
+            id: "\(module.id)|\(detail.id)",
+            title: "\(detail.title) · \(ep.name)",
+            poster: (detail.poster?.isEmpty == false ? detail.poster : sourceItem?.poster),
+            progressKey: "\(module.id)|\(detail.id)|\(source.id)|\(ep.id)|\(ep.name)",
+            moduleId: module.id, itemId: sourceItem?.id ?? detail.id,
+            itemRef: sourceItem?.ref)
         triedSourceIds = []
         triedVariantIdx = []
         terminalError = nil

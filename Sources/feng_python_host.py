@@ -248,8 +248,10 @@ def _http(method, url, headers=None, data=None, timeout=20, verify=True, **kw):
                 body_marks = marks + ("验证码", "校验码", "动态码",
                                       "verify", "code", "pass", "key",
                                       "sign")
+                # 只认键位（mark 后跟 =/:），值里出现 token/code 等词
+                # 不误判；author=/tokenize= 词边界挡住
                 if any(re.search(r"(?<![a-z0-9_])" + re.escape(m) +
-                                 r"(?![a-z0-9_])", text)
+                                 r"(?![a-z0-9_])[\"']?\s*[=:]", text)
                        if m.isascii() else m in text
                        for m in body_marks):
                     return True

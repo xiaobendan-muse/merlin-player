@@ -219,7 +219,9 @@ final class ModuleStore: ObservableObject {
                     subscriptions[i].probeOK = false
                     subscriptions[i].probeError = "域名解析失败（连续 \(n) 次，订阅地址可能已失效）"
                 }
-            } else if !preserveHealth {
+            } else {
+                // 本轮 DNS 不占多数（有成功拉到）：清累计，不让偶发单站
+                // DNS 跨轮攒满标红
                 subscriptions[i].probeDNSFailCount = 0
             }
         } else {
@@ -227,10 +229,26 @@ final class ModuleStore: ObservableObject {
             subscriptions.append(SubscriptionRecord(
                 id: id, name: name, url: url, enabled: true,
                 updatedAt: Date(), lastError: error.map { Self.humanImportError(JSError.message($0)) }, sortOrder: order,
-                lastAttemptAt: Date(), lastModuleCount: count, prevModuleCount: nil))
+                lastAttemptAt: Date(), probeDNSFailCount: dnsFailure ? 1 : 0,
+                lastModuleCount: count, prevModuleCount: nil))
         }
         subscriptions.sort { $0.sortOrder < $1.sortOrder }
         saveSubscriptions()
+    }
+
+
+    /// DNS 失败占多数才算订阅级 DNS 故障累计：99 成功+1 DNS 是单站
+    /// 偶发，不攒满 3 次把整订阅标红（overshoot）；全灭/多数失败才累计。
+    static func dnsDominant<K>(_ downloaded: [K: Result<Data, Error>]) -> Bool {
+        var dns = 0, ok = 0
+        for v in downloaded.values {
+            switch v {
+            case .success: ok += 1
+            case .failure(let e):
+                if [.cannotFindHost, .dnsLookupFailed].contains((e as? URLError)?.code) { dns += 1 }
+            }
+        }
+        return dns > 0 && dns >= ok
     }
 
     /// 离线/DNS 类错误：本机网络问题不等于订阅坏，不标红（DNS 解析
@@ -349,7 +367,12 @@ final class ModuleStore: ObservableObject {
             subscriptions[i].probeOfflineAt = nil
             // 清 lastError 只限真探活/全成功更新：部分失败刚写的
             // 「失败 N 个」不许被共用 setProbe 洗成全绿
-            if clearLastError { subscriptions[i].lastError = nil }
+            // 部分失败写的「失败 N 个」探活成功也不洗：清单能拉到
+            // 不等于模块全好，洗掉就假绿
+            if clearLastError,
+               !(subscriptions[i].lastError?.contains("失败") ?? false) {
+                subscriptions[i].lastError = nil
+            }
         }
         saveSubscriptions()
     }
@@ -998,13 +1021,7 @@ final class ModuleStore: ObservableObject {
                                      ? nil
                                      : "失败 \(result.failures.count) 个",
                                  preserveHealth: transientOnly && !result.failures.isEmpty,
-                                 dnsFailure: downloaded.values.contains {
-                                     if case .failure(let e) = $0 {
-                                         return [.cannotFindHost, .dnsLookupFailed]
-                                             .contains((e as? URLError)?.code)
-                                     }
-                                     return false
-                                 })
+                                 dnsFailure: Self.dnsDominant(downloaded))
         return result
     }
 
@@ -1203,13 +1220,7 @@ final class ModuleStore: ObservableObject {
                                      ? nil
                                      : "失败 \(result.failures.count) 个（旧版保留）",
                                  preserveHealth: transientOnly && !result.failures.isEmpty,
-                                 dnsFailure: downloaded.values.contains {
-                                     if case .failure(let e) = $0 {
-                                         return [.cannotFindHost, .dnsLookupFailed]
-                                             .contains((e as? URLError)?.code)
-                                     }
-                                     return false
-                                 })
+                                 dnsFailure: Self.dnsDominant(downloaded))
         return result
     }
 }
