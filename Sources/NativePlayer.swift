@@ -418,6 +418,8 @@ final class NativePlayerCoordinator: NSObject, ObservableObject, AVPictureInPict
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
                 guard let self else { return }
+                // 墙钟也驱动重试定位（seekable 追上即 seek），不只驱动放弃
+                self.applyPendingStartAt()
                 self.checkResumeTimeouts()
                 if !self.resumeSeekInFlight && self.pendingStartAt <= 5 {
                     self.resumeWatchdogTask = nil; return
@@ -426,6 +428,13 @@ final class NativePlayerCoordinator: NSObject, ObservableObject, AVPictureInPict
         }
     }
     private func checkResumeTimeouts() {
+        // 用户暂停中不放弃续播点：墙钟清点后点播放从 0 播、进度永久丢。
+        // 暂停期间顺延截止，恢复播放后才计超时放弃。
+        if !wantsPlayback {
+            if pendingStartAt > 5 { pendingStartSince = Date() }
+            if resumeSeekInFlight { resumeSeekSince = Date() }
+            return
+        }
         if resumeSeekInFlight, let since = resumeSeekSince,
            Date().timeIntervalSince(since) > 8 {
             resumeSeekGeneration += 1

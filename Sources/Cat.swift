@@ -281,7 +281,7 @@ final class CatClient {
         // 本机其他服务（弹幕等回环地址）不误改到 Node base
         guard let u = URL(string: raw), let host = u.host?.lowercased(),
               ["127.0.0.1", "localhost", "::1", "0.0.0.0"].contains(host),
-              u.path.split(separator: "/").contains("proxy"),
+              u.path.split(separator: "/").first == "proxy",
               let baseURL = URL(string: base), let baseHost = baseURL.host,
               baseHost != host || baseURL.port != u.port else { return nil }
         var out = (baseURL.scheme ?? "http") + "://" + baseHost

@@ -242,7 +242,8 @@ final class PythonModuleHost {
         // 收紧误判：路径段须恰为 proxy（/proxyfoo、/myproxy 不算），
         // 或 query 明确 do=py；普通回环地址不冒充 py 代理
         let pathSegs = u.path.split(separator: "/").map(String.init)
-        let isPyProxy = pathSegs.contains("proxy")
+        // proxy 只认首段（/foo/proxy/bar 是普通回环页不误判）
+        let isPyProxy = pathSegs.first == "proxy"
             || items.contains { $0.name == "do" && $0.value == "py" }
         if isPyProxy {
             // 已带 do=py 不重复拼；无 query 时只给 do=py
@@ -254,7 +255,7 @@ final class PythonModuleHost {
                 module: module, proxyURL: proxyURL)
         }
         // 嵌入直链只认清洗/代理形态路径，普通回环页带 url 参数不误抽
-        if pathSegs.contains(where: { ["clean", "m3u8", "play"].contains($0) }) {
+        if let first = pathSegs.first, ["clean", "m3u8", "play"].contains(first) {
         for item in items where ["url", "u", "src"].contains(item.name) {
             if let v = item.value, v.hasPrefix("http") { return v }
         }
@@ -264,7 +265,11 @@ final class PythonModuleHost {
         // 交 localProxy 按 path 参数试（spider 的 localProxy 常认 type/url，
         // 认不了会在播放器显形，不静默回死地址冒充可用）
         let segments = u.path.split(separator: "/").map(String.init)
-        for seg in segments {
+        // 嵌入编码直链只在代理形态首段后认，普通回环路径不误抽
+        let scanSegs = (segments.first.map {
+            ["play", "clean", "m3u8", "proxy"].contains($0)
+        } ?? false) ? Array(segments.dropFirst()) : []
+        for seg in scanSegs {
             if let decoded = seg.removingPercentEncoding,
                decoded.hasPrefix("http://") || decoded.hasPrefix("https://") {
                 return decoded
@@ -279,7 +284,13 @@ final class PythonModuleHost {
                         .union(CharacterSet(charactersIn: "-._~"))) ?? String($0) }
                 .joined(separator: "/")
             var q = "do=py&type=play&path=" + encTail
-            if !rawQuery.isEmpty { q += "&" + rawQuery }
+            // rawQuery 不许覆盖 path/type/do（后键覆盖前键会把 tail 换掉）
+            let safeQuery = rawQuery.split(separator: "&").filter { pair in
+                let k = pair.lowercased()
+                return !k.hasPrefix("path=") && !k.hasPrefix("type=")
+                    && !k.hasPrefix("do=")
+            }.joined(separator: "&")
+            if !safeQuery.isEmpty { q += "&" + safeQuery }
             return try await PythonProxyServer.shared.register(
                 module: module, proxyURL: "proxy://" + q)
         }
@@ -498,7 +509,10 @@ final class PythonProxyServer {
             let key = String(rawKey).removingPercentEncoding ?? String(rawKey)
             if key == "do" { continue }
             let rawValue = kv.count > 1 ? String(kv[1]) : ""
-            params[key] = rawValue.removingPercentEncoding ?? rawValue
+            // 首键胜：我们拼的 path/type 在前，尾随 query 同名键不覆盖
+            if params[key] == nil {
+                params[key] = rawValue.removingPercentEncoding ?? rawValue
+            }
         }
         let token = UUID().uuidString.replacingOccurrences(of: "-", with: "")
         lock.lock()

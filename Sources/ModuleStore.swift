@@ -236,12 +236,35 @@ final class ModuleStore: ObservableObject {
                 .networkConnectionLost].contains(code)
     }
 
-    /// 离线/DNS 豁免时只推进 probeAt（防进页反复探），不改既有
-    /// probeOK/probeError/lastError——旧异常不藏、新离线不红。
+    /// 离线豁免只记离线尝试时间节流，不推进 probeAt——推进会续命
+    /// 旧绿（反复离线永久假绿）；probeAt 过期后旧绿自然降未验。
     private func advanceProbeAt(id: String) {
         guard let i = subscriptions.firstIndex(where: { $0.id == id }) else { return }
-        subscriptions[i].probeAt = Date()
+        subscriptions[i].probeOfflineAt = Date()
         saveSubscriptions()
+    }
+
+    /// 子层下载错误归类：全部模块因取消/DNS/离线失败时原样抛
+    /// URLError，不包装成 JSError——包装后手动更新守卫认不出、
+    /// 一次取消/DNS 就标红。任一取消优先抛取消。
+    static func transientDownloadError(
+        _ downloaded: [Int: Result<Data, Error>]) -> Error? {
+        let failures: [Error] = downloaded.values.compactMap {
+            if case .failure(let e) = $0 { return e }; return nil
+        }
+        guard !failures.isEmpty else { return nil }
+        let allTransient = failures.allSatisfy { e in
+            if e is CancellationError { return true }
+            guard let code = (e as? URLError)?.code else { return false }
+            return [.cancelled, .cannotFindHost, .dnsLookupFailed,
+                    .notConnectedToInternet, .dataNotAllowed,
+                    .networkConnectionLost].contains(code)
+        }
+        guard allTransient else { return nil }
+        // 任一取消优先抛取消（手动更新守卫直接认）
+        return failures.first(where: {
+            ($0 as? URLError)?.code == .cancelled || $0 is CancellationError
+        }) ?? failures.first
     }
 
     /// 真探活：实拉订阅地址验 HTTP 200 + 内容是可解析的订阅清单，
@@ -291,7 +314,10 @@ final class ModuleStore: ObservableObject {
         subscriptions[i].probeAt = Date()
         subscriptions[i].probeOK = ok
         subscriptions[i].probeError = error
-        if ok { subscriptions[i].probeDNSFailCount = 0 }
+        if ok {
+            subscriptions[i].probeDNSFailCount = 0
+            subscriptions[i].lastError = nil  // 探活成功清旧错，红了能回绿
+        }
         saveSubscriptions()
     }
 
@@ -300,6 +326,8 @@ final class ModuleStore: ObservableObject {
         let targets = subscriptions.filter {
             $0.enabled && !($0.url ?? "").isEmpty
                 && ($0.probeAt.map { Date().timeIntervalSince($0) > 600 } ?? true)
+                && ($0.probeOfflineAt.map {
+                    Date().timeIntervalSince($0) > 600 } ?? true)
         }
         // 并发上限4滑窗，不全订阅齐发打站
         var queue = targets
@@ -334,7 +362,9 @@ final class ModuleStore: ObservableObject {
             // 手动更新被取消（切页/任务取消）：不推进、不标红、不记错，
             // 与探活 cancelled 口径一致（2号复核旁路残口）
             if (error as? URLError)?.code == .cancelled
-                || error is CancellationError { throw error }
+                || error is CancellationError || Task.isCancelled {
+                throw error
+            }
             // 手动更新遇 DNS 与探活同口径：计数升级，满3才标红
             if let code = (error as? URLError)?.code,
                code == .cannotFindHost || code == .dnsLookupFailed {
@@ -878,6 +908,7 @@ final class ModuleStore: ObservableObject {
             }
         }
         guard result.installed + result.updated + result.skipped.count > 0 else {
+            if let t = Self.transientDownloadError(downloaded) { throw t }
             throw JSError.message(
                 "映匣订阅导入失败：\(entries.count) 个站点都跑不了。\n"
                 + result.failures.prefix(5).joined(separator: "\n"))
@@ -892,8 +923,14 @@ final class ModuleStore: ObservableObject {
         modules.removeAll { $0.subscriptionId == subId && !presentIds.contains($0.id) }
         result.removed = beforeCount - modules.count
         if result.removed > 0 { save() }
+        // 失败全是子层取消/DNS/离线：不写 lastError 标红
+        let transientOnly = Self.transientDownloadError(downloaded) != nil
+            && result.failures.count <= downloaded.values.filter {
+                if case .failure = $0 { return true }; return false
+            }.count
         upsertSubscriptionRecord(id: subId, name: subName, url: sourceURL,
-                                 error: result.failures.isEmpty ? nil
+                                 error: result.failures.isEmpty || transientOnly
+                                     ? nil
                                      : "失败 \(result.failures.count) 个")
         return result
     }
@@ -1052,6 +1089,7 @@ final class ModuleStore: ObservableObject {
             return result
         }
         guard !fetched.isEmpty else {
+            if let t = Self.transientDownloadError(downloaded) { throw t }
             throw JSError.message(result.summary)
         }
 
@@ -1077,8 +1115,13 @@ final class ModuleStore: ObservableObject {
         modules.removeAll { $0.subscriptionId == subId && !manifestIds.contains($0.id) }
         result.removed = before - modules.count
         save()
+        let transientOnly = Self.transientDownloadError(downloaded) != nil
+            && result.failures.count <= downloaded.values.filter {
+                if case .failure = $0 { return true }; return false
+            }.count
         upsertSubscriptionRecord(id: subId, name: subName, url: sourceURL,
-                                 error: result.failures.isEmpty ? nil
+                                 error: result.failures.isEmpty || transientOnly
+                                     ? nil
                                      : "失败 \(result.failures.count) 个（旧版保留）")
         return result
     }

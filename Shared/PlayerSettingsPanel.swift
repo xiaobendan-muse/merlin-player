@@ -135,6 +135,7 @@ enum PlayerPrefs {
                 ? Float(ud.double(forKey: muteSavedKey)) : nil,
             source: ud.string(forKey: muteSourceKey) ?? "") : nil
         ud.set(owner, forKey: muteOwnerKey)
+        ud.removeObject(forKey: "muteSession.orphanRetry")
         ud.set(true, forKey: muteAliveKey)
         ud.set(Date().timeIntervalSince1970, forKey: muteAtKey)
         if state == nil {
@@ -195,13 +196,18 @@ enum PlayerPrefs {
         guard age > 6 else {
             guard ud.string(forKey: "muteSession.orphanRetry") != owner else { return }
             ud.set(owner, forKey: "muteSession.orphanRetry")
+            // 同 owner 回页（claim/touch/手动静音都会刷新 muteAt）不误放：
+            // 重试核 muteAt 未变，变了说明页还活着/用户在操作，放弃补释放
+            let scheduledAt = ud.double(forKey: muteAtKey)
             DispatchQueue.main.asyncAfter(
                 deadline: .now() + max(1, 7 - age)) {
                 if UserDefaults.standard.string(forKey: "muteSession.orphanRetry") == owner {
                     UserDefaults.standard.removeObject(forKey: "muteSession.orphanRetry")
                 }
                 guard UserDefaults.standard.string(forKey: muteOwnerKey)
-                        == owner else { return }
+                        == owner,
+                      UserDefaults.standard.double(forKey: muteAtKey)
+                        == scheduledAt else { return }
                 releaseOrphanStartMute(source: source, restore: restore)
             }
             return

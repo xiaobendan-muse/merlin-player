@@ -129,9 +129,15 @@ enum BackupService {
                          "cookie", "credential", "apikey", "api_key",
                          "accesskey", "access_key", "signature", "sign"]
             for seg in path.lowercased().split(separator: "/").map(String.init) {
-                // marks 整段/整键匹配：/design/、/author/ 不再误杀
+                // marks 拆段匹配：/design/、/author/ 整段不误杀，
+                // /auth-token/、/token.json 复合段拆开命中不漏
                 let key = seg.split(separator: "=").first.map(String.init) ?? seg
-                if marks.contains(key) || marks.contains(seg) { return true }
+                let parts = key.split(whereSeparator: { "-_.".contains($0) })
+                    .map(String.init)
+                if marks.contains(key) || marks.contains(seg)
+                    || parts.contains(where: { marks.contains($0) }) {
+                    return true
+                }
                 // 扩展名段：<32hex>.json / <token>.m3u8 剥扩展名再判
                 var base = seg
                 if let dot = seg.lastIndex(of: "."),
@@ -158,6 +164,15 @@ enum BackupService {
             if var dict = value as? [String: Any] {
                 for key in Array(dict.keys) {
                     if key.lowercased() == "ext" { dict.removeValue(forKey: key); continue }
+                    // 嵌套凭据键整删（cookie/token/auth 等拆段命中，
+                    // author/design 整段不误杀）
+                    let kparts = key.lowercased()
+                        .split(whereSeparator: { "-_.".contains($0) })
+                        .map(String.init)
+                    if kparts.contains(where: {
+                        ["cookie", "token", "authorization", "password",
+                         "passwd", "secret", "credential"].contains($0)
+                    }) { dict.removeValue(forKey: key); continue }
                     if ["url", "subscriptionurl", "sourceurl", "icon"].contains(key.lowercased()) {
                         guard let raw = dict[key] as? String,
                               var c = URLComponents(string: raw),

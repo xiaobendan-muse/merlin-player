@@ -123,6 +123,7 @@ struct SubscriptionRecord: Codable, Identifiable, Hashable {
     var probeOK: Bool? = nil
     var probeError: String? = nil
     var probeDNSFailCount: Int? = nil  // DNS 连续失败计数，满3标红防死订阅假绿
+    var probeOfflineAt: Date? = nil    // 离线探活尝试时间（节流用，不续命旧绿）
     var lastModuleCount: Int? = nil     // 上次更新后模块数
     var prevModuleCount: Int? = nil     // 再上一次模块数，算增减
     /// 模块数变化（无历史回 nil 不编数）

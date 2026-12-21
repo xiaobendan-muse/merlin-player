@@ -105,12 +105,33 @@ def _http(method, url, headers=None, data=None, timeout=20, verify=True, **kw):
                 name = re.sub(r"([a-z])([A-Z])", r"\1_\2", str(name))
                 return [p for p in re.split(r"[^a-z0-9]+", name.lower()) if p]
             def _key_hit(name, extra=()):
+                # 整段匹配但复合 mark 不拆段污染：api-key 只认 apikey/
+                # api+key 组合，裸 api（/api/list）不判凭据；code/key/
+                # sign/pass/verify 等泛词只认独立键或已知复合
+                # （captcha_code/access_token），country_code 不拦。
                 ps = _parts(name)
-                ms = set()
-                for m in marks + extra:
-                    ms.update(_parts(m))
-                return any(p in ms or any(p == a + b for a in ms
-                                          for b in ms) for p in ps)
+                if not ps:
+                    return False
+                strong = {"cookie", "authorization", "auth", "token",
+                          "apikey", "secret", "session", "password",
+                          "passwd", "pwd", "credential", "captcha", "otp",
+                          "verification", "signature"}
+                joined = "".join(ps)
+                compounds = {"apikey", "verifycode", "smscode",
+                             "accesskey", "privatekey", "accesstoken",
+                             "refreshtoken", "authtoken", "authkey",
+                             "captchacode", "otpcode", "authcode",
+                             "smsotp", "userpassword", "loginpassword",
+                             "sessionid", "sessionkey", "signkey",
+                             "secretkey", "accesssecret"}
+                if joined in compounds or joined in strong:
+                    return True
+                if any(p in strong for p in ps):
+                    return True
+                # 泛词独立成键才算（key=/sign=/code=），extra 限定语境
+                if len(ps) == 1 and ps[0] in extra:
+                    return True
+                return False
             safe_headers = {
                 "user-agent", "accept", "accept-language", "accept-encoding",
                 "content-type", "content-length", "host", "connection",
@@ -150,10 +171,14 @@ def _http(method, url, headers=None, data=None, timeout=20, verify=True, **kw):
                 for raw_q in (parts.query, parts.fragment):
                     q = urllib.parse.parse_qsl(raw_q, keep_blank_values=True)
                     if any(_key_hit(k, ("key", "sign", "code", "pass"))
-                           or str(k).lower() in ("t", "sid", "jwt", "skey",
-                                                 "st", "authkey", "sig",
+                           or str(k).lower() in ("sid", "jwt", "skey",
+                                                 "authkey", "sig",
                                                  "csrf", "xsrf", "ak", "sk",
                                                  "phpsessid", "jsessionid")
+                           or (str(k).lower() in ("t", "st")
+                               and len(str(_v)) >= 20
+                               and any(c.isdigit() for c in str(_v))
+                               and any(c.isalpha() for c in str(_v)))
                            for k, _v in q):
                         return True
                 # 路径内嵌 token：/token/<值>、/auth=值、JWT 形态段、
@@ -194,8 +219,9 @@ def _http(method, url, headers=None, data=None, timeout=20, verify=True, **kw):
                     return True
                 # JSON/form 键名形态 "auth": / auth=（词边界正则已覆盖
                 # 大多，此处兜带连字符/点号的键）
-                if re.search(r"(auth|pwd|captcha|token|secret|password|"
-                             r"passwd|otp|credential)[\w.\-]*\s*[=:]", text):
+                if re.search(r"(?<![a-z0-9_])(auth|pwd|captcha|token|secret|"
+                             r"password|passwd|otp|credential)"
+                             r"(?![a-z])[\w.\-]*\s*[=:]", text):
                     return True
                 # 复合键：access_token/user_password/captchaCode/otp_code
                 # 词边界被 _ 挡、camelCase 无边界，逐键抽名归一后查包含
