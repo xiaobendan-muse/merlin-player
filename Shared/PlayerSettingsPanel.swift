@@ -1059,7 +1059,7 @@ struct FullscreenPlayerChrome<AirPlay: View, Progress: View>: View {
                     }
                 }
             }
-            .offset(y: -6)
+            .offset(y: 0) // 全屏上排下移2mm约6pt统一
         }
         }
         .frame(height: 72)
