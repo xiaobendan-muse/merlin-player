@@ -2430,6 +2430,15 @@ struct EnvVarsView: View {
     var body: some View {
         NavigationStack {
             Form {
+                // 模块声明的变量（javdb_user/pass 等）：没添加过也要有行可填，
+                // 旧版只显自己添加，声明键无处填、注入永远空
+                if !envKeySources.isEmpty {
+                    Section("模块声明") {
+                        ForEach(envKeySources, id: \.key) { entry in
+                            EnvValueRow(envKey: entry.key, sources: entry.sources)
+                        }
+                    }
+                }
                 Section("自己添加") {
                     // 网盘同步变量不在此重复显示/可删，配置中心为正本
                     ForEach(customKeys.filter { !Self.isNetdiskKey($0) },

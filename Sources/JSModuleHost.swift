@@ -224,18 +224,55 @@ final class JSModuleHost {
                 // 补扫只认引号字面量/cookies.x 明确引用，裸子串不算声明
                 var derivedPaths = entry == "__meta" ? [] : (module.envPaths ?? [])
                 if entry != "__meta" {
+                    // 全账号键（网盘+汽水/网易云/优酷/腾讯/爱奇艺/B站）：
+                    // 存量模块 envPaths 旧表缺后补键，运行时按明确引用补扫
                     for k in ["woniu_cookie", "quark_cookie", "pan115_cookie",
-                              "baidu_cookie", "uc_cookie", "ali_cookie"]
+                              "baidu_cookie", "uc_cookie", "ali_cookie",
+                              "netease", "netease_cookie", "qishui", "qishui_cookie",
+                              "youku", "youku_cookie", "tencent", "tencent_cookie",
+                              "iqiyi", "iqiyi_cookie", "bilibili", "bilibili_cookie",
+                              "googledrive", "googledrive_cookie",
+                              "javdb_user", "javdb_pass", "cf_clearance"]
                     where (module.code.contains("\"" + k + "\"")
                            || module.code.contains("'" + k + "'")
                            || module.code.contains("." + k))
                         && !derivedPaths.contains("custom." + k) {
                         derivedPaths.append("custom." + k)
                     }
-                    for pan in ["woniu", "quark", "pan115", "baidu", "uc", "aliyun"]
+                    for pan in ["uc", "xunlei", "quark", "baidu", "aliyun", "pan115", "pan123", "tianyi",
+                              "woniu", "pikpak", "googledrive", "qishui", "netease",
+                              "youku", "tencent", "iqiyi", "bilibili"]
                     where module.code.contains("cookies." + pan)
                         && !derivedPaths.contains("cookies." + pan) {
                         derivedPaths.append("cookies." + pan)
+                    }
+                    // 所有变量同病一起修：代码里明确写 $env.custom.x /
+                    // custom.x / cookies.x（或 ["x"] 形态）即算声明，
+                    // 存量 envPaths 旧表缺谁补谁（javdb_user/pass 等），
+                    // 不再逐键打补丁。只注入用户已填/账号中心的值，
+                    // __meta probe 期上面已清空不注入。
+                    if let re = try? NSRegularExpression(
+                        pattern: "(?:custom|cookies)(?:\\.([A-Za-z_$][A-Za-z0-9_$]*)|\\[\\s*[\"']([A-Za-z_$][A-Za-z0-9_$]*)[\"']\\s*\\])") {
+                        let ns = module.code as NSString
+                        for m in re.matches(in: module.code,
+                                            range: NSRange(location: 0, length: ns.length)) {
+                            let whole = ns.substring(with: m.range)
+                            let kind = whole.hasPrefix("cookies") ? "cookies" : "custom"
+                            let r = m.range(at: 1).location != NSNotFound ? m.range(at: 1) : m.range(at: 2)
+                            guard r.location != NSNotFound else { continue }
+                            let key = ns.substring(with: r)
+                            if ["__proto__", "prototype", "constructor"].contains(key) { continue }
+                            let path = kind + "." + key
+                            if !derivedPaths.contains(path) { derivedPaths.append(path) }
+                        }
+                    }
+                    // 用户在环境变量页自己添加的键：代码引号/属性明确引用即注入
+                    for k in UserDefaults.standard.stringArray(forKey: "env.customKeys") ?? []
+                    where (module.code.contains("\"" + k + "\"")
+                           || module.code.contains("'" + k + "'")
+                           || module.code.contains("." + k))
+                        && !derivedPaths.contains("custom." + k) {
+                        derivedPaths.append("custom." + k)
                     }
                 }
                 if !derivedPaths.isEmpty {

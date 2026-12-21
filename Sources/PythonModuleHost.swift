@@ -162,7 +162,8 @@ final class PythonModuleHost {
         var out: [String: String] = [:]
         let keys = UserDefaults.standard.stringArray(forKey: "env.customKeys") ?? []
         for key in keys where module.code.contains("\"\(key)\"")
-            || module.code.contains("'\(key)'") {
+            || module.code.contains("'\(key)'")
+            || module.code.contains(".\(key)") {
             if let v = SecureStore.get("env.custom.\(key)"), !v.isEmpty {
                 out[key] = v
             }
@@ -170,7 +171,11 @@ final class PythonModuleHost {
         // 已知网盘键不依赖 customKeys 登记：只填 env.custom.woniu_cookie
         // 未登记时也要注入（蜗牛案全链最后一环）
         for key in ["woniu_cookie", "quark_cookie", "pan115_cookie",
-                    "baidu_cookie", "uc_cookie", "ali_cookie"]
+                    "baidu_cookie", "uc_cookie", "ali_cookie",
+                    "netease_cookie", "qishui_cookie", "youku_cookie",
+                    "tencent_cookie", "iqiyi_cookie", "bilibili_cookie",
+                    "googledrive_cookie", "javdb_user", "javdb_pass",
+                    "cf_clearance"]
         where out[key] == nil && (module.code.contains("\"\(key)\"")
             || module.code.contains("'\(key)'")
             || module.code.contains(".\(key)")) {
@@ -181,7 +186,9 @@ final class PythonModuleHost {
             }
         }
         for name in ["uc", "xunlei", "quark", "baidu", "aliyun", "pan115",
-                     "pan123", "tianyi", "woniu", "pikpak"] {
+                     "pan123", "tianyi", "woniu", "pikpak", "googledrive",
+                     "qishui", "netease", "youku", "tencent", "iqiyi",
+                     "bilibili"] {
             guard let v = SecureStore.get("cookie.\(name)"), !v.isEmpty else { continue }
             // 短键与 _cookie 长键都认：只存 cookie.pan115 的用户，
             // 蜘蛛读 pan115_cookie 也要拿得到（4号遗留）

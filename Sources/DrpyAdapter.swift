@@ -55,7 +55,9 @@ enum DrpyAdapter {
         // 每个变量来源列全部 20 源）：已知键字面量 + cfg("x")/ENV.get("x") 形态
         var envKeys: [String] = []
         let known = ["quark_cookie", "pan115_cookie", "baidu_cookie", "uc_cookie",
-                     "woniu_cookie", "javdb_user", "javdb_pass", "cf_clearance"]
+                     "woniu_cookie", "netease_cookie", "qishui_cookie",
+                     "youku_cookie", "tencent_cookie", "iqiyi_cookie",
+                     "bilibili_cookie", "javdb_user", "javdb_pass", "cf_clearance"]
         for k in known where code.contains(k) { envKeys.append("custom." + k) }
         if let re = try? NSRegularExpression(
             pattern: #"(?:cfg|ENV\.get)\(\s*["']([a-z][a-z0-9_]{1,40})["']"#) {
@@ -69,7 +71,9 @@ enum DrpyAdapter {
         // 网盘 Cookie 声明：只认代码里字面引用（$env.cookies.x / cookies.x /
         // ENV.get("x") / cfg("x")），宿主只按声明注入，不再全量给八家。
         for pan in ["uc", "xunlei", "quark", "baidu", "aliyun", "ali",
-                    "pan115", "pan123", "123", "tianyi", "189", "woniu", "pikpak"] {
+                    "pan115", "pan123", "123", "tianyi", "189", "woniu", "pikpak",
+                    "googledrive", "qishui", "netease", "youku", "tencent",
+                    "iqiyi", "bilibili"] {
             let pats = ["cookies." + pan, "cookies[\"" + pan + "\"]",
                         "cookies['" + pan + "']",
                         "\"" + pan + "_cookie\"", "'" + pan + "_cookie'",
