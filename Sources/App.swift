@@ -2249,15 +2249,32 @@ struct DetailView: View {
 
     // 恢复上次看到的线路/集，大播放键与选集高亮都对准它
     private func restoreSelection(_ d: DetailResult) {
-        guard let entry = HistoryStore.shared.entries.first(where: { $0.id == "\(module.id)|\(d.id)" }),
-              let key = entry.progressKey else { return }
-        let parts = key.split(separator: "|", maxSplits: 4).map(String.init)
-        guard parts.count == 5,
-              let si = d.sources.firstIndex(where: { $0.id == parts[2] }),
-              let ei = d.sources[si].episodes.firstIndex(where: { $0.id == parts[3] })
-        else { return }
-        sourceIndex = si
-        episodeIndex = ei
+        // 先认历史 progressKey；对不上（源站 id/集名变了）扫落盘进度
+        // 同剧前缀取进度最大的一条定位续播集，不默认第1集从0播
+        let dict = UserDefaults.standard.dictionary(forKey: SettingsKey.progress)
+            as? [String: Int] ?? [:]
+        var keys: [String] = []
+        if let entry = HistoryStore.shared.entries.first(
+            where: { $0.id == "\(module.id)|\(d.id)" }),
+           let key = entry.progressKey { keys.append(key) }
+        keys += dict.filter { $0.key.hasPrefix("\(module.id)|\(d.id)|") && $0.value > 5 }
+            .sorted { $0.value > $1.value }.map(\.key)
+        for key in keys {
+            let parts = key.split(separator: "|", maxSplits: 4).map(String.init)
+            guard parts.count == 5 else { continue }
+            if let si = d.sources.firstIndex(where: { $0.id == parts[2] }),
+               let ei = d.sources[si].episodes.firstIndex(
+                   where: { $0.id == parts[3] || $0.name == parts[4] }) {
+                sourceIndex = si; episodeIndex = ei; return
+            }
+            // 线路 id 也变了：按集名全线路找
+            for (si, src) in d.sources.enumerated() {
+                if let ei = src.episodes.firstIndex(
+                    where: { $0.id == parts[3] || $0.name == parts[4] }) {
+                    sourceIndex = si; episodeIndex = ei; return
+                }
+            }
+        }
     }
 }
 
@@ -2402,8 +2419,18 @@ struct PlayerPage: View {
     private var aetherStartAt: Double {
         guard !isLiveStream else { return 0 }
         let defaults = UserDefaults.standard
-        let saved = (defaults.object(forKey: SettingsKey.rememberProgress) as? Bool ?? true)
-            ? Double((defaults.dictionary(forKey: SettingsKey.progress) as? [String: Int] ?? [:])[progressKey] ?? 0) : 0
+        let dict = defaults.dictionary(forKey: SettingsKey.progress) as? [String: Int] ?? [:]
+        var saved = (defaults.object(forKey: SettingsKey.rememberProgress) as? Bool ?? true)
+            ? Double(dict[progressKey] ?? 0) : 0
+        if saved <= 5 {
+            // exact key 对不上（集名/id 变）扫同剧同集落盘进度兜底
+            let prefix = "\(module.id)|\(detail.id)|"
+            saved = Double(dict.filter {
+                $0.key.hasPrefix(prefix)
+                    && ($0.key.contains("|\(episode.id)|")
+                        || $0.key.hasSuffix("|\(episode.name)"))
+            }.values.max() ?? 0)
+        }
         // 只按本剧标记跳片头，不用全局默认秒数（用户定版）；续播位置更靠后时以续播为准。
         // 实时进度优先于落盘值（落盘约5秒一写）：万一视图重建也续回当前秒，不归0
         return max(saved, liveResumeAt, Double(defaults.integer(forKey: "skipIntro." + detail.title)))
@@ -2888,7 +2915,7 @@ struct PlayerPage: View {
                                           StallMemory.clear(line: stallLine, ifBadKernel: "aether")
                                           kernel = "aether"
                                       },
-                                      resumeAt: liveResumeAt,
+                                      resumeAt: aetherStartAt,
                                       onFullscreenTap: { showFullscreen.toggle() }, inline: inline,
                                       isFavorite: isFavorite, onToggleFavorite: { toggleFavorite() })
                         .ignoresSafeArea(edges: inline ? [] : .all)

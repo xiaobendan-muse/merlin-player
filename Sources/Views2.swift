@@ -4256,6 +4256,7 @@ struct DirectPlayerPage: View {
                                  fallbackLabel: "切 Aether 播放",
                         failedKernels: failedKernelList,
                                  onErrorFallback: { StallMemory.clear(line: stallLine, ifBadKernel: "aether"); kernel = "aether" },
+                                 resumeAt: aetherStartAt,
                                  onFullscreenTap: { toggleDirectFullscreen() }, inline: inlineWindow,
                                  closeExitsFullscreenOnly: inlineEmbedded && showFullscreen,
                                  isFavorite: isFavorite, onToggleFavorite: { toggleFavorite() })
