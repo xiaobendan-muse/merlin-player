@@ -195,7 +195,7 @@ struct RexOverlay: View {
     private var centerControls: some View {
         HStack(spacing: 22) {
             if !isLive {
-                glassButton("gobackward") {
+                glassButton([5,10,15,30,60].contains(seekSeconds) ? "gobackward.\(seekSeconds)" : "gobackward") {
                     onInteract()
                     coordinator.seek(time: TimeInterval(max(0, coordinator.currentTime - seekSeconds)))
                 }
@@ -213,7 +213,7 @@ struct RexOverlay: View {
             }
             .accessibilityLabel(coordinator.isPaused ? "播放" : "暂停")
             if !isLive {
-                glassButton("goforward") {
+                glassButton([5,10,15,30,60].contains(seekSeconds) ? "goforward.\(seekSeconds)" : "goforward") {
                     onInteract()
                     coordinator.seek(time: TimeInterval(coordinator.currentTime + seekSeconds))
                 }

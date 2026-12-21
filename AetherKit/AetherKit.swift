@@ -1088,7 +1088,7 @@ struct AetherTrialView: View {
     private var centerControls: some View {
         HStack(spacing: 22) {
             if !isLive {
-                glassButton("gobackward") {
+                glassButton([5,10,15,30,60].contains(seekSeconds) ? "gobackward.\(seekSeconds)" : "gobackward") {
                     pokeControls()
                     seekAndResume(max(pos - Double(seekSeconds), 0))
                 }
@@ -1102,7 +1102,7 @@ struct AetherTrialView: View {
             }
             .accessibilityLabel(playing ? "暂停" : "播放")
             if !isLive {
-                glassButton("goforward") {
+                glassButton([5,10,15,30,60].contains(seekSeconds) ? "goforward.\(seekSeconds)" : "goforward") {
                     pokeControls()
                     seekAndResume(pos + Double(seekSeconds))
                 }

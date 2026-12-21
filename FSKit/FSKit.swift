@@ -789,7 +789,7 @@ private struct FSPlayerTrialView: View {
     private var centerControls: some View {
         HStack(spacing: 22) {
             if !isLive {
-                glassButton("gobackward") {
+                glassButton([5,10,15,30,60].contains(seekSeconds) ? "gobackward.\(seekSeconds)" : "gobackward") {
                     pokeControls()
                     seek(to: max(pos - Double(seekSeconds), 0))
                 }
@@ -803,7 +803,7 @@ private struct FSPlayerTrialView: View {
             }
             .accessibilityLabel(playing ? "暂停" : "播放")
             if !isLive {
-                glassButton("goforward") {
+                glassButton([5,10,15,30,60].contains(seekSeconds) ? "goforward.\(seekSeconds)" : "goforward") {
                     pokeControls()
                     seek(to: dur > 0 ? min(pos + Double(seekSeconds), dur) : pos + Double(seekSeconds))
                 }
