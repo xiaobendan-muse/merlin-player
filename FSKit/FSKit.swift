@@ -704,6 +704,22 @@ private struct FSPlayerTrialView: View {
                     Text(clockText).font(.subheadline.monospacedDigit())
                         .foregroundStyle(.white).lineLimit(1).fixedSize()
                 }
+                // 全详情页统一（原生/Aether/FS）：弹幕左投屏右、小尺寸、
+                // offset-33 进黑顶带（下移6mm后与原生同位，坐标见 RexOverlay）
+                if onOpenDanmakuPanel != nil || onToggleDanmaku != nil {
+                    Button {
+                        pokeControls()
+                        openSettings(page: "danmaku")
+                    } label: {
+                        Text("D").font(.footnote.bold())
+                            .overlay(RoundedRectangle(cornerRadius: 5).stroke(.white.opacity(0.9), lineWidth: 1.5).frame(width: 16, height: 16)).foregroundStyle(.white)
+                            .frame(width: 18, height: 18)
+                            .shadow(color: .black.opacity(0.8), radius: 2, y: 1)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("弹幕")
+                    .offset(y: -33)
+                }
                 Button {
                     // FS 是 FFmpeg 本地渲染，无外部播放：点 AirPlay 切原生再投，不假装能投
                     pokeControls()
@@ -712,24 +728,13 @@ private struct FSPlayerTrialView: View {
                         object: "FS 内核不能投屏，已切系统原生，再点 AirPlay 选电视")
                     onKernel("avplayer")
                 } label: {
-                    Image(systemName: "airplayvideo").font(.headline.bold()).foregroundStyle(.white)
-                        .frame(width: 30, height: 30)
+                    Image(systemName: "airplayvideo").font(.system(size: 15)).foregroundStyle(.white)
+                        .frame(width: 20, height: 20)
                         .shadow(color: .black.opacity(0.8), radius: 2, y: 1)
                         .contentShape(Rectangle())
                 }
                 .accessibilityLabel("AirPlay 投屏（切原生）")
-                if onOpenDanmakuPanel != nil || onToggleDanmaku != nil {
-                    Button {
-                        pokeControls()
-                        openSettings(page: "danmaku")
-                    } label: {
-                        Text("D").font(.headline.bold())
-                            .overlay(RoundedRectangle(cornerRadius: 5).stroke(.white.opacity(0.9), lineWidth: 1.5).frame(width: 22, height: 22)).foregroundStyle(.white)
-                            .frame(width: 30, height: 30)
-                            .contentShape(Rectangle())
-                    }
-                    .accessibilityLabel("弹幕")
-                }
+                .offset(y: -33)
             // 设置只留底栏 … 一个入口，顶栏齿轮已撤（重复）
             }
             .frame(width: geo.size.width, height: 44)

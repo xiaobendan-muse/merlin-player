@@ -1011,22 +1011,26 @@ struct AetherTrialView: View {
                 Text(clockText).font(.subheadline.monospacedDigit())
                     .foregroundStyle(.white).lineLimit(1).fixedSize()
             }
-            AetherAirPlayButton()
-                .frame(width: 30, height: 30)
-                .accessibilityLabel("AirPlay 投屏")
+            // 全详情页统一（原生/Aether/FS）：弹幕左投屏右、小尺寸、
+            // offset-33 进黑顶带（下移6mm后与原生同位，坐标见 RexOverlay）
             if onOpenDanmakuPanel != nil || onToggleDanmaku != nil {
                 Button {
                     pokeControls()
                     openSettings(page: "danmaku")
                 } label: {
-                    Text("D").font(.headline.bold())
-                        .overlay(RoundedRectangle(cornerRadius: 5).stroke(.white.opacity(0.9), lineWidth: 1.5).frame(width: 22, height: 22)).foregroundStyle(.white)
-                        .frame(width: 30, height: 30)
+                    Text("D").font(.footnote.bold())
+                        .overlay(RoundedRectangle(cornerRadius: 5).stroke(.white.opacity(0.9), lineWidth: 1.5).frame(width: 16, height: 16)).foregroundStyle(.white)
+                        .frame(width: 18, height: 18)
                         .shadow(color: .black.opacity(0.8), radius: 2, y: 1)
                         .contentShape(Rectangle())
                 }
                 .accessibilityLabel("弹幕")
+                .offset(y: -33)
             }
+            AetherAirPlayButton()
+                .frame(width: 20, height: 20)
+                .accessibilityLabel("AirPlay 投屏")
+                .offset(y: -33)
             // 设置只留底栏 … 一个入口，顶栏齿轮已撤（重复）
         }
         .frame(width: geo.size.width, height: 44)
