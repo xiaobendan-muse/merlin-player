@@ -100,6 +100,19 @@ struct NetdiskProvider: Identifiable {
               loginMarks: [], verified: false, appScheme: "pikpak://"),
         .init(id: "googledrive", name: "Google Drive", url: "https://drive.google.com/",
               loginMarks: [], verified: false, appScheme: "googledrive://"),
+        // 账号中心：音乐/视频账号 Cookie 同处集中填，同步注入对应键
+        .init(id: "qishui", name: "汽水音乐", url: "https://www.qishui.com/",
+              loginMarks: [], verified: false),
+        .init(id: "netease", name: "网易云音乐", url: "https://music.163.com/",
+              loginMarks: [["MUSIC_U"]], verified: false),
+        .init(id: "youku", name: "优酷", url: "https://www.youku.com/",
+              loginMarks: [], verified: false),
+        .init(id: "tencent", name: "腾讯视频", url: "https://v.qq.com/",
+              loginMarks: [], verified: false),
+        .init(id: "iqiyi", name: "爱奇艺", url: "https://www.iqiyi.com/",
+              loginMarks: [], verified: false),
+        .init(id: "bilibili", name: "哔哩哔哩", url: "https://www.bilibili.com/",
+              loginMarks: [["SESSDATA"]], verified: false),
     ]
     /// 一次登录同步全部源变量；清空同步清全部别名
     static func syncSave(_ provider: NetdiskProvider, cookie: String) {
@@ -222,7 +235,7 @@ struct NetdiskView: View {
             }
             .padding(16)
         }
-        .navigationTitle("网盘配置中心")
+        .navigationTitle("账号中心")
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Button(editOrder ? "完成" : "盘序") { editOrder.toggle() }

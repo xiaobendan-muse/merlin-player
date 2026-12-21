@@ -210,7 +210,7 @@ final class JSModuleHost {
                 ctx.evaluateScript(Self.shim)
                 // 网盘 Cookie 全集（NetdiskProvider 同口径）：canonical 名 + 常用别名
                 var panCookies: [String: String] = [:]
-                for name in ["uc", "xunlei", "quark", "baidu", "aliyun", "pan115", "pan123", "tianyi"] {
+                for name in ["uc", "xunlei", "quark", "baidu", "aliyun", "pan115", "pan123", "tianyi", "woniu", "pikpak", "googledrive", "qishui", "netease", "youku", "tencent", "iqiyi", "bilibili"] {
                     panCookies[name] = SecureStore.get("cookie.\(name)") ?? ""
                 }
                 panCookies["ali"] = panCookies["aliyun"]

@@ -46,7 +46,7 @@ async function category({ categoryId, page = 1, filters = {}, siteId }) {
     if (seen.has(id)) continue;
     seen.add(id);
     const rating = Number(row.rate) > 0 && Number(row.rate) <= 10 ? Number(row.rate) : null;
-    const summary = [rating && "豆瓣 " + rating, row.episodes_info].filter(Boolean).join(" · ") || undefined;
+    const summary = row.episodes_info || undefined;
     const poster = artwork(row.cover);
     items.push({ id, title, rating, poster, summary,
       ref: { doubanId: id, title, mediaType: type, poster, rating, summary } });
@@ -96,8 +96,37 @@ async function home(params = {}) {
 async function detail({ itemId, ref }) {
   if (!/^\d+$/.test(itemId) || itemId !== ref?.doubanId || !ref.title)
     throw new Error("豆瓣影片标识不匹配");
-  return { id: itemId, title: ref.title, poster: ref.poster, summary: ref.summary,
-    rating: ref.rating, mediaType: ref.mediaType, sources: [], url: base + "subject/" + itemId + "/" };
+  // 详情补齐字段（照 TMDB 那套：年份/类型/演员/简介/评分），
+  // summary 只放简介，不再拼评分（评分重复两行根因）
+  let extra = {};
+  try {
+    const data = await get("https://m.douban.com/rexxar/api/v2/movie/" + itemId, {},
+      "https://m.douban.com/movie/subject/" + itemId + "/", 6000);
+    if (String(data.id) === itemId) {
+      const names = list => (Array.isArray(list) ? list : [])
+        .map(x => x && x.name).filter(Boolean);
+      const cast = (Array.isArray(data.actors) ? data.actors : []).slice(0, 20)
+        .filter(x => x && x.name)
+        .map(x => ({ name: x.name,
+          avatar: artwork(x.avatar && (x.avatar.large || x.avatar.normal)) }));
+      extra = {
+        title: data.title || ref.title,
+        summary: data.intro || undefined,
+        year: data.year && String(data.year),
+        genres: Array.isArray(data.genres) ? data.genres : undefined,
+        actors: names(data.actors),
+        cast: cast.length ? cast : undefined,
+        doubanRating: Number(data.rating && data.rating.value) || ref.rating,
+        status: data.episodes_info || (data.episodes_count
+          ? "共" + data.episodes_count + "集" : undefined),
+        backdrop: artwork(data.cover && data.cover.image &&
+          data.cover.image.large && data.cover.image.large.url)
+      };
+    }
+  } catch { /* 补字段失败不挡详情，退回列表已有字段 */ }
+  return { id: itemId, title: ref.title, poster: ref.poster,
+    mediaType: ref.mediaType, sources: [],
+    url: base + "subject/" + itemId + "/", ...extra };
 }
 
 globalThis.hawk = {

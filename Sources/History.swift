@@ -41,13 +41,33 @@ final class HistoryStore: ObservableObject {
         // 旧版直接覆盖，继续观看越播越没图
         let keptPoster = (poster?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
             ? Self.scrub(poster) : entries.first { $0.id == id }?.poster
-        entries.removeAll { $0.id == id }
+        // 同片合并：不同源/线路同名只留最新一条（进度取最新记录的 key）
+        entries.removeAll { $0.id == id || Self.normTitle($0.title) == Self.normTitle(title) }
         entries.insert(HistoryEntry(id: id, title: title, poster: keptPoster,
                                    date: Date(), progressKey: progressKey, moduleId: moduleId, itemId: itemId, itemRef: itemRef), at: 0)
         entries = Array(entries.prefix(100))
         if let data = try? JSONEncoder().encode(entries) {
             UserDefaults.standard.set(data, forKey: key)
         }
+    }
+    static func normTitle(_ t: String) -> String {
+        var v = t.lowercased()
+        for sep in ["·第", " 第", "·ep", " ep"] {
+            if let r = v.range(of: sep) { v = String(v[..<r.lowerBound]) }
+        }
+        return v.components(separatedBy: CharacterSet.alphanumerics.inverted).joined()
+    }
+    /// 存量同片多条合并显示：取进度最大（最新看到处），同进度取最近日期
+    var mergedEntries: [HistoryEntry] {
+        var best: [String: HistoryEntry] = [:]
+        for e in entries {
+            let k = Self.normTitle(e.title)
+            if let cur = best[k] {
+                let a = progressSeconds(e) ?? 0, b = progressSeconds(cur) ?? 0
+                if a > b || (a == b && e.date > cur.date) { best[k] = e }
+            } else { best[k] = e }
+        }
+        return best.values.sorted { $0.date > $1.date }
     }
     func remove(_ e: HistoryEntry) {
         entries.removeAll { $0.id == e.id }
@@ -115,7 +135,7 @@ struct HistoryView: View {
     @AppStorage("catBase") private var catBase = ""
     var body: some View {
         List {
-            ForEach(store.entries) { e in
+            ForEach(store.mergedEntries) { e in
             if let mid = e.moduleId, mid.hasPrefix("cat|"), let iid = e.itemId {
                 // moduleId 新格式 cat|<base>|<key>|<api>|<name>，旧格式无 api，与继续观看同口径
                 if let rec = CatSite.fromHistory(moduleId: mid, currentBase: catBase) {

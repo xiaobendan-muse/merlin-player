@@ -1039,23 +1039,30 @@ struct FullscreenPlayerChrome<AirPlay: View, Progress: View>: View {
                 if PlayerPrefs.buttonVisible("rotate") {
                     iconButton("rotate.right", label: "切竖屏", action: onRotate)
                 }
-                if PlayerPrefs.buttonVisible("refresh") {
-                    iconButton("arrow.clockwise", label: "刷新重拉", action: onRefresh)
-                }
                 Spacer()
-                if let onPiP, PlayerPrefs.buttonVisible("pip") {
-                    iconButton("pip.enter", label: "画中画", action: onPiP)
+                // 顶栏精简：画中画/喜欢/截图/倍速收进更多
+                Menu {
+                    if let onPiP { Button("画中画", systemImage: "pip.enter") { onInteract(); onPiP() } }
+                    if let isFavorite, let onFavorite {
+                        Button(isFavorite ? "取消喜欢" : "喜欢",
+                               systemImage: isFavorite ? "bookmark.fill" : "bookmark") {
+                            onInteract(); onFavorite()
+                        }
+                    }
+                    Button("截图", systemImage: "camera") { onInteract(); onScreenshot() }
+                    if !isLive {
+                        Button("倍速", systemImage: "gauge.with.dots.needle.50percent") {
+                            onInteract(); onSpeed()
+                        }
+                    }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                        .font(.system(size: 19)).foregroundStyle(.white)
+                        .frame(width: 36, height: 36)
+                        .shadow(color: .black.opacity(0.8), radius: 2, y: 1)
+                        .contentShape(Rectangle())
                 }
-                if let isFavorite, let onFavorite, PlayerPrefs.buttonVisible("favorite") {
-                    iconButton(isFavorite ? "bookmark.fill" : "bookmark",
-                               label: isFavorite ? "取消喜欢" : "喜欢", action: onFavorite)
-                }
-                if PlayerPrefs.buttonVisible("screenshot") {
-                    iconButton("camera", label: "截图", action: onScreenshot)
-                }
-                if !isLive, PlayerPrefs.buttonVisible("speed") {
-                    iconButton("gauge.with.dots.needle.50percent", label: "倍速", action: onSpeed)
-                }
+                .accessibilityLabel("更多")
             }
         }
         }
@@ -1200,11 +1207,17 @@ enum PlayerScreenshot {
                                         kCVPixelFormatType_32BGRA])
         item.add(output)
         defer { item.remove(output) }
-        let t = item.currentTime()
-        guard output.hasNewPixelBuffer(forItemTime: t),
-              let buffer = output.copyPixelBuffer(forItemTime: t, itemTimeForDisplay: nil)
-        else { return nil }
-        return image(from: buffer)
+        // 新挂 output 首帧常未就绪（hasNew=false 点了没反应根因）：
+        // 不看 hasNew 直接 copy，取不到短等重试
+        for _ in 0..<10 {
+            let t = item.currentTime()
+            if let buffer = output.copyPixelBuffer(forItemTime: t,
+                                                   itemTimeForDisplay: nil) {
+                return image(from: buffer)
+            }
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+        return nil
     }
 
     // 画面层快照（FS/Aether 软件渲染路）：截整窗，调用方先藏控制层

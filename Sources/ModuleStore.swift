@@ -110,6 +110,12 @@ final class ModuleStore: ObservableObject {
         save()
     }
     private func save() { saveJSON(modules, to: fileURL) }
+    /// 文件夹里的源拖到媒体库外层：解除订阅归属成独立模块（订阅更新可能重新归组）
+    func detachModule(_ id: String) {
+        guard let i = modules.firstIndex(where: { $0.id == id }) else { return }
+        modules[i].subscriptionId = nil
+        save()
+    }
     private func saveSubscriptions() { saveJSON(subscriptions, to: subscriptionsURL) }
 
     // MARK: 订阅记录

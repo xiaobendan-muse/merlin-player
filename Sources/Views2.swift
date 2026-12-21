@@ -224,7 +224,7 @@ struct ContinueWatchingView: View {
                 }.padding(.horizontal, 16)
                 ScrollView(.horizontal, showsIndicators: false) {
                     LazyHStack(alignment: .top, spacing: 12) {
-                        ForEach(historyStore.entries.prefix(12)) { e in
+                        ForEach(historyStore.mergedEntries.prefix(12)) { e in
                             NavigationLink {
                                 if let mid = e.moduleId, mid.hasPrefix("cat|"), let iid = e.itemId {
                                     if let rec = CatSite.fromHistory(moduleId: mid, currentBase: catBase) {
@@ -289,7 +289,12 @@ struct ContinueWatchingView: View {
 }
 
 struct TMDBHomeView: View {
+    @EnvironmentObject var store: ModuleStore
+    @AppStorage("discover.source") private var discoverSource = "douban"
     private var tmdbKey: String { SecureStore.get(SettingsKey.tmdbKey) ?? "" }
+    private var effectiveSource: String {
+        tmdbKey.isEmpty ? "douban" : discoverSource
+    }
     @State private var sections: [(String, [TMDBItem])] = []
     private var orderedSections: [(String, [TMDBItem])] {
         let order = UserDefaults.standard.stringArray(forKey: "home.sectionOrder") ?? []
@@ -307,12 +312,28 @@ struct TMDBHomeView: View {
     // 程序化导航：点击先清后设重触发，防手势竞态/identity 残留吞点击（偶发没反应）
     @State private var navItem: TMDBItem?
 
+    private var discoverPicker: some View {
+        Picker("数据源", selection: Binding(
+            get: { effectiveSource },
+            set: { discoverSource = $0 })) {
+            Text("豆瓣").tag("douban")
+            Text(tmdbKey.isEmpty ? "TMDB（未填 Key）" : "TMDB").tag("tmdb")
+        }
+        .pickerStyle(.segmented)
+        .padding(.horizontal, 16).padding(.vertical, 8)
+    }
     var body: some View {
         NavigationStack {
             ZStack {
                 Theme.bg.ignoresSafeArea()
-                if tmdbKey.isEmpty {
-                    // 不填 TMDB 也有内容：直接拉已启用源的首页推荐（照映匣，源即首页）
+                if effectiveSource == "douban",
+                   let m = store.modules.first(where: { $0.id == "lab.douban-discover" }) {
+                    // 发现页数据源切换：豆瓣无 Key 默认，TMDB 填 Key 开
+                    VStack(spacing: 0) {
+                        discoverPicker
+                        ModuleHomeView(module: m)
+                    }
+                } else if tmdbKey.isEmpty {
                     SourceHomeView()
                 } else if loading && sections.isEmpty {
                     ProgressView().controlSize(.large)
@@ -347,8 +368,8 @@ struct TMDBHomeView: View {
                                 .background(Theme.card, in: RoundedRectangle(cornerRadius: Theme.Radius.m))
                                 .padding(.horizontal, 16)
                             }
+                            discoverPicker
                             ContinueWatchingView()
-                            DoubanEntryView()
                             ForEach(orderedSections, id: \.0) { section in
                                 VStack(alignment: .leading, spacing: 10) {
                                     NavigationLink {
@@ -995,13 +1016,19 @@ struct HorizontalResourceCard: View {
     let bucket: String
     let title: String
     var subtitle: String = ""
+    var isPlaying: Bool = false
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Text(bucket.isEmpty ? "资源" : bucket)
                     .font(.headline.bold())
                 Spacer(minLength: 0)
-                Image(systemName: "play.circle.fill").foregroundStyle(Theme.accent)
+                if isPlaying {
+                    Label("正在播放", systemImage: "waveform")
+                        .font(.caption.bold()).foregroundStyle(Theme.accent)
+                } else {
+                    Image(systemName: "play.circle.fill").foregroundStyle(Theme.accent)
+                }
             }
             Text(title)
                 .font(.subheadline)
@@ -1015,7 +1042,10 @@ struct HorizontalResourceCard: View {
         }
         .frame(width: 200, alignment: .leading)
         .padding(14)
-        .background(Theme.card, in: RoundedRectangle(cornerRadius: Theme.Radius.l))
+        .background(isPlaying ? Theme.accent.opacity(0.12) : Theme.card,
+                    in: RoundedRectangle(cornerRadius: Theme.Radius.l))
+        .overlay(RoundedRectangle(cornerRadius: Theme.Radius.l).stroke(
+            isPlaying ? Theme.accent : Color.clear, lineWidth: 1.5))
     }
 }
 
@@ -1544,7 +1574,7 @@ struct TMDBDetailView: View {
                 if !playerFullscreen {
                     FloatingBackButton(onDark: true) { dismissDetail() }
                         .padding(.leading, 12)
-                        .padding(.top, safeTop + 8)
+                        .padding(.top, 5)
                         .zIndex(20)
                 }
             }
@@ -1790,7 +1820,8 @@ struct TMDBDetailView: View {
                             } label: {
                                 HorizontalResourceCard(bucket: "Emby",
                                                        title: em.0.name,
-                                                       subtitle: em.1.Name)
+                                                       subtitle: em.1.Name,
+                                                       isPlaying: inlineEmbyPlayback?.item.Id == em.1.Id)
                             }
                             .buttonStyle(PressableButtonStyle())
                         }
@@ -1802,7 +1833,8 @@ struct TMDBDetailView: View {
                                 HorizontalResourceCard(
                                     bucket: entries[0].bucket,
                                     title: entries[0].module.name,
-                                    subtitle: "\(entries.count) 条线路 · 点开选线路")
+                                    subtitle: "\(entries.count) 条线路 · 点开选线路",
+                                    isPlaying: inlineModulePlayback?.module.id == entries[0].module.id)
                             }
                             .buttonStyle(PressableButtonStyle())
                         }
@@ -1822,7 +1854,14 @@ struct TMDBDetailView: View {
                                     linePickerModuleId = nil
                                 } label: {
                                     VStack(alignment: .leading, spacing: 4) {
-                                        Text(entry.source.name.isEmpty ? entry.module.name : entry.source.name)
+                                        HStack {
+                                            Text(entry.source.name.isEmpty ? entry.module.name : entry.source.name)
+                                            if inlineModulePlayback?.module.id == entry.module.id
+                                                && inlineModulePlayback?.source.id == entry.source.id {
+                                                Label("正在播放", systemImage: "waveform")
+                                                    .font(.caption.bold()).foregroundStyle(Theme.accent)
+                                            }
+                                        }
                                         Text(entry.episode.name).font(.caption).foregroundStyle(.secondary)
                                     }
                                 }
@@ -2377,7 +2416,7 @@ struct EnvVarsView: View {
                     if let addError {
                         Text(addError).font(.footnote).foregroundStyle(.red)
                     }
-                    Text("自己添加的键值，模块声明了同名 env 时自动注入。网盘 Cookie 在网盘配置中心填，这里不重复显示。")
+                    Text("自己添加的键值，模块声明了同名 env 时自动注入。账号 Cookie 在账号中心填，这里不重复显示。")
                         .font(.caption2).foregroundStyle(.secondary)
                 }
             }
@@ -2403,7 +2442,8 @@ struct EnvVarsView: View {
     static func isNetdiskKey(_ k: String) -> Bool {
         let ids: Set<String> = ["quark", "uc", "pan115", "baidu", "aliyun",
             "ali", "xunlei", "pan123", "123", "tianyi", "189", "woniu",
-            "pikpak", "googledrive", "115_cookie"]
+            "pikpak", "googledrive", "qishui", "netease", "youku",
+            "tencent", "iqiyi", "bilibili", "115_cookie"]
         if ids.contains(k) { return true }
         if k.hasSuffix("_cookie") {
             return ids.contains(String(k.dropLast(7)))
@@ -2418,7 +2458,7 @@ struct EnvVarsView: View {
             return
         }
         if Self.isNetdiskKey(key) {
-            addError = "网盘变量在网盘配置中心填，这里不重复添加"
+            addError = "账号变量在账号中心填，这里不重复添加"
             return
         }
         if !customKeys.contains(key) {
@@ -2978,7 +3018,7 @@ struct SettingsView: View {
                         NavigationLink {
                             NetdiskView()
                         } label: {
-                            Label("网盘配置中心（115 / 夸克 / 百度等）",
+                            Label("账号中心（网盘 / 汽水 / 网易云 / 优酷等）",
                                   systemImage: "externaldrive.fill")
                         }
                         Text("115、夸克、百度等网盘账号在这里登录，填一次各源共用。")
@@ -3642,7 +3682,7 @@ struct EmbyDetailView: View {
                 if !playerFullscreen {
                     FloatingBackButton(onDark: true) { dismissDetail() }
                         .padding(.leading, 12)
-                        .padding(.top, safeTop + 8)
+                        .padding(.top, 5)
                         .zIndex(20)
                 }
             }
@@ -5031,6 +5071,10 @@ struct MerlinPlayerView: View {
             }
         }
         .animation(Theme.Motion.base, value: showControls)
+        .onChange(of: showControls) { _, v in
+            NotificationCenter.default.post(
+                name: Notification.Name("MerlinControlsVisible"), object: v)
+        }
         .animation(Theme.Motion.drawer, value: panel)
         .sheet(isPresented: $showSettingsSheet, onDismiss: { scheduleHide() }) {
             settingsPanel

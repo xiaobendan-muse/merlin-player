@@ -239,12 +239,15 @@ struct EpisodeGridSkeleton: View {
 // 旧版一律白箭头 ultraThinMaterial，浅色页（订阅详情等）几乎看不见。
 struct FloatingBackButton: View {
     var onDark = false
+    // 详情播放窗内跟控件一起显隐；非播放页常显
+    var followsControls = false
     let action: () -> Void
+    @State private var visible = true
     var body: some View {
         Button(action: action) {
-            Image(systemName: "chevron.left").font(.headline.bold())
+            Image(systemName: "chevron.left").font(.subheadline.bold())
                 .foregroundStyle(onDark ? Color.white : Color.primary)
-                .frame(width: 44, height: 44)
+                .frame(width: 32, height: 32)
                 .background(onDark ? Color.black.opacity(0.38)
                                    : Color.white.opacity(0.94), in: Circle())
                 .overlay(Circle().stroke(Color.black.opacity(onDark ? 0 : 0.12),
@@ -253,6 +256,13 @@ struct FloatingBackButton: View {
         }
         .buttonStyle(PressableButtonStyle())
         .accessibilityLabel("返回")
+        .opacity(visible ? 1 : 0)
+        .allowsHitTesting(visible)
+        .animation(Theme.Motion.base, value: visible)
+        .onReceive(NotificationCenter.default.publisher(
+            for: Notification.Name("MerlinControlsVisible"))) { note in
+            if followsControls { visible = note.object as? Bool ?? true }
+        }
     }
 }
 
@@ -748,6 +758,8 @@ struct SearchableGate: ViewModifier {
 }
 
 struct ModuleHomeView: View {
+    @EnvironmentObject var store: ModuleStore
+    @State private var switchModule: JSModule?
     let module: JSModule
     var initialKeyword: String = ""
     @State private var categories: [Category] = []
@@ -1002,6 +1014,28 @@ struct ModuleHomeView: View {
         }
         .navigationTitle(module.name)
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            // 源内换源：同订阅同组其他源，顶部直接切换
+            let siblings = store.modules.filter {
+                $0.isEnabled && $0.id != module.id
+                    && module.subscriptionId != nil
+                    && $0.subscriptionId == module.subscriptionId
+            }
+            if !siblings.isEmpty {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Menu {
+                        ForEach(siblings) { other in
+                            Button(other.name) { switchModule = other }
+                        }
+                    } label: {
+                        Label("换源", systemImage: "arrow.left.arrow.right")
+                    }
+                }
+            }
+        }
+        .navigationDestination(item: $switchModule) { other in
+            ModuleHomeView(module: other)
+        }
         .modifier(SearchableGate(enabled: module.capabilities == nil
                                 || module.capabilities?.contains("search") == true,
                                 keyword: $keyword))
@@ -1422,7 +1456,10 @@ struct DetailView: View {
                                         titleBlock(detail)
                                         actionRow(detail)
                                         if let summary = detail.summary, !summary.isEmpty {
-                                            ExpandableText(text: summary, color: .secondary)
+                                            ExpandableText(text: summary.replacingOccurrences(
+                                                of: #"^豆瓣\s*[0-9.]+\s*·\s*"#,
+                                                with: "", options: .regularExpression),
+                                                color: .secondary)
                                         }
                                         DetailRatingRow(primaryLabel: "站方评分",
                                                         primaryValue: detail.rating,
@@ -1460,7 +1497,7 @@ struct DetailView: View {
                         if !playerFullscreen {
                             FloatingBackButton(onDark: true) { dismissDetail() }
                                 .padding(.leading, 12)
-                                .padding(.top, safeTop + 8)
+                                .padding(.top, 5)
                                 .zIndex(20)
                         }
                     }
@@ -1600,7 +1637,7 @@ struct DetailView: View {
             UnifiedDetailWindow(
                 posterURL: item.backdrop ?? d.backdrop ?? d.poster ?? item.poster,
                 module: module,
-                playLabel: hasPlayable ? "播放" : (matchLoading ? "匹配资源中…" : "暂无播放源"),
+                playLabel: matchedPlayback.map { "正在播放 · \($0.module.name)" } ?? (hasPlayable ? "播放 · \(module.name)" : (matchLoading ? "匹配资源中…" : "暂无播放源")),
                 canPlay: hasPlayable,
                 onPlay: { forceInlinePlay = true })
         )
@@ -1614,10 +1651,6 @@ struct DetailView: View {
                 let meta = metaLine(d)
                 if !meta.isEmpty {
                     Text(meta).font(.subheadline).foregroundStyle(.secondary)
-                }
-                if let r = d.rating ?? d.doubanRating, r > 0 {
-                    Label(String(format: "%.1f", r), systemImage: "star.fill")
-                        .font(.subheadline.bold()).foregroundStyle(.orange)
                 }
             }
         }
@@ -1794,6 +1827,7 @@ struct DetailView: View {
         // Rex 模子：上面一整排集数点选，下面挂该集的播放资源（线路）再选
         let epCount = d.sources.map { $0.episodes.count }.max() ?? 0
         return VStack(alignment: .leading, spacing: 16) {
+            if epCount > 0 {
             HStack {
                 Text("选集").font(.title3.bold())
                 Text("共 \(epCount) 集").font(.subheadline).foregroundStyle(.secondary)
@@ -1909,6 +1943,7 @@ struct DetailView: View {
                 }
                 }
             }
+            }
             if d.sources.isEmpty || epCount == 0 {
                 matchSection(d)
             }
@@ -1975,7 +2010,11 @@ struct DetailView: View {
                                     }
                                 }
                                 Spacer()
-                                if matchedLoadingId == pair.0.id + "|" + found.id {
+                                if matchedPlayback?.module.id == pair.0.id
+                                    && matchedPlayback?.item.id == found.id {
+                                    Label("正在播放", systemImage: "waveform")
+                                        .font(.caption.bold()).foregroundStyle(Theme.accent)
+                                } else if matchedLoadingId == pair.0.id + "|" + found.id {
                                     ProgressView().controlSize(.small)
                                 } else {
                                     Image(systemName: "play.circle.fill")
@@ -1983,6 +2022,15 @@ struct DetailView: View {
                                 }
                             }
                         }.buttonStyle(.plain)
+                        .padding(10)
+                        .background(matchedPlayback?.module.id == pair.0.id
+                                    && matchedPlayback?.item.id == found.id
+                                    ? Theme.accent.opacity(0.12) : Color.clear,
+                                    in: RoundedRectangle(cornerRadius: 12))
+                        .overlay(RoundedRectangle(cornerRadius: 12).stroke(
+                            matchedPlayback?.module.id == pair.0.id
+                                && matchedPlayback?.item.id == found.id
+                                ? Theme.accent : Color.clear, lineWidth: 1.5))
                     }
                 }
             }

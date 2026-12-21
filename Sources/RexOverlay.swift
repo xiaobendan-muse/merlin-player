@@ -131,15 +131,16 @@ struct RexOverlay: View {
                     Text(clockText).font(.subheadline.monospacedDigit())
                         .foregroundStyle(.white).lineLimit(1).fixedSize()
                 }
-                airPlayButton
+                airPlayButton.offset(y: -42)
                 Button { onInteract(); onPanel("danmaku") } label: {
-                    Text("D").font(.headline.bold())
-                        .overlay(RoundedRectangle(cornerRadius: 5).stroke(.white.opacity(0.9), lineWidth: 1.5).frame(width: 22, height: 22)).foregroundStyle(.white)
-                        .frame(width: 30, height: 30)
+                    Text("D").font(.subheadline.bold())
+                        .overlay(RoundedRectangle(cornerRadius: 5).stroke(.white.opacity(0.9), lineWidth: 1.5).frame(width: 19, height: 19)).foregroundStyle(.white)
+                        .frame(width: 26, height: 26)
                         .shadow(color: .black.opacity(0.8), radius: 2, y: 1)
                         .contentShape(Rectangle())
                 }
                 .accessibilityLabel("弹幕")
+                .offset(y: -42)
             // 设置只留底栏 … 一个入口，顶栏齿轮已撤（重复）
             }
         }
@@ -154,7 +155,7 @@ struct RexOverlay: View {
 
     @ViewBuilder private var airPlayButton: some View {
         AirPlayRouteButton()
-            .frame(width: 36, height: 36)
+            .frame(width: 28, height: 28)
             .accessibilityLabel("AirPlay 投屏")
     }
 

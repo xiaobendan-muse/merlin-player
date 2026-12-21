@@ -69,7 +69,7 @@ enum DrpyAdapter {
         // 网盘 Cookie 声明：只认代码里字面引用（$env.cookies.x / cookies.x /
         // ENV.get("x") / cfg("x")），宿主只按声明注入，不再全量给八家。
         for pan in ["uc", "xunlei", "quark", "baidu", "aliyun", "ali",
-                    "pan115", "pan123", "123", "tianyi", "189"] {
+                    "pan115", "pan123", "123", "tianyi", "189", "woniu", "pikpak"] {
             let pats = ["cookies." + pan, "cookies[\"" + pan + "\"]",
                         "cookies['" + pan + "']",
                         "\"" + pan + "_cookie\"", "'" + pan + "_cookie'",

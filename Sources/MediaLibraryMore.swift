@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 // MARK: - 媒体库（图标网格，借映匣形态重写）
 // 点播源管订阅卡，媒体库管网格入口：Emby/网盘/猫源入口、订阅成文件夹、
@@ -58,15 +59,38 @@ struct MediaLibraryView: View {
     @State private var showFolderSettings = false
     @State private var showAddEmby = false
 
+    @State private var draggingId: String?
     private var enabledSubs: [SubscriptionRecord] {
-        store.subscriptions.filter { $0.enabled }
-            .sorted { $0.sortOrder < $1.sortOrder }
+        let order = UserDefaults.standard.stringArray(forKey: "media.subOrder") ?? []
+        return store.subscriptions.filter { $0.enabled }.sorted {
+            (order.firstIndex(of: $0.id) ?? 999, $0.sortOrder)
+                < (order.firstIndex(of: $1.id) ?? 999, $1.sortOrder)
+        }
+    }
+    private func moveSub(_ dragged: String, onto target: String) {
+        var ids = enabledSubs.map(\.id)
+        guard let from = ids.firstIndex(of: dragged),
+              let to = ids.firstIndex(of: target), from != to else { return }
+        ids.move(fromOffsets: IndexSet(integer: from),
+                 toOffset: to > from ? to + 1 : to)
+        UserDefaults.standard.set(ids, forKey: "media.subOrder")
+    }
+    private func moveModule(_ dragged: String, onto target: String) {
+        var ids = standaloneModules.map(\.id)
+        guard let from = ids.firstIndex(of: dragged),
+              let to = ids.firstIndex(of: target), from != to else { return }
+        ids.move(fromOffsets: IndexSet(integer: from),
+                 toOffset: to > from ? to + 1 : to)
+        UserDefaults.standard.set(ids, forKey: "media.modOrder")
     }
     private var standaloneModules: [JSModule] {
-        store.modules.filter { m in
+        let order = UserDefaults.standard.stringArray(forKey: "media.modOrder") ?? []
+        return store.modules.filter { m in
             guard m.isEnabled else { return false }
             guard let sid = m.subscriptionId else { return true }
             return !store.subscriptions.contains { $0.id == sid }
+        }.sorted {
+            (order.firstIndex(of: $0.id) ?? 999) < (order.firstIndex(of: $1.id) ?? 999)
         }
     }
     private func matches(_ name: String) -> Bool {
@@ -158,6 +182,13 @@ struct MediaLibraryView: View {
                             }
                         }
                         .buttonStyle(.plain)
+                        .onDrag { draggingId = sub.id
+                            return NSItemProvider(object: sub.id as NSString) }
+                        .onDrop(of: [.text], isTargeted: nil) { _ in
+                            if let d = draggingId { moveSub(d, onto: sub.id) }
+                            draggingId = nil
+                            return true
+                        }
                     }
                     // 单个 JS 模块大图标
                     ForEach(standaloneModules.filter { matches($0.name) }) { module in
@@ -169,6 +200,13 @@ struct MediaLibraryView: View {
                             }
                         }
                         .buttonStyle(.plain)
+                        .onDrag { draggingId = module.id
+                            return NSItemProvider(object: module.id as NSString) }
+                        .onDrop(of: [.text], isTargeted: nil) { _ in
+                            if let d = draggingId { moveModule(d, onto: module.id) }
+                            draggingId = nil
+                            return true
+                        }
                     }
                 }
                 .padding(16)
@@ -261,6 +299,11 @@ struct SubscriptionModulesGridView: View {
                             }
                         }
                         .buttonStyle(.plain)
+                        .contextMenu {
+                            Button("移到媒体库外层", systemImage: "arrow.up.left.square") {
+                                store.detachModule(module.id)
+                            }
+                        }
                     }
                 }
                 .padding(16)
