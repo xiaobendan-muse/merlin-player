@@ -2725,7 +2725,7 @@ struct PlayerPage: View {
                 terminalError = nil; error = nil
                 triedSourceIds = []; triedVariantIdx = []
                 fsFailedURL = nil; nativeFallbackURL = nil; aetherFailedURL = nil
-                kernel = "auto"; kernelManuallySet = false
+                // 回前台不切内核：原核原进度续，只现铸地址
                 Task { await resolve(forceFresh: true) }
             }
         }
