@@ -271,6 +271,7 @@ struct FloatingBackButton: View {
 // 背景图+播放钮，点播/选集/选资源都在本窗内播，不跳另一套播放页。
 struct UnifiedDetailWindow: View {
     var posterURL: String? = nil
+    var posterBaseURL: String? = nil
     var module: JSModule? = nil
     var playLabel: String = "播放"
     var canPlay = true
@@ -279,7 +280,7 @@ struct UnifiedDetailWindow: View {
         GeometryReader { geo in
             ZStack {
                 Color.black
-                PosterImage(urlString: posterURL, module: module)
+                PosterImage(urlString: posterURL, module: module, baseURL: posterBaseURL)
                     .frame(width: geo.size.width, height: geo.size.height)
                     .clipped()
                 LinearGradient(colors: [.black.opacity(0.18), .clear, .black.opacity(0.42)],
