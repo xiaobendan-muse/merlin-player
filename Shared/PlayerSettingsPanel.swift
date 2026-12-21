@@ -981,6 +981,9 @@ struct FullscreenPlayerChrome<AirPlay: View, Progress: View>: View {
     var onPrev: (() -> Void)? = nil
     var onNext: (() -> Void)? = nil
     var onPlayPause: () -> Void
+    var seekSeconds = 10
+    var onSeekBack: (() -> Void)? = nil
+    var onSeekForward: (() -> Void)? = nil
     var onEpisodes: (() -> Void)? = nil
     // 静音钮：开始静音的取消入口；宿主不传动作则不显（不做假钮）
     var isMuted = false
@@ -1099,9 +1102,13 @@ struct FullscreenPlayerChrome<AirPlay: View, Progress: View>: View {
 
     private var bottomRow: some View {
         ZStack {
-            HStack(spacing: 34) {
+            HStack(spacing: 22) {
                 if let onPrev, !isLive {
                     iconButton("backward.end.fill", label: "上一集", action: onPrev)
+                }
+                if let onSeekBack, !isLive {
+                    iconButton([5,10,15,30,60].contains(seekSeconds) ? "gobackward.\(seekSeconds)" : "gobackward",
+                               label: "快退", action: onSeekBack)
                 }
                 Button { onInteract(); onPlayPause() } label: {
                     Image(systemName: playing ? "pause.fill" : "play.fill")
@@ -1111,6 +1118,10 @@ struct FullscreenPlayerChrome<AirPlay: View, Progress: View>: View {
                         .contentShape(Rectangle().inset(by: -8))
                 }
                 .accessibilityLabel(playing ? "暂停" : "播放")
+                if let onSeekForward, !isLive {
+                    iconButton([5,10,15,30,60].contains(seekSeconds) ? "goforward.\(seekSeconds)" : "goforward",
+                               label: "快进", action: onSeekForward)
+                }
                 if let onNext, !isLive {
                     iconButton("forward.end.fill", label: "下一集", action: onNext)
                 }

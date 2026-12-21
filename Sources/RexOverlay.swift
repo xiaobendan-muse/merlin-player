@@ -83,6 +83,9 @@ struct RexOverlay: View {
                         if coordinator.isPaused { coordinator.play() }
                         else { coordinator.pause() }
                     },
+                    seekSeconds: seekSeconds,
+                    onSeekBack: { coordinator.seek(time: TimeInterval(max(0, coordinator.currentTime - seekSeconds))) },
+                    onSeekForward: { coordinator.seek(time: TimeInterval(coordinator.currentTime + seekSeconds)) },
                     onEpisodes: hasEpisodes ? { onPanel("episodes") } : nil,
                     isMuted: coordinator.isMutedUser,
                     onMute: { coordinator.toggleMute() },
