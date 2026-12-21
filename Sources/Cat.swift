@@ -960,6 +960,7 @@ struct CatDetailView: View {
     // 列表 item 自带的旧 vod_play_url 播（旧数据串播）
     @State private var detailLoadedId: String? = nil
     @State private var manualEpisodePick = false
+    @State private var playerFullscreen = false
     private var effSite: CatSite { activeSite ?? site }
     private var effItemId: String { activeItemId ?? item.vod_id }
     // 详情图优先、空则回列表图：folder 型 detail 合成条目 vod_pic=nil、
@@ -969,24 +970,28 @@ struct CatDetailView: View {
         if let p = detail?.vod_pic, !p.trimmingCharacters(in: .whitespaces).isEmpty { return p }
         return item.vod_pic
     }
+    // 五类详情统一：猫源与源/豆瓣/TMDB/Emby 同一顶部播放窗（黑顶带+
+    // 16:9 窗+三核同一控件），不再大海报头图+全屏弹播放页
     var body: some View {
+        GeometryReader { geo in
+            let safeTop = max(geo.safeAreaInsets.top,
+                UIApplication.shared.connectedScenes
+                    .compactMap { $0 as? UIWindowScene }
+                    .first?.windows.first?.safeAreaInsets.top ?? 0)
+            let playerHeight = playerFullscreen ? geo.size.height : geo.size.width * 9 / 16
+            ZStack(alignment: .top) {
+                VStack(spacing: 0) {
+                    Color.clear.frame(height: playerFullscreen ? 0
+                                      : max(safeTop - 11, 44) + playerHeight)
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
-                ZStack(alignment: .bottom) {
-                    // 背景加大占大半屏（与模块/TMDB/Emby 详情同规格），不再 16:9 小图
-                    Color.clear.frame(height: UIScreen.main.bounds.height * 0.62)
-                        .overlay { PosterImage(urlString: effectivePic, baseURL: base) }
-                        .clipped()
-                    LinearGradient(colors: [.clear, Theme.bg.opacity(0.55), Theme.bg],
-                                   startPoint: .top, endPoint: .bottom)
-                    VStack(spacing: 10) {
-                        Text(item.vod_name).font(.title2.bold())
-                            .multilineTextAlignment(.center).lineLimit(3)
-                            .padding(.horizontal, 28)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(item.vod_name).font(.title2.bold()).lineLimit(2)
+                    if !catMetaLine.isEmpty {
                         Text(catMetaLine).font(.subheadline).foregroundStyle(.secondary)
                     }
-                    .padding(.bottom, 8)
                 }
+                .padding(.horizontal, 20).padding(.top, 16)
                 VStack(alignment: .leading, spacing: 20) {
                 // 九段模板：头图→播放行+收藏→简介→评分行→(选季猫源无数据隐藏)→选集横滚
                 // →资源画质分组横滚（网盘大组已在资源段内，不再另起网盘段重复）
@@ -1024,14 +1029,20 @@ struct CatDetailView: View {
                 .padding(.bottom, 32)
             }
         }
+        .opacity(playerFullscreen ? 0 : 1)
+                }
+                catWindow(width: geo.size.width, height: playerHeight, safeTop: safeTop)
+                if !playerFullscreen {
+                    FloatingBackButton(onDark: true) { dismissDetail() }
+                        .padding(.leading, 12)
+                        .padding(.top, 5)
+                        .zIndex(20)
+                }
+            }
+        }
         .background(Theme.bg.ignoresSafeArea())
         .ignoresSafeArea(edges: .top)
-        .overlay(alignment: .topLeading) {
-            FloatingBackButton(onDark: true) { dismissDetail() }
-                .padding(.leading, 12)
-                .padding(.top, 62)
-                .zIndex(20)
-        }
+        .statusBarHidden(playerFullscreen)
         .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden(true)
@@ -1039,48 +1050,61 @@ struct CatDetailView: View {
         .toolbar(.hidden, for: .navigationBar)
         .edgeSwipeBack()
         .task { if detail == nil { await loadDetail() } }
-        .fullScreenCover(item: Binding(
-            get: {
-                if let playURL { return PlayItem(url: playURL, title: playTitle) }
-                if let resolvingTitle { return PlayItem(url: "", title: resolvingTitle) }
-                return nil
-            },
-            set: { if $0 == nil { playURL = nil; resolvingTitle = nil; resolveGen += 1 } })) { p in
-            if p.url.isEmpty {
-                // 点击同帧转场到解析页：阶段文案+超时诊断+重试/取消，地址回来原位换播放器
-                PlayerLoadingView(stage: "解析地址…", timeout: 10,
-                                  onCancel: { resolvingTitle = nil; resolveGen += 1 },
-                                  onRetry: { if let ep = resolvingEp { beginPlay(ep, force: true) } })
-            } else {
-            NavigationStack {
-                DirectPlayerPage(title: p.title, urlString: p.url,
-                                 episodeTitles: (groups.indices.contains(groupIndex) ? groups[groupIndex].1 : episodes).map { "\(item.vod_name) · \($0.0)" },
-                                 startEpisode: (groups.indices.contains(groupIndex) ? groups[groupIndex].1 : episodes).firstIndex { "\(item.vod_name) · \($0.0)" == p.title } ?? 0,
-                                 variantLabels: playVariants.map { $0.0 }, variantURLs: playVariants.map { $0.1 },
-                                 startVariant: playVariants.firstIndex { $0.1 == p.url } ?? 0,
-                                 headers: playHeaders, danmakuURL: playDanmaku, externalSubtitles: playSubtitles, progressKey: "cat|\(site.key)|\(item.vod_id)|\(groups.indices.contains(groupIndex) ? groups[groupIndex].0 : "")",
-                                 historyId: "cat|\(site.name)|\(item.vod_id)", historyTitle: item.vod_name,
-                                 historyPoster: effectivePic, historyModuleId: effSite.historyModuleId(base: base),
-                                 historyItemId: effItemId,
-                                 resolveEpisodeURL: { idx in
-                                     let eps = groups.indices.contains(groupIndex) ? groups[groupIndex].1 : episodes
-                                     guard eps.indices.contains(idx) else { return nil }
-                                     let r = try? await CatClient(base: base).play(site: effSite, flag: eps[idx].1, id: eps[idx].2)
-                                     // parse:1 同路嗅探；headers/字幕/弹幕/档位带新集的
-                                     // （旧版只回 url，字幕串上一集、档位作废）
-                                     if let s = await CatDetailView.sniffIfNeeded(r) {
-                                         return EpisodeResolution(
-                                             url: s.url, headers: s.headers,
-                                             subtitles: r?.subtitles ?? [],
-                                             danmakuURL: .some(r?.danmaku),
-                                             variantLabels: s.variants.map { $0.0 },
-                                             variantURLs: s.variants.map { $0.1 })
-                                     }
-                                     return EpisodeResolution(url: eps[idx].2, headers: [:],
-                                                              subtitles: [], danmakuURL: .some(nil))
-                                 })
+    }
+    @ViewBuilder
+    private func catWindow(width: CGFloat, height: CGFloat, safeTop: CGFloat) -> some View {
+        ZStack(alignment: .top) {
+            Color.black.frame(width: width,
+                              height: playerFullscreen ? height : max(safeTop - 11, 44) + height)
+            Group {
+                if let playURL {
+                    DirectPlayerPage(title: playTitle, urlString: playURL,
+                                     episodeTitles: (groups.indices.contains(groupIndex) ? groups[groupIndex].1 : episodes).map { "\(item.vod_name) · \($0.0)" },
+                                     startEpisode: (groups.indices.contains(groupIndex) ? groups[groupIndex].1 : episodes).firstIndex { "\(item.vod_name) · \($0.0)" == playTitle } ?? 0,
+                                     variantLabels: playVariants.map { $0.0 }, variantURLs: playVariants.map { $0.1 },
+                                     startVariant: playVariants.firstIndex { $0.1 == playURL } ?? 0,
+                                     headers: playHeaders, danmakuURL: playDanmaku,
+                                     externalSubtitles: playSubtitles,
+                                     progressKey: "cat|\(site.key)|\(item.vod_id)|\(groups.indices.contains(groupIndex) ? groups[groupIndex].0 : "")",
+                                     historyId: "cat|\(site.name)|\(item.vod_id)", historyTitle: item.vod_name,
+                                     historyPoster: effectivePic, historyModuleId: effSite.historyModuleId(base: base),
+                                     historyItemId: effItemId,
+                                     resolveEpisodeURL: { idx in
+                                         let eps = groups.indices.contains(groupIndex) ? groups[groupIndex].1 : episodes
+                                         guard eps.indices.contains(idx) else { return nil }
+                                         let r = try? await CatClient(base: base).play(site: effSite, flag: eps[idx].1, id: eps[idx].2)
+                                         if let sn = await CatDetailView.sniffIfNeeded(r) {
+                                             return EpisodeResolution(
+                                                 url: sn.url, headers: sn.headers,
+                                                 subtitles: r?.subtitles ?? [],
+                                                 danmakuURL: .some(r?.danmaku),
+                                                 variantLabels: sn.variants.map { $0.0 },
+                                                 variantURLs: sn.variants.map { $0.1 })
+                                         }
+                                         return EpisodeResolution(url: eps[idx].2, headers: [:],
+                                                                  subtitles: [], danmakuURL: .some(nil))
+                                     },
+                                     inlineEmbedded: true,
+                                     onFullscreenChange: { playerFullscreen = $0 })
+                    .id(playURL + "|" + playTitle)
+                } else if resolvingTitle != nil {
+                    PlayerLoadingView(stage: "解析地址…", timeout: 10,
+                                      onCancel: { resolvingTitle = nil; resolveGen += 1 },
+                                      onRetry: { if let ep = resolvingEp { beginPlay(ep, force: true) } },
+                                      hideClose: true)
+                } else {
+                    UnifiedDetailWindow(posterURL: effectivePic, posterBaseURL: base,
+                                        playLabel: detailLoading ? "加载播放源中…" : "播放",
+                                        canPlay: !detailLoading && selectedChoice != nil) {
+                        if let choice = selectedChoice, let hit = bestPlayHit(choice: choice) {
+                            groupIndex = hit.0
+                            beginPlay(hit.1, force: true)
+                        }
+                    }
+                }
             }
-            }
+            .frame(width: width, height: height)
+            .padding(.top, playerFullscreen ? 0 : max(safeTop - 11, 44))
         }
     }
     // MARK: - 九段模板（选集/画质资源/收藏）
@@ -1484,7 +1508,8 @@ struct CatDetailView: View {
     }
     // 同步进解析态再发请求：点击<200ms 转场，连点防抖，取消后迟到回包作废
     private func beginPlay(_ ep: (String, String, String), force: Bool = false) {
-        if !force { guard resolvingTitle == nil, playURL == nil else { return } }
+        if !force { guard resolvingTitle == nil else { return } }
+        playURL = nil  // 内嵌窗切资源：先卸旧播放器再解析新地址
         resolveGen += 1
         let gen = resolveGen
         resolvingEp = ep

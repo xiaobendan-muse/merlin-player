@@ -153,6 +153,7 @@ struct DotGridBackground: View {
 // 详情骨架：海报位（已缓存海报直接显）+标题+简介三行+线路 chip+选集网格，与真实布局同位
 struct DetailSkeletonView: View {
     var posterURL: String? = nil
+    var posterBaseURL: String? = nil
     var module: JSModule? = nil
     var title: String = ""
     var body: some View {
@@ -162,7 +163,7 @@ struct DetailSkeletonView: View {
                     Color.clear.aspectRatio(16 / 9, contentMode: .fit)
                         .overlay {
                             if let posterURL {
-                                PosterImage(urlString: posterURL, module: module)
+                                PosterImage(urlString: posterURL, module: module, baseURL: posterBaseURL)
                                     .blur(radius: 18).scaleEffect(1.15)
                                     .overlay(DotGridBackground())
                             } else { Theme.surfaceMuted }
