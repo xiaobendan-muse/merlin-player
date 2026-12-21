@@ -41,8 +41,9 @@ final class HistoryStore: ObservableObject {
         // 旧版直接覆盖，继续观看越播越没图
         let keptPoster = (poster?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
             ? Self.scrub(poster) : entries.first { $0.id == id }?.poster
-        // 同片合并：不同源/线路同名只留最新一条（进度取最新记录的 key）
-        entries.removeAll { $0.id == id || Self.normTitle($0.title) == Self.normTitle(title) }
+        // 只按 id 去重：normTitle 同名不同片/季/源不许误删历史（4号必修），
+        // 同片合并只在 mergedEntries 显示层做
+        entries.removeAll { $0.id == id }
         entries.insert(HistoryEntry(id: id, title: title, poster: keptPoster,
                                    date: Date(), progressKey: progressKey, moduleId: moduleId, itemId: itemId, itemRef: itemRef), at: 0)
         entries = Array(entries.prefix(100))
@@ -75,8 +76,7 @@ final class HistoryStore: ObservableObject {
         return best.values.sorted { $0.date > $1.date }
     }
     func remove(_ e: HistoryEntry) {
-        // 合并显示删一条=删同名整组，否则下一条同名顶上来删不掉
-        entries.removeAll { $0.id == e.id || Self.normTitle($0.title) == Self.normTitle(e.title) }
+        entries.removeAll { $0.id == e.id }
         if let data = try? JSONEncoder().encode(entries) {
             UserDefaults.standard.set(data, forKey: key)
         }

@@ -245,6 +245,9 @@ final class AudioCompanion: ObservableObject {
     private var player: AVPlayer?
     private var loadedURL: String?
     private var lastSeek = Date.distantPast
+    private var lastSyncTime: Double? = nil
+    private var lastSyncWall = Date()
+    private var estRate: Float = 1
     func start(urlString: String, headers: [String: String], at time: Double) {
         guard loadedURL != urlString, let url = URL(string: urlString) else { return }
         loadedURL = urlString
@@ -255,12 +258,28 @@ final class AudioCompanion: ObservableObject {
         player = AVPlayer(playerItem: item)
         player?.automaticallyWaitsToMinimizeStalling = true
         if time > 1 { player?.seek(to: CMTime(seconds: time, preferredTimescale: 600)) }
+        // 开始静音同口径：伴随音轨不抢先出声
+        if UserDefaults.standard.object(forKey: "settings.startMuted") as? Bool == true {
+            player?.volume = 0
+        }
         player?.play()
     }
     func sync(time: Double, playing: Bool) {
         guard let player, loadedURL != nil else { return }
         if playing {
+            // 倍速估算：视频时钟推进/墙钟，伴随音轨同速（不靠漂移跳 seek）
+            let now = Date()
+            if let lt = lastSyncTime {
+                let dw = now.timeIntervalSince(lastSyncWall)
+                let dp = time - lt
+                if dw > 0.4, dp > 0, dp < dw * 4 {
+                    let r = Float(min(3, max(0.5, dp / dw)))
+                    estRate = estRate * 0.6 + r * 0.4
+                }
+            }
+            lastSyncTime = time; lastSyncWall = now
             if player.rate == 0 { player.play() }
+            if abs(player.rate - estRate) > 0.05 { player.rate = estRate }
             let cur = player.currentTime().seconds
             if cur.isFinite, abs(cur - time) > 1.2,
                Date().timeIntervalSince(lastSeek) > 2 {
@@ -2722,6 +2741,11 @@ struct PlayerPage: View {
         .onChange(of: scenePhase) { _, phase in
             // 回前台黑屏/连不上 CDN(-11828)：自动现铸重连续原位，不停失败层
             if phase == .active, terminalError != nil || error != nil {
+                if aetherTime > 5, aetherTimeKey == progressKey {
+                    var dict = UserDefaults.standard.dictionary(forKey: SettingsKey.progress) as? [String: Int] ?? [:]
+                    dict[progressKey] = Int(aetherTime)
+                    UserDefaults.standard.set(dict, forKey: SettingsKey.progress)
+                }
                 terminalError = nil; error = nil
                 triedSourceIds = []; triedVariantIdx = []
                 fsFailedURL = nil; nativeFallbackURL = nil; aetherFailedURL = nil
@@ -2766,7 +2790,7 @@ struct PlayerPage: View {
             // 分离音轨三内核都提示（旧版只挂原生，默认 Aether/FS 无声无提示）
             if resolved?.audio != nil && terminalError == nil {
                 VStack {
-                    Text("分离音轨已合流")
+                    Text("分离音轨合流中")
                         .font(.caption.bold()).foregroundStyle(.white)
                         .padding(.horizontal, 10).padding(.vertical, 5)
                         .background(.green.opacity(0.85), in: Capsule())

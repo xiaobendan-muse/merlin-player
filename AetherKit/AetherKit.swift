@@ -436,7 +436,6 @@ struct AetherTrialView: View {
                             .onEnded { _ in endLongPress() }
                     )
             }
-            subtitleOverlay(width: geo.size.width, height: geo.size.height)
             if failed {
                 // 错误页压过控制层（控制层已隐藏）：按钮不被中央键/pill 压住
                 ZStack {
@@ -616,6 +615,9 @@ struct AetherTrialView: View {
                 .buttonStyle(AetherPressableButtonStyle())
                 .simultaneousGesture(TapGesture().onEnded { pokeControls() })
             }
+            // 字幕在控件层之上不被遮（距底恒定，控件显隐不顶）
+            subtitleOverlay(width: geo.size.width, height: geo.size.height)
+                .allowsHitTesting(false)
             if let panel {
                 panelView(panel, width: geo.size.width)
                     .zIndex(20)
