@@ -1056,7 +1056,7 @@ struct CatDetailView: View {
         ZStack(alignment: .top) {
             Color.black.frame(width: width,
                               height: playerFullscreen ? height : max(safeTop - 11, 44) + height)
-            Group {
+            ZStack {
                 if let playURL {
                     DirectPlayerPage(title: playTitle, urlString: playURL,
                                      episodeTitles: (groups.indices.contains(groupIndex) ? groups[groupIndex].1 : episodes).map { "\(item.vod_name) · \($0.0)" },
