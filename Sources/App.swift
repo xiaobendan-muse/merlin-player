@@ -2762,6 +2762,60 @@ struct PlayerPage: View {
         }
     }
 
+    @ViewBuilder private func audioBanner(inline: Bool) -> some View {
+            // 分离音轨三内核都提示（旧版只挂原生，默认 Aether/FS 无声无提示）
+            if resolved?.audio != nil && terminalError == nil {
+                VStack {
+                    Text("分离音轨已合流")
+                        .font(.caption.bold()).foregroundStyle(.white)
+                        .padding(.horizontal, 10).padding(.vertical, 5)
+                        .background(.green.opacity(0.85), in: Capsule())
+                    Spacer()
+                }
+                .padding(.top, inline ? 44 : 16)
+                .allowsHitTesting(false)
+            }
+    }
+    @ViewBuilder private var terminalOverlay: some View {
+            if let terminalError {
+                VStack(spacing: 14) {
+                    Image(systemName: "wifi.exclamationmark")
+                        .font(.largeTitle).foregroundStyle(.orange)
+                    Text(terminalError).font(.footnote)
+                        .foregroundStyle(.white.opacity(0.9))
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 28)
+                    HStack(spacing: 12) {
+                        Button("重试") {
+                            self.terminalError = nil
+                            triedSourceIds = []; triedVariantIdx = []
+                            fsFailedURL = nil; nativeFallbackURL = nil
+                            aetherFailedURL = nil
+                            kernel = "auto"; kernelManuallySet = false
+                            Task { await resolve() }
+                        }
+                        if detail.sources.count > 1 {
+                            Button("换线") {
+                                self.terminalError = nil
+                                triedSourceIds = [source.id]
+                                fsFailedURL = nil; nativeFallbackURL = nil
+                                aetherFailedURL = nil
+                                if let cur = currentURL {
+                                    advanceAfterAllKernelsFailed(url: cur)
+                                }
+                            }
+                        }
+                        Button("取消") { closePlayerPage() }
+                    }
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 18).padding(.vertical, 9)
+                    .background(.ultraThinMaterial, in: Capsule())
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(Color.black) // 失败只一层：不透明盖住内核失败UI/诊断重叠
+            }
+    }
+
     // 内核播放区：小窗与全屏同一份实例，探测/弹幕都在区内，不黑屏全屏等
     // 全屏钮统一切换 showFullscreen：进全屏原地扩满+按方向旋转，退全屏缩回小窗
     private func kernelPlayerContent(inline: Bool) -> AnyView {
@@ -2770,18 +2824,7 @@ struct PlayerPage: View {
             ZStack(alignment: .center) {
                 Color.black.ignoresSafeArea(edges: inline ? [] : .all)
                 kernelBranch(inline: inline)
-                // 分离音轨三内核都提示（旧版只挂原生，默认 Aether/FS 无声无提示）
-                if resolved?.audio != nil && terminalError == nil {
-                    VStack {
-                        Text("分离音轨已合流")
-                            .font(.caption.bold()).foregroundStyle(.white)
-                            .padding(.horizontal, 10).padding(.vertical, 5)
-                            .background(.green.opacity(0.85), in: Capsule())
-                        Spacer()
-                    }
-                    .padding(.top, inline ? 44 : 16)
-                    .allowsHitTesting(false)
-                }
+                audioBanner(inline: inline)
                 subtitleOverlay
                 // 弹幕宿主层：三内核共用一份渲染+面板，切内核不丢不重下
                 if currentURL != nil && terminalError == nil {
@@ -2791,43 +2834,7 @@ struct PlayerPage: View {
                 if showDanmakuPanel {
                     DanmakuPanel(controller: danmaku) { showDanmakuPanel = false }
                 }
-                if let terminalError {
-                    VStack(spacing: 14) {
-                        Image(systemName: "wifi.exclamationmark")
-                            .font(.largeTitle).foregroundStyle(.orange)
-                        Text(terminalError).font(.footnote)
-                            .foregroundStyle(.white.opacity(0.9))
-                            .multilineTextAlignment(.center)
-                            .padding(.horizontal, 28)
-                        HStack(spacing: 12) {
-                            Button("重试") {
-                                self.terminalError = nil
-                                triedSourceIds = []; triedVariantIdx = []
-                                fsFailedURL = nil; nativeFallbackURL = nil
-                                aetherFailedURL = nil
-                                kernel = "auto"; kernelManuallySet = false
-                                Task { await resolve() }
-                            }
-                            if detail.sources.count > 1 {
-                                Button("换线") {
-                                    self.terminalError = nil
-                                    triedSourceIds = [source.id]
-                                    fsFailedURL = nil; nativeFallbackURL = nil
-                                    aetherFailedURL = nil
-                                    if let cur = currentURL {
-                                        advanceAfterAllKernelsFailed(url: cur)
-                                    }
-                                }
-                            }
-                            Button("取消") { closePlayerPage() }
-                        }
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 18).padding(.vertical, 9)
-                        .background(.ultraThinMaterial, in: Capsule())
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(Color.black) // 失败只一层：不透明盖住内核失败UI/诊断重叠
-                }
+                terminalOverlay
             }
                 .animation(Theme.Motion.drawer, value: showDanmakuPanel)
                 .statusBarHidden(!inline)  // 内嵌显状态栏，只全屏隐藏
