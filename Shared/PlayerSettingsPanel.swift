@@ -395,7 +395,8 @@ struct PlayerSettingsPanel<Subpage: View>: View {
                         rootContent
                     }
                 }
-                .padding(.bottom, 8)
+                // 底部留安全区：滑杆太靠底拖动触发切App手势，内容上移
+                .padding(.bottom, 56)
             }
         }
         .padding(.horizontal, 18)
