@@ -292,6 +292,74 @@ struct ContinueWatchingView: View {
     }
 }
 
+struct DiscoverSourcePicker: View {
+    @EnvironmentObject var store: ModuleStore
+    @AppStorage("discover.source") private var discoverSource = "douban"
+    @Binding var showTMDBKeyHint: Bool
+    @Binding var showDoubanDisabledHint: Bool
+    var onReselectTMDB: (() -> Void)? = nil
+    private var tmdbKey: String {
+        (SecureStore.get(SettingsKey.tmdbKey) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+    private var doubanAvailable: Bool {
+        guard let m = store.modules.first(where: { $0.id == "lab.douban-discover" })
+        else { return false }
+        return store.isModuleEnabled(m)
+    }
+    private var effectiveSource: String {
+        if discoverSource == "douban" {
+            if doubanAvailable { return "douban" }
+            return tmdbKey.isEmpty ? "source" : "tmdb"
+        }
+        return tmdbKey.isEmpty ? (doubanAvailable ? "douban" : "source")
+            : discoverSource
+    }
+    var body: some View {
+        HStack(spacing: 10) {
+            capsule("TMDB", icon: "film.fill", value: "tmdb")
+            capsule("豆瓣", icon: "star.fill", value: "douban")
+        }
+        .padding(.horizontal, 16).padding(.vertical, 10)
+    }
+    private func capsule(_ title: String, icon: String, value: String) -> some View {
+        let active = effectiveSource == value
+        return Button {
+            // 无 Key 点 TMDB 不做死按钮：给提示去设置填 Key
+            if value == "tmdb", tmdbKey.isEmpty {
+                showTMDBKeyHint = true
+            } else if value == "douban", !doubanAvailable {
+                showDoubanDisabledHint = true
+            } else if active, value == "tmdb" {
+                // 已在 TMDB 又点：内容空/报错时重拉，不做没反应
+                onReselectTMDB?()
+            } else {
+                withAnimation(Theme.Motion.base) { discoverSource = value }
+            }
+        } label: {
+            Label(title, systemImage: icon)
+                .font(.headline)
+                .frame(maxWidth: .infinity).frame(height: 52)
+                .foregroundStyle(active ? .white : .primary)
+                .background {
+                    if active {
+                        Capsule().fill(LinearGradient(
+                            colors: [Theme.accent, Theme.accent.opacity(0.75)],
+                            startPoint: .leading, endPoint: .trailing))
+                            .shadow(color: Theme.accent.opacity(0.35), radius: 8, y: 3)
+                    } else {
+                        Capsule().fill(Theme.card)
+                            .overlay(Capsule().stroke(Theme.separator, lineWidth: 1))
+                    }
+                }
+                .contentShape(Capsule())
+        }
+        .buttonStyle(PressableButtonStyle())
+        .accessibilityLabel(title)
+        .accessibilityAddTraits(active ? .isSelected : [])
+    }
+}
+
 struct TMDBHomeView: View {
     @EnvironmentObject var store: ModuleStore
     @AppStorage("discover.source") private var discoverSource = "douban"
@@ -329,45 +397,19 @@ struct TMDBHomeView: View {
     @State private var showTMDBKeyHint = false
     @State private var showDoubanDisabledHint = false
 
+    // 胶囊必须是独立 View 自带 @AppStorage：旧版把 discoverPicker 做成
+    // AnyView 快照塞进豆瓣 ModuleHomeView / TMDB 分类网格，闭包捕获的是
+    // 父视图那一刻的 AppStorage 副本，点按写了值父视图有时不刷新，
+    // 表现就是「TMDB 胶囊有时点没反应」。独立 View 自己观察自己写，
+    // 放在哪一页都必触发切换或提示。
     private var discoverPicker: some View {
-        HStack(spacing: 10) {
-            capsule("TMDB", icon: "film.fill", value: "tmdb")
-            capsule("豆瓣", icon: "star.fill", value: "douban")
-        }
-        .padding(.horizontal, 16).padding(.vertical, 10)
-    }
-    private func capsule(_ title: String, icon: String, value: String) -> some View {
-        let active = effectiveSource == value
-        return Button {
-            // 无 Key 点 TMDB 不做死按钮：给提示去设置填 Key
-            if value == "tmdb", tmdbKey.isEmpty {
-                showTMDBKeyHint = true
-            } else if value == "douban", !doubanAvailable {
-                showDoubanDisabledHint = true
-            } else {
-                discoverSource = value
-            }
-        } label: {
-            Label(title, systemImage: icon)
-                .font(.headline)
-                .frame(maxWidth: .infinity).frame(height: 52)
-                .foregroundStyle(active ? .white : .primary)
-                .background {
-                    if active {
-                        Capsule().fill(LinearGradient(
-                            colors: [Theme.accent, Theme.accent.opacity(0.75)],
-                            startPoint: .leading, endPoint: .trailing))
-                            .shadow(color: Theme.accent.opacity(0.35), radius: 8, y: 3)
-                    } else {
-                        Capsule().fill(Theme.card)
-                            .overlay(Capsule().stroke(Theme.separator, lineWidth: 1))
-                    }
-                }
-                .contentShape(Capsule())
-        }
-        .buttonStyle(PressableButtonStyle())
-        .accessibilityLabel(title)
-        .accessibilityAddTraits(active ? .isSelected : [])
+        DiscoverSourcePicker(showTMDBKeyHint: $showTMDBKeyHint,
+                             showDoubanDisabledHint: $showDoubanDisabledHint,
+                             onReselectTMDB: {
+                                 if sections.isEmpty && !loading {
+                                     Task { await load() }
+                                 }
+                             })
     }
     var body: some View {
         NavigationStack {
