@@ -151,55 +151,55 @@ struct DotGridBackground: View {
     }
 }
 
-// 详情骨架：海报位（已缓存海报直接显）+标题+简介三行+线路 chip+选集网格，与真实布局同位
+// 详情骨架：顶部与统一播放窗同形态（黑顶带+16:9窗+海报+中央状态标），
+// 加载/匹配中与起播后同一窗位不跳版；窗下标题+简介/选集骨架同位占位。
 struct DetailSkeletonView: View {
     var posterURL: String? = nil
     var posterBaseURL: String? = nil
     var module: JSModule? = nil
     var title: String = ""
+    var playLabel: String = "加载中…"
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                ZStack(alignment: .bottom) {
-                    Color.clear.aspectRatio(16 / 9, contentMode: .fit)
-                        .overlay {
-                            if let posterURL {
-                                PosterImage(urlString: posterURL, module: module, baseURL: posterBaseURL)
-                                    .blur(radius: 18).scaleEffect(1.15)
-                                    .overlay(DotGridBackground())
-                            } else { Theme.surfaceMuted }
+        GeometryReader { geo in
+            let safeTop = max(geo.safeAreaInsets.top,
+                UIApplication.shared.connectedScenes
+                    .compactMap { $0 as? UIWindowScene }
+                    .first?.windows.first?.safeAreaInsets.top ?? 0)
+            let playerHeight = geo.size.width * 9 / 16
+            ZStack(alignment: .top) {
+                VStack(spacing: 0) {
+                    Color.clear.frame(height: max(safeTop - 11, 44) + playerHeight)
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 20) {
+                            if title.isEmpty { SkeletonBlock(height: 24).frame(width: 180) }
+                            else { Text(title).font(.title2.bold()).lineLimit(2) }
+                            SkeletonBlock(height: 54, radius: Theme.Radius.xl)
+                            VStack(alignment: .leading, spacing: 8) {
+                                SkeletonBlock(height: 14)
+                                SkeletonBlock(height: 14)
+                                SkeletonBlock(height: 14).frame(width: 160)
+                            }
+                            HStack(spacing: 8) {
+                                ForEach(0..<3, id: \.self) { _ in
+                                    SkeletonBlock(height: 32, radius: 16).frame(width: 84)
+                                }
+                            }
+                            EpisodeGridSkeleton()
                         }
-                        .clipped()
-                    LinearGradient(colors: [.clear, Theme.bg.opacity(0.55), Theme.bg],
-                                   startPoint: .top, endPoint: .bottom)
-                    VStack(spacing: 10) {
-                        if title.isEmpty { SkeletonBlock(height: 24).frame(width: 180) }
-                        else {
-                            Text(title).font(.title2.bold()).multilineTextAlignment(.center)
-                                .lineLimit(3).padding(.horizontal, 28)
-                        }
-                        SkeletonBlock(height: 14).frame(width: 120)
+                        .padding(.horizontal, 20).padding(.top, 16)
+                        .frame(width: geo.size.width, alignment: .leading)
                     }
-                    .padding(.bottom, 8)
                 }
-                VStack(alignment: .leading, spacing: 20) {
-                    SkeletonBlock(height: 54, radius: Theme.Radius.xl)
-                    VStack(alignment: .leading, spacing: 8) {
-                        SkeletonBlock(height: 14)
-                        SkeletonBlock(height: 14)
-                        SkeletonBlock(height: 14).frame(width: 160)
-                    }
-                    HStack(spacing: 8) {
-                        ForEach(0..<3, id: \.self) { _ in
-                            SkeletonBlock(height: 32, radius: 16).frame(width: 84)
-                        }
-                    }
-                    EpisodeGridSkeleton()
-                }
-                .padding(.horizontal, 20)
+                UnifiedDetailWindow(posterURL: posterURL, posterBaseURL: posterBaseURL,
+                                    module: module, playLabel: playLabel, canPlay: false)
+                    .frame(width: geo.size.width, height: playerHeight)
+                    .padding(.top, max(safeTop - 11, 44))
+            }
+            .background(alignment: .top) {
+                Color.black.frame(height: max(safeTop - 11, 44) + playerHeight)
             }
         }
-        .accessibilityLabel("正在加载")
+        .accessibilityLabel(playLabel)
     }
 }
 
@@ -245,41 +245,51 @@ final class AudioCompanion: ObservableObject {
     private var player: AVPlayer?
     private var loadedURL: String?
     private var lastSeek = Date.distantPast
-    private var lastSyncTime: Double? = nil
-    private var lastSyncWall = Date()
-    private var estRate: Float = 1
+    private var statusObservation: NSKeyValueObservation?
+    private var failObserver: NSObjectProtocol?
+    /// 音轨加载/播放失败原因（banner 上报，不再恒绿假装合流中）
+    @Published private(set) var failure: String?
     func start(urlString: String, headers: [String: String], at time: Double) {
         guard loadedURL != urlString, let url = URL(string: urlString) else { return }
+        stop()
         loadedURL = urlString
+        failure = nil
         let asset = AVURLAsset(url: url, options: headers.isEmpty ? nil :
             ["AVURLAssetHTTPHeaderFieldsKey": headers])
         let item = AVPlayerItem(asset: asset)
         item.preferredForwardBufferDuration = 10
+        // 失败上报：item 状态失败/播到一半失败都落 failure，banner 明说
+        statusObservation = item.observe(\.status, options: [.new]) { [weak self] item, _ in
+            guard item.status == .failed else { return }
+            let msg = item.error?.localizedDescription ?? "音轨加载失败"
+            Task { @MainActor in self?.failure = msg }
+        }
+        failObserver = NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemFailedToPlayToEndTime, object: item,
+            queue: .main) { [weak self] note in
+            let err = note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error
+            self?.failure = err?.localizedDescription ?? "音轨播放中断"
+        }
         player = AVPlayer(playerItem: item)
         player?.automaticallyWaitsToMinimizeStalling = true
         if time > 1 { player?.seek(to: CMTime(seconds: time, preferredTimescale: 600)) }
-        // 开始静音同口径：伴随音轨不抢先出声
-        if UserDefaults.standard.object(forKey: "settings.startMuted") as? Bool == true {
-            player?.volume = 0
-        }
+        // 静音感知：开始静音/手动静音同口径（旧版键名写错
+        // settings.startMuted 永不命中，且只在起播看一次，手动静音/
+        // 取消都感知不到；Native 手动静音只压自己 player，伴随音轨照响）
+        player?.isMuted = PlayerPrefs.currentMuted
         player?.play()
+        if let rate = PlayerPrefs.liveRate { player?.rate = rate }
     }
     func sync(time: Double, playing: Bool) {
         guard let player, loadedURL != nil else { return }
+        // 每轮同步手动静音态：喇叭钮/开始静音取消都跟随
+        let muted = PlayerPrefs.currentMuted
+        if player.isMuted != muted { player.isMuted = muted }
         if playing {
-            // 倍速估算：视频时钟推进/墙钟，伴随音轨同速（不靠漂移跳 seek）
-            let now = Date()
-            if let lt = lastSyncTime {
-                let dw = now.timeIntervalSince(lastSyncWall)
-                let dp = time - lt
-                if dw > 0.4, dp > 0, dp < dw * 4 {
-                    let r = Float(min(3, max(0.5, dp / dw)))
-                    estRate = estRate * 0.6 + r * 0.4
-                }
-            }
-            lastSyncTime = time; lastSyncWall = now
+            // 倍速直传：三内核 tick 发布实际倍速（含长按），直读不估算
+            let rate = PlayerPrefs.liveRate ?? 1
             if player.rate == 0 { player.play() }
-            if abs(player.rate - estRate) > 0.05 { player.rate = estRate }
+            if abs(player.rate - rate) > 0.01 { player.rate = rate }
             let cur = player.currentTime().seconds
             if cur.isFinite, abs(cur - time) > 1.2,
                Date().timeIntervalSince(lastSeek) > 2 {
@@ -292,7 +302,10 @@ final class AudioCompanion: ObservableObject {
         }
     }
     func stop() {
-        player?.pause(); player = nil; loadedURL = nil
+        statusObservation?.invalidate(); statusObservation = nil
+        if let failObserver { NotificationCenter.default.removeObserver(failObserver) }
+        failObserver = nil
+        player?.pause(); player = nil; loadedURL = nil; failure = nil
     }
 }
 
@@ -300,8 +313,10 @@ final class AudioCompanion: ObservableObject {
 // 旧版一律白箭头 ultraThinMaterial，浅色页（订阅详情等）几乎看不见。
 struct FloatingBackButton: View {
     var onDark = false
-    // 详情播放窗内跟控件一起显隐；非播放页常显
+    // 详情播放窗内跟控件一起显隐；非播放页常显。跟随必须带来源 UUID，
+    // 只认本页播放器那份广播，别页/别内核显隐不串（来源隔离）
     var followsControls = false
+    var controlsSource: UUID? = nil
     let action: () -> Void
     @State private var visible = true
     var body: some View {
@@ -325,8 +340,11 @@ struct FloatingBackButton: View {
         .allowsHitTesting(visible)
         .animation(Theme.Motion.base, value: visible)
         .onReceive(NotificationCenter.default.publisher(
-            for: Notification.Name("MerlinControlsVisible"))) { note in
-            if followsControls { visible = note.object as? Bool ?? true }
+            for: PlayerPrefs.controlsVisibleName)) { note in
+            guard followsControls,
+                  let v = PlayerPrefs.controlsVisible(from: note, source: controlsSource)
+            else { return }
+            visible = v
         }
     }
 }
@@ -497,8 +515,10 @@ enum DetailTextCleaner {
         t = t.replacingOccurrences(
             of: "(?m)^\\s*\\[?(展开全部|收起部分)\\]?\\s*$|\\[?(展开全部|收起部分)\\]?\\s*$",
             with: "", options: .regularExpression)
-        // 「简介：」前确有元信息拼接（年份/语言/地区/时间/类型）才剥，取最后一段
-        if let r = t.range(of: "简介[:：]", options: [.regularExpression, .backwards]) {
+        // 「简介：」前确有元信息拼接（年份/语言/地区/时间/类型）才剥。
+        // 取首个「简介：」为界（旧版 backwards 取最后一个，正文里再出现
+        // 「简介：」会把前半正文误截掉）
+        if let r = t.range(of: "简介[:：]", options: [.regularExpression]) {
             let before = String(t[..<r.lowerBound])
             let metaWords = ["年份", "语言", "地区", "时间", "类型", "导演", "主演"]
             if metaWords.contains(where: { before.contains($0) }) {
@@ -832,6 +852,8 @@ struct ModuleHomeView: View {
     // 顶部常显头（发现页双胶囊）：放分类上面，分类/搜索态也一直显示；
     // header 仍只在推荐态（继续观看不跟进分类页）
     var topHeader: AnyView? = nil
+    // 外部重拉令牌（发现页豆瓣胶囊同值点按）：变化即按当前态重拉
+    var reloadToken: Int = 0
     @State private var categories: [Category] = []
     @State private var selected: Category?
     @State private var selectedChild: Category?
@@ -1079,6 +1101,10 @@ struct ModuleHomeView: View {
                     }
                 }
             }
+        }
+        .onChange(of: reloadToken) { _ in
+            // 胶囊同值重拉：home/分类/搜索哪态就重拉哪态，空/报错同路
+            Task { await refreshCurrent() }
         }
         .animation(Theme.Motion.base, value: items.count)
         .onChange(of: items.map(\.id)) { _ in
@@ -1477,6 +1503,8 @@ struct DetailView: View {
     @State private var showSwitchSource = false
     @State private var episodeReversed = false
     @State private var forceInlinePlay = false
+    // 继续观看定位到的线路/集：force 秒数只套这一集，手动换集不串
+    @State private var resumeSelection: (Int, Int)? = nil
     @State private var detailGen = 0
     // 内嵌播放器全屏态：宿主只扩外框，播放器同一实例不重建（进出全屏不重连不归0）
     @State private var playerFullscreen = false
@@ -1499,9 +1527,17 @@ struct DetailView: View {
         ZStack {
             Theme.bg.ignoresSafeArea()
             if loading {
-                // 骨架与转场同帧：海报/标题用列表已有数据，内容到齐原位替换
-                DetailSkeletonView(posterURL: item.backdrop ?? item.poster, module: module, title: item.title)
+                // 骨架与转场同帧：顶部即统一播放窗（豆瓣无源详情标匹配中），
+                // 海报/标题用列表已有数据，内容到齐原位替换不跳版
+                DetailSkeletonView(posterURL: item.backdrop ?? item.poster, module: module,
+                                   title: item.title,
+                                   playLabel: module.id == "lab.douban-discover"
+                                       ? "匹配资源中…" : "加载中…")
                     .ignoresSafeArea(edges: .top)
+                    .overlay(alignment: .topLeading) {
+                        FloatingBackButton(onDark: true) { dismissDetail() }
+                            .padding(.leading, 4).padding(.top, 30).zIndex(20)
+                    }
             } else if let detail {
                 // 尺寸一律由 GeometryReader 驱动，不用 UIScreen.main.bounds：
                 // bounds 不是可观察量，旋转后 DetailView body 不重算，外框停在
@@ -1531,15 +1567,19 @@ struct DetailView: View {
                                     VStack(alignment: .leading, spacing: 20) {
                                         titleBlock(detail)
                                         actionRow(detail)
-                                        if let summary = detail.summary, !summary.isEmpty {
-                                            ExpandableText(text: summary.replacingOccurrences(
-                                                of: #"^豆瓣\s*[0-9.]+\s*·\s*"#,
-                                                with: "", options: .regularExpression),
-                                                color: .secondary)
+                                        if let summary = cleanedSummary(detail), !summary.isEmpty {
+                                            ExpandableText(text: summary, color: .secondary)
                                         }
-                                        DetailRatingRow(primaryLabel: "站方评分",
-                                                        primaryValue: detail.rating,
-                                                        doubanValue: detail.doubanRating ?? doubanFetched)
+                                        // 豆瓣详情评分只一行：站方分与豆瓣分同源同值，
+                                        // 只显豆瓣一处，不双标；其余源双分照旧一行
+                                        DetailRatingRow(
+                                            primaryLabel: module.id == "lab.douban-discover"
+                                                ? "豆瓣" : "站方评分",
+                                            primaryValue: module.id == "lab.douban-discover"
+                                                ? (detail.doubanRating ?? detail.rating ?? doubanFetched)
+                                                : detail.rating,
+                                            doubanValue: module.id == "lab.douban-discover"
+                                                ? nil : (detail.doubanRating ?? doubanFetched))
                                         episodesSection(detail)
                                         castSection(detail)
                                         genreSection(detail)
@@ -1698,6 +1738,8 @@ struct DetailView: View {
                            source: d.sources[sourceIndex],
                            episode: d.sources[sourceIndex].episodes[episodeIndex],
                            sourceItem: item, inlineEmbedded: true,
+                           forceResumeSeconds: (resumeSelection?.0 == sourceIndex
+                               && resumeSelection?.1 == episodeIndex) ? resumeSeconds : 0,
                            onFullscreenChange: { playerFullscreen = $0 })
                     .id("\(sourceIndex)|\(episodeIndex)")
                     .frame(width: containerSize.width,
@@ -1713,10 +1755,28 @@ struct DetailView: View {
             UnifiedDetailWindow(
                 posterURL: item.backdrop ?? d.backdrop ?? d.poster ?? item.poster,
                 module: module,
-                playLabel: matchedPlayback.map { "正在播放 · \($0.module.name)" } ?? (hasPlayable ? "播放 · \(module.name)" : (matchLoading ? "匹配资源中…" : "暂无播放源")),
+                playLabel: matchedPlayback.map { "正在播放 · \($0.module.name)" }
+                    ?? (hasPlayable ? "播放 · \(module.name)"
+                        : ((matchLoading || matchedLoadingId != nil) ? "匹配资源中…"
+                           : (!matchResults.isEmpty ? "选择下方资源播放" : "暂无播放源"))),
                 canPlay: hasPlayable,
                 onPlay: { forceInlinePlay = true })
         )
+    }
+
+    // 简介剥评分前缀（豆瓣 8.5·/豆瓣评分：8.5/评分★8.5 等形态），
+    // 评分只在评分行显一行，简介里不重复；剥完为空整段隐藏
+    private func cleanedSummary(_ d: DetailResult) -> String? {
+        guard let raw = d.summary else { return nil }
+        let t = raw.replacingOccurrences(
+            of: #"^\s*(豆瓣(评分)?|评分)\s*[★:：]?\s*[0-9]+(\.[0-9]+)?\s*分?\s*([·|/]\s*)?"#,
+            with: "", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return t.isEmpty ? nil : t
+    }
+    private func isRatingOnly(_ v: String) -> Bool {
+        v.range(of: #"^\s*(豆瓣(评分)?|评分)?\s*[★:：]?\s*[0-9]+(\.[0-9]+)?\s*分?\s*$"#,
+                options: .regularExpression) != nil
     }
 
     // 照映匣：播放窗下标题+年份/类型/状态+评分块
@@ -1737,7 +1797,9 @@ struct DetailView: View {
         if let year = d.year, !year.isEmpty { parts.append(year) }
         let genres = (d.genres?.isEmpty == false ? d.genres : item.genres) ?? []
         if !genres.isEmpty { parts.append(genres.prefix(3).joined(separator: " / ")) }
-        if let status = DetailTextCleaner.status(d.status) { parts.append(status) }
+        if let status = DetailTextCleaner.status(d.status), !isRatingOnly(status) {
+            parts.append(status)
+        }
         // 来源：模块名（如 CN影院），标题下明示从哪个源来
         if !module.name.isEmpty { parts.append(module.name) }
         return parts.joined(separator: " · ")
@@ -2326,6 +2388,9 @@ struct DetailView: View {
             restoreSelection(detail)
             applySwitchSourceHandoff(detail)
             normalizeSelection(detail)
+            // 显式点继续观看：秒数小/线路集已变也强制起播选中集，
+            // 不受自动播开关门控（秒数由 seedResume/forceResumeSeconds 带）
+            if resumeKey != nil { forceInlinePlay = true }
             if AutoPlayPref.enabled || forceInlinePlay,
                detail.sources.indices.contains(sourceIndex),
                detail.sources[sourceIndex].episodes.indices.contains(episodeIndex) {
@@ -2422,13 +2487,15 @@ struct DetailView: View {
         }
     }
     private func seedResume(_ d: DetailResult, si: Int, ei: Int) {
-        guard resumeSeconds > 5 else { return }
-        let src = d.sources[si], ep = src.episodes[ei]
-        let key = "\(module.id)|\(d.id)|\(src.id)|\(ep.id)|\(ep.name)"
-        var dict = UserDefaults.standard.dictionary(forKey: SettingsKey.progress) as? [String: Int] ?? [:]
-        if (dict[key] ?? 0) < resumeSeconds {
-            dict[key] = resumeSeconds
-            UserDefaults.standard.set(dict, forKey: SettingsKey.progress)
+        resumeSelection = (si, ei)
+        if resumeSeconds > 5 {
+            let src = d.sources[si], ep = src.episodes[ei]
+            let key = "\(module.id)|\(d.id)|\(src.id)|\(ep.id)|\(ep.name)"
+            var dict = UserDefaults.standard.dictionary(forKey: SettingsKey.progress) as? [String: Int] ?? [:]
+            if (dict[key] ?? 0) < resumeSeconds {
+                dict[key] = resumeSeconds
+                UserDefaults.standard.set(dict, forKey: SettingsKey.progress)
+            }
         }
         forceInlinePlay = true
     }
@@ -2448,14 +2515,18 @@ struct PlayerPage: View {
     var sourceItem: Item? = nil
     // 全屏态上报宿主（详情页）：同一播放器原地扩满，宿主只改外框高度不重建
     var onFullscreenChange: ((Bool) -> Void)? = nil
+    // 继续观看强制续播秒数：不受「记住进度」门控，只对带入集生效
+    var forceResumeSeconds: Int = 0
     init(module: JSModule, detail: DetailResult, source: DetailResult.Source,
          episode: DetailResult.Episode, sourceItem: Item? = nil, inlineEmbedded: Bool = false,
+         forceResumeSeconds: Int = 0,
          onFullscreenChange: ((Bool) -> Void)? = nil) {
         self.module = module; self.detail = detail
         self.externalSource = source; self.externalEpisode = episode
         _source = State(initialValue: source)
         _episode = State(initialValue: episode)
         self.sourceItem = sourceItem; self.inlineEmbedded = inlineEmbedded
+        self.forceResumeSeconds = forceResumeSeconds
         self.onFullscreenChange = onFullscreenChange
     }
     // 内嵌小窗模式（详情顶部自动播放）：不自动全屏，点全屏钮才全屏
@@ -2607,7 +2678,13 @@ struct PlayerPage: View {
         }
         // 只按本剧标记跳片头，不用全局默认秒数（用户定版）；续播位置更靠后时以续播为准。
         // 实时进度优先于落盘值（落盘约5秒一写）：万一视图重建也续回当前秒，不归0
-        return max(saved, remember ? liveResumeAt : 0, Double(defaults.integer(forKey: "skipIntro." + detail.title)))
+        // force 秒数只套带入的线路/集，播放器内切集不串秒数
+        let forced = (source.id == externalSource.id && episode.id == externalEpisode.id
+                      && episode.name == externalEpisode.name)
+            ? Double(max(forceResumeSeconds, 0)) : 0
+        return max(saved, forced,
+                   remember ? liveResumeAt : 0,
+                   Double(defaults.integer(forKey: "skipIntro." + detail.title)))
     }
 
     var body: some View { AnyView(playerPageContent) }
@@ -2790,10 +2867,15 @@ struct PlayerPage: View {
             // 分离音轨三内核都提示（旧版只挂原生，默认 Aether/FS 无声无提示）
             if resolved?.audio != nil && terminalError == nil {
                 VStack {
-                    Text("分离音轨合流中")
+                    // 音轨失败明说（旧版恒绿，音轨 403 也报合流中、无声无提示）
+                    Text(audioCompanion.failure.map { "分离音轨失败：\($0)" }
+                         ?? "分离音轨合流中")
                         .font(.caption.bold()).foregroundStyle(.white)
+                        .lineLimit(2).multilineTextAlignment(.center)
                         .padding(.horizontal, 10).padding(.vertical, 5)
-                        .background(.green.opacity(0.85), in: Capsule())
+                        .background((audioCompanion.failure == nil
+                                     ? Color.green : Color.red).opacity(0.85),
+                                    in: Capsule())
                     Spacer()
                 }
                 .padding(.top, inline ? 44 : 16)

@@ -227,6 +227,8 @@ struct AetherTrialView: View {
     @State private var failMsg = ""
     @State private var playing = true
     @State private var showControls = true
+    // 控件显隐广播来源（本实例唯一，接收方按此隔离）
+    @State private var controlsSource = UUID()
     @State private var panel: String? = nil
     // 设置面板：竖屏底部弹屏（sheet 盖详情下半屏，照映匣）、横屏右侧栏
     @State private var showSettingsSheet = false
@@ -635,8 +637,7 @@ struct AetherTrialView: View {
         }
         .animation(AetherTheme.Motion.base, value: showControls)
         .onChange(of: showControls) { _, v in
-            NotificationCenter.default.post(
-                name: Notification.Name("MerlinControlsVisible"), object: v)
+            PlayerPrefs.postControlsVisible(source: controlsSource, visible: v)
         }
         .animation(AetherTheme.Motion.drawer, value: panel)
         .animation(AetherTheme.Motion.fast, value: seekHintText)
@@ -695,9 +696,7 @@ struct AetherTrialView: View {
             Self.lastEpisodeIdentity = episodeIdentity
         }
         .onAppear {
-            NotificationCenter.default.post(
-                name: Notification.Name("MerlinControlsVisible"),
-                object: showControls)
+            PlayerPrefs.postControlsVisible(source: controlsSource, visible: showControls)
             if entryBrightness == nil { entryBrightness = UIScreen.main.brightness }; if didApplyStartMute { PlayerPrefs.touchStartMute(owner: muteOwner) } }
         .onChange(of: inline) { nowInline in
             if nowInline && wantsPlayback && !closedExplicitly {
@@ -705,8 +704,7 @@ struct AetherTrialView: View {
             }
         }
         .onDisappear {
-            NotificationCenter.default.post(
-                name: Notification.Name("MerlinControlsVisible"), object: true)
+            PlayerPrefs.postControlsVisible(source: controlsSource, visible: true)
             // 静音交接：切内核新视图 claim 后旧视图不恢复；真退场延迟恢复，
             // 用户已改音量不覆盖。PiP 活跃不恢复（小窗续播保持静音态）。
             if didApplyStartMute,
@@ -874,6 +872,7 @@ struct AetherTrialView: View {
                         }
                         if abs(engine.sourceTime - cueTime) > 0.01 { cueTime = engine.sourceTime }
                         if abs(engine.duration - dur) > 0.01 { dur = engine.duration }
+                        PlayerPrefs.publishLiveRate(rate) // 分离音轨倍速直传
                         if Int(pos) != lastSentSecond { lastSentSecond = Int(pos); onTime?(pos) }
                         if !reportedVideoSize,
                            let size = engine.nativePlayerLayer?.player?.currentItem?.presentationSize,
@@ -1028,7 +1027,8 @@ struct AetherTrialView: View {
             }
             // 全详情页统一（原生/Aether/FS）：弹幕左投屏右、小尺寸、
             // offset-26 进黑顶带（三钮28视觉44热区中心同52pt，坐标见 RexOverlay）
-            if onOpenDanmakuPanel != nil || onToggleDanmaku != nil {
+            if (onOpenDanmakuPanel != nil || onToggleDanmaku != nil),
+               PlayerPrefs.buttonVisible("danmaku") {
                 Button {
                     pokeControls()
                     openSettings(page: "danmaku")
@@ -1042,10 +1042,12 @@ struct AetherTrialView: View {
                 .accessibilityLabel("弹幕")
                 .offset(y: -26)
             }
-            AetherAirPlayButton()
-                .frame(width: 44, height: 44)
-                .accessibilityLabel("AirPlay 投屏")
-                .offset(y: -26)
+            if PlayerPrefs.buttonVisible("airplay") {
+                AetherAirPlayButton()
+                    .frame(width: 44, height: 44)
+                    .accessibilityLabel("AirPlay 投屏")
+                    .offset(y: -26)
+            }
             // 设置只留底栏 … 一个入口，顶栏齿轮已撤（重复）
         }
         .frame(width: geo.size.width, height: 44)
@@ -1307,6 +1309,7 @@ struct AetherTrialView: View {
                 timerText: SleepTimerStore.text,
                 hasEpisodes: !episodeNames.isEmpty && !isLive,
                 episodeText: episodeNames.isEmpty ? "" : "\(currentEpisode + 1) / \(episodeNames.count)",
+                currentEpisodeIndex: episodeNames.isEmpty ? nil : currentEpisode,
                 speedText: String(format: "%g×", rate),
                 hasNext: onNext != nil && !isLive,
                 hasPiP: pipReady,
@@ -1474,6 +1477,7 @@ struct AetherTrialView: View {
                                                 : AnyShapeStyle(Color.white.opacity(0.15)),
                                                 in: RoundedRectangle(cornerRadius: AetherTheme.Radius.m))
                                     .foregroundStyle(.white)
+                                    .id("ep-\(idx)")
                                 }
                             }
                         case "variants":

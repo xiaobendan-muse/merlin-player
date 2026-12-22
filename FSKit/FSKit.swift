@@ -189,6 +189,8 @@ private struct FSPlayerTrialView: View {
     @State private var pos: Double = 0
     @State private var dur: Double = 0
     @State private var showControls = true
+    // 控件显隐广播来源（本实例唯一，接收方按此隔离）
+    @State private var controlsSource = UUID()
     @State private var panel: String? = nil
     // 设置面板：竖屏底部弹屏（sheet 盖详情下半屏，照映匣）、横屏右侧栏
     @State private var showSettingsSheet = false
@@ -201,6 +203,7 @@ private struct FSPlayerTrialView: View {
     @State private var loadStart = Date()
     // 续播定位宽限只锚首次发 seek，每轮重试不刷新 deadline
     @State private var resumeSeekAnchorTarget: Double? = nil
+    @State private var lastResumeSeekAt = Date.distantPast
     @State private var seekHintText: String? = nil
     @State private var hintOnRight = false  // 手势指示对侧边，不被手指挡
     @State private var entryBrightness: CGFloat? = nil  // 进播放前亮度，退出恢复
@@ -313,8 +316,7 @@ private struct FSPlayerTrialView: View {
             }
             .animation(FSTheme.Motion.base, value: showControls)
             .onChange(of: showControls) { _, v in
-                NotificationCenter.default.post(
-                    name: Notification.Name("MerlinControlsVisible"), object: v)
+                PlayerPrefs.postControlsVisible(source: controlsSource, visible: v)
             }
             .animation(FSTheme.Motion.drawer, value: panel)
             .animation(FSTheme.Motion.fast, value: seekHintText)
@@ -406,9 +408,7 @@ private struct FSPlayerTrialView: View {
             }
         }
         .onAppear {
-            NotificationCenter.default.post(
-                name: Notification.Name("MerlinControlsVisible"),
-                object: showControls)
+            PlayerPrefs.postControlsVisible(source: controlsSource, visible: showControls)
             if entryBrightness == nil { entryBrightness = UIScreen.main.brightness }; if didApplyStartMute { PlayerPrefs.touchStartMute(owner: muteOwner) } }
         .onChange(of: inline) { nowInline in
             if nowInline && wantsPlayback && !closedExplicitly {
@@ -416,8 +416,7 @@ private struct FSPlayerTrialView: View {
             }
         }
         .onDisappear {
-            NotificationCenter.default.post(
-                name: Notification.Name("MerlinControlsVisible"), object: true)
+            PlayerPrefs.postControlsVisible(source: controlsSource, visible: true)
             if didApplyStartMute, holder.player?.isPictureInPictureActive != true {
                 let muted = isMuted, saved = savedVolume
                 PlayerPrefs.releaseStartMute(owner: muteOwner, muted: muted,
@@ -719,7 +718,8 @@ private struct FSPlayerTrialView: View {
                 }
                 // 全详情页统一（原生/Aether/FS）：弹幕左投屏右、小尺寸、
                 // offset-26 进黑顶带（三钮28视觉44热区中心同52pt，坐标见 RexOverlay）
-                if onOpenDanmakuPanel != nil || onToggleDanmaku != nil {
+                if (onOpenDanmakuPanel != nil || onToggleDanmaku != nil),
+                   PlayerPrefs.buttonVisible("danmaku") {
                     Button {
                         pokeControls()
                         openSettings(page: "danmaku")
@@ -733,6 +733,7 @@ private struct FSPlayerTrialView: View {
                     .accessibilityLabel("弹幕")
                     .offset(y: -26)
                 }
+                if PlayerPrefs.buttonVisible("airplay") {
                 Button {
                     // FS 是 FFmpeg 本地渲染，无外部播放：点 AirPlay 切原生再投，不假装能投
                     pokeControls()
@@ -748,6 +749,7 @@ private struct FSPlayerTrialView: View {
                 }
                 .accessibilityLabel("AirPlay 投屏（切原生）")
                 .offset(y: -26)
+                }
             // 设置只留底栏 … 一个入口，顶栏齿轮已撤（重复）
             }
             .frame(width: geo.size.width, height: 44)
@@ -1014,6 +1016,7 @@ private struct FSPlayerTrialView: View {
                                 : AnyShapeStyle(Color.white.opacity(0.15)),
                                 in: RoundedRectangle(cornerRadius: FSTheme.Radius.m))
                     .foregroundStyle(.white)
+                    .id("ep-\(idx)")
                 }
             }
         case "variants":
@@ -1434,8 +1437,14 @@ private struct FSPlayerTrialView: View {
                 if resumeSeekAnchorTarget != target {
                     resumeSeekAnchorTarget = target
                     lastSeekEnd = Date()
+                    lastResumeSeekAt = .distantPast
                 }
-                p.currentPlaybackTime = target
+                // 重试节流 2 秒：旧版 poll 每 0.5 秒重发 seek，缓冲被
+                // 反复打断、定位永远落不了地（续播卡死）
+                if Date().timeIntervalSince(lastResumeSeekAt) >= 2 {
+                    lastResumeSeekAt = Date()
+                    p.currentPlaybackTime = target
+                }
             }
         }
     }
@@ -1550,6 +1559,7 @@ private struct FSPlayerTrialView: View {
                 timerText: SleepTimerStore.text,
                 hasEpisodes: !episodeNames.isEmpty && !isLive,
                 episodeText: episodeNames.isEmpty ? "" : "\(currentEpisode + 1) / \(episodeNames.count)",
+                currentEpisodeIndex: episodeNames.isEmpty ? nil : currentEpisode,
                 speedText: String(format: "%g×", rate),
                 hasNext: onNext != nil && !isLive,
                 hasPiP: pipSupported,
@@ -1656,6 +1666,31 @@ private struct FSPlayerTrialView: View {
         }
     }
 
+    // FS 字幕距底（分核）：Aether/宿主 overlay 字幕已用 subtitleBottom，
+    // FS 内嵌/外挂字幕由 FSPlayer 自渲染、设置从未下传，距底滑杆对 FS
+    // 无效。FS 无公开字幕边距 API（头文件实查只有 loadThenActiveSubtitle
+    // 等），只能对画面层内下半区的字幕 UILabel 按设置相对默认 28 偏移；
+    // 找不到 label（GL 绘制形态）则无-op，不编造 option 键。poll 每轮
+    // 重apply，FS relayout/换行后不丢；默认 28 时偏移 0 不动原位。
+    private func applySubtitleBottom() {
+        guard let root = holder.player?.view, root.bounds.height > 0 else { return }
+        let dy = CGFloat(28 - PlayerPrefs.subtitleBottom)
+        func walk(_ v: UIView) {
+            for sub in v.subviews {
+                if let label = sub as? UILabel, !(label.text ?? "").isEmpty {
+                    let f = label.convert(label.bounds, to: root)
+                    if f.minY > root.bounds.height * 0.45,
+                       f.height < root.bounds.height * 0.4 {
+                        let t = CGAffineTransform(translationX: 0, y: dy)
+                        if label.transform != t { label.transform = t }
+                    }
+                }
+                walk(sub)
+            }
+        }
+        walk(root)
+    }
+
     @MainActor private func pollLoop() async {
         var tick = 0
         while !Task.isCancelled {
@@ -1686,7 +1721,9 @@ private struct FSPlayerTrialView: View {
                 onPlayingChange(nowPlaying)
             }
             if nowPlaying && pos > 0 { sawPlaying = true }
+            PlayerPrefs.publishLiveRate(rate) // 分离音轨倍速直传
             onTime(pos)
+            applySubtitleBottom()
             let size = p.naturalSize
             if size.width > 0 && size != videoSize {
                 videoSize = size

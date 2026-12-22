@@ -29,6 +29,9 @@ enum DanmakuLoader {
         var req = URLRequest(url: url, timeoutInterval: 15)
         req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15",
         forHTTPHeaderField: "User-Agent")
+        // 猫源自带弹幕地址（/danmu-proxy 等本机动态端口）须带 token，
+        // 旧版 loader 不带恒 401 空弹幕；只发精确 host/port，不外漏
+        if DanmakuSearch.isCatNodeURL(url) { CatNode.authorize(&req) }
         guard let (data, resp) = try? await URLSession.shared.data(for: req),
         let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode) else { return []}
         return parse(data)
@@ -147,7 +150,7 @@ enum DanmakuSearch {
     /// X-Cat-Token 只发给猫源本机动态端口：按 URL 解析 host/port 精确判，
     /// 不用 hasPrefix 字符串前缀（127.0.0.1:99880 之类前缀撞口会漏 token
     /// 给同机其他服务，用户手填基址同理）。
-    private static func isCatNodeURL(_ url: URL) -> Bool {
+    static func isCatNodeURL(_ url: URL) -> Bool {
         guard let host = url.host?.lowercased(),
               ["127.0.0.1", "localhost", "::1"].contains(host),
               url.port == CatNode.port else { return false }

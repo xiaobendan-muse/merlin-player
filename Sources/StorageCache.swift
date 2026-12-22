@@ -38,6 +38,7 @@ enum StorageService {
     static func stats() -> CacheStats {
         var s = CacheStats()
         s.networkBytes = Int64(URLCache.shared.currentDiskUsage)
+            + PosterImage.diskBytes // 磁盘封面计入网络缓存（旧版漏计）
         let support = FileManager.default.urls(
             for: .applicationSupportDirectory, in: .userDomainMask)[0]
         let downloads = dirSize(support.appendingPathComponent("HamoFileCache"))

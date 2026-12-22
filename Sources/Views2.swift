@@ -205,7 +205,15 @@ struct TMDBItem: Codable, Identifiable, Hashable {
     var media_type: String?
     var isTV: Bool { media_type == "tv" || (media_type == nil && name != nil && title == nil) }
     var displayTitle: String { title ?? name ?? "" }
-    var year: String { String((release_date ?? first_air_date ?? "").prefix(4)) }
+    var year: String {
+        // 空串日期不算有值（旧版 release_date="" 时 ?? 不跳过、年份恒空）；
+        // 只认 4 位数字年，脏日期不显半截
+        for d in [release_date, first_air_date] {
+            let y = String((d ?? "").prefix(4))
+            if y.count == 4, y.allSatisfy(\.isNumber) { return y }
+        }
+        return ""
+    }
     var posterURL: String? { poster_path.map { "https://image.tmdb.org/t/p/w500" + $0 } }
 }
 struct TMDBResponse: Codable { var results: [TMDBItem]; var total_pages: Int? }
@@ -216,6 +224,17 @@ struct ContinueWatchingView: View {
     @EnvironmentObject var embyStore: EmbyStore
     @ObservedObject private var historyStore = HistoryStore.shared
     @AppStorage("catBase") private var catBase = ""
+    // 胜出条模块已删/停用（或猫站源/Emby 服务器没了）回落同组可播条
+    private func playable(_ e: HistoryEntry) -> Bool {
+        guard let mid = e.moduleId, e.itemId != nil else { return false }
+        if mid.hasPrefix("cat|") {
+            return CatSite.fromHistory(moduleId: mid, currentBase: catBase) != nil
+        }
+        if mid.hasPrefix("emby|") {
+            return embyStore.servers.contains { "emby|" + $0.id == mid }
+        }
+        return store.modules.contains { $0.id == mid && store.isModuleEnabled($0) }
+    }
     var body: some View {
         if !historyStore.entries.isEmpty {
             VStack(alignment: .leading, spacing: 10) {
@@ -228,7 +247,7 @@ struct ContinueWatchingView: View {
                 }.padding(.horizontal, 16)
                 ScrollView(.horizontal, showsIndicators: false) {
                     LazyHStack(alignment: .top, spacing: 12) {
-                        ForEach(historyStore.mergedEntries.prefix(12)) { e in
+                        ForEach(historyStore.mergedEntries(playable: playable).prefix(12)) { e in
                             NavigationLink {
                                 if let mid = e.moduleId, mid.hasPrefix("cat|"), let iid = e.itemId {
                                     if let rec = CatSite.fromHistory(moduleId: mid, currentBase: catBase) {
@@ -237,7 +256,10 @@ struct ContinueWatchingView: View {
                                             site: rec.site,
                                             item: CatItem(vod_id: iid, vod_name: e.title, vod_pic: e.poster,
                                                           vod_remarks: nil, vod_year: nil, vod_content: nil,
-                                                          vod_play_from: nil, vod_play_url: nil))
+                                                          vod_play_from: nil, vod_play_url: nil),
+                                            resumeKey: e.progressKey,
+                                            resumeSeconds: historyStore.exactProgressSeconds(e),
+                                            forcePlay: true)
                                     } else {
                                         Text("旧记录无来源，重新播放一次即可续播").foregroundStyle(.secondary)
                                     }
@@ -245,7 +267,10 @@ struct ContinueWatchingView: View {
                                           let server = embyStore.servers.first(where: { "emby|" + $0.id == mid }) {
                                     EmbyDetailView(server: server,
                                                    item: EmbyItem(Id: iid, Name: e.title,
-                                                                  type: { if case .string(let t)? = e.itemRef { return t }; return nil }()))
+                                                                  type: { if case .string(let t)? = e.itemRef { return t }; return nil }()),
+                                                   resumeKey: e.progressKey,
+                                                   resumeSeconds: historyStore.exactProgressSeconds(e),
+                                                   forcePlay: true)
                                 } else if let mid = e.moduleId, let iid = e.itemId,
                                    let m = store.modules.first(where: { $0.id == mid }), store.isModuleEnabled(m) {
                                     DetailView(module: m, item: { var it = Item(id: iid, title: e.title, poster: e.poster); it.ref = e.itemRef; return it }(), resumeKey: e.progressKey, resumeSeconds: historyStore.exactProgressSeconds(e))
@@ -280,7 +305,7 @@ struct ContinueWatchingView: View {
                             }
                             .buttonStyle(.plain)
                             .contextMenu {
-                                Button(role: .destructive) { historyStore.remove(e) } label: {
+                                Button(role: .destructive) { historyStore.removeMerged(e) } label: {
                                     Label("删除记录", systemImage: "trash")
                                 }
                             }
@@ -295,9 +320,12 @@ struct ContinueWatchingView: View {
 struct DiscoverSourcePicker: View {
     @EnvironmentObject var store: ModuleStore
     @AppStorage("discover.source") private var discoverSource = "douban"
-    @Binding var showTMDBKeyHint: Bool
-    @Binding var showDoubanDisabledHint: Bool
+    // 提示状态归胶囊自己：push 页（网格/分类/搜索）点按时 alert 挂在
+    // 当前页弹，不再绑根页状态（根页 alert 在 push 页上弹不出=死按钮）
+    @State private var showTMDBKeyHint = false
+    @State private var showDoubanDisabledHint = false
     var onReselectTMDB: (() -> Void)? = nil
+    var onReselectDouban: (() -> Void)? = nil
     private var tmdbKey: String { SecureStore.tmdbKey }
     private var doubanAvailable: Bool {
         guard let m = store.modules.first(where: { $0.id == "lab.douban-discover" })
@@ -318,6 +346,16 @@ struct DiscoverSourcePicker: View {
             capsule("豆瓣", icon: "star.fill", value: "douban")
         }
         .padding(.horizontal, 16).padding(.vertical, 10)
+        .alert("豆瓣发现已关闭", isPresented: $showDoubanDisabledHint) {
+            Button("知道了", role: .cancel) {}
+        } message: {
+            Text("到点播源里开启「豆瓣发现」模块（或其所属订阅）后可用。")
+        }
+        .alert("还没填 TMDB Key", isPresented: $showTMDBKeyHint) {
+            Button("知道了", role: .cancel) {}
+        } message: {
+            Text("到「设置 → TMDB」填入 API Key 后，就能切到 TMDB 海报墙；现在先用豆瓣发现。")
+        }
     }
     private func capsule(_ title: String, icon: String, value: String) -> some View {
         let active = effectiveSource == value
@@ -327,9 +365,11 @@ struct DiscoverSourcePicker: View {
                 showTMDBKeyHint = true
             } else if value == "douban", !doubanAvailable {
                 showDoubanDisabledHint = true
-            } else if active, value == "tmdb" {
-                // 已在 TMDB 又点：内容空/报错时重拉，不做没反应
-                onReselectTMDB?()
+            } else if active {
+                // 同值重拉：已在该源又点一律重拉当前页（已有内容也重拉、
+                // 空/报错同样），不做没反应；重拉动作由所在页注入
+                if value == "tmdb" { onReselectTMDB?() }
+                else { onReselectDouban?() }
             } else {
                 withAnimation(Theme.Motion.base) { discoverSource = value }
             }
@@ -391,8 +431,9 @@ struct TMDBHomeView: View {
     @State private var loadGen = 0
     // 程序化导航：点击先清后设重触发，防手势竞态/identity 残留吞点击（偶发没反应）
     @State private var navItem: TMDBItem?
-    @State private var showTMDBKeyHint = false
-    @State private var showDoubanDisabledHint = false
+    // 豆瓣同值重拉令牌：胶囊在 ModuleHomeView 内，靠令牌变化触发其
+    // refreshCurrent（按当前 home/分类/搜索态重拉，不跳态）
+    @State private var doubanReloadToken = 0
 
     // 胶囊必须是独立 View 自带 @AppStorage：旧版把 discoverPicker 做成
     // AnyView 快照塞进豆瓣 ModuleHomeView / TMDB 分类网格，闭包捕获的是
@@ -400,13 +441,11 @@ struct TMDBHomeView: View {
     // 表现就是「TMDB 胶囊有时点没反应」。独立 View 自己观察自己写，
     // 放在哪一页都必触发切换或提示。
     private var discoverPicker: some View {
-        DiscoverSourcePicker(showTMDBKeyHint: $showTMDBKeyHint,
-                             showDoubanDisabledHint: $showDoubanDisabledHint,
-                             onReselectTMDB: {
-                                 if sections.isEmpty && !loading {
-                                     Task { await load() }
-                                 }
-                             })
+        DiscoverSourcePicker(onReselectTMDB: {
+                                 // 已有内容也重拉（同值点按=刷新当前页）
+                                 Task { await load() }
+                             },
+                             onReselectDouban: { doubanReloadToken += 1 })
     }
     var body: some View {
         NavigationStack {
@@ -418,7 +457,8 @@ struct TMDBHomeView: View {
                     // 发现页数据源切换：豆瓣无 Key 默认，TMDB 填 Key 开
                     ModuleHomeView(module: m,
                                    header: AnyView(ContinueWatchingView()),
-                                   topHeader: AnyView(discoverPicker))
+                                   topHeader: AnyView(discoverPicker),
+                                   reloadToken: doubanReloadToken)
                 } else if tmdbKey.isEmpty {
                     VStack(spacing: 0) { discoverPicker; SourceHomeView() }
                 } else if loading && sections.isEmpty {
@@ -468,7 +508,7 @@ struct TMDBHomeView: View {
                             ForEach(orderedSections, id: \.0) { section in
                                 VStack(alignment: .leading, spacing: 10) {
                                     NavigationLink {
-                                        TMDBGridView(title: section.0, initial: section.1, path: sectionPath(section.0), topHeader: AnyView(discoverPicker))
+                                        TMDBGridView(title: section.0, initial: section.1, path: sectionPath(section.0))
                                     } label: {
                                         HStack {
                                             Text(section.0).font(.title3.bold())
@@ -533,16 +573,6 @@ struct TMDBHomeView: View {
             .navigationDestination(item: $navItem) { item in
                 TMDBDetailView(item: item)
             }
-            .alert("豆瓣发现已关闭", isPresented: $showDoubanDisabledHint) {
-                Button("知道了", role: .cancel) {}
-            } message: {
-                Text("到点播源里开启「豆瓣发现」模块（或其所属订阅）后可用。")
-            }
-            .alert("还没填 TMDB Key", isPresented: $showTMDBKeyHint) {
-                Button("知道了", role: .cancel) {}
-            } message: {
-                Text("到「设置 → TMDB」填入 API Key 后，就能切到 TMDB 海报墙；现在先用豆瓣发现。")
-            }
         }
     }
 
@@ -566,15 +596,15 @@ struct TMDBHomeView: View {
         case "高分剧集": return "tv/top_rated?"
         case "正在热映": return "movie/now_playing?"
         case "今日播出": return "tv/airing_today?"
-        case "韩剧": return "discover/tv?sort_by=first_air_date.desc&vote_count.gte=10&with_original_language=ko"
-        case "日剧": return "discover/tv?sort_by=first_air_date.desc&vote_count.gte=10&with_original_language=ja"
-        case "动作电影": return "discover/movie?sort_by=primary_release_date.desc&vote_count.gte=10&with_genres=28"
-        case "喜剧电影": return "discover/movie?sort_by=primary_release_date.desc&vote_count.gte=10&with_genres=35"
-        case "爱情电影": return "discover/movie?sort_by=primary_release_date.desc&vote_count.gte=10&with_genres=10749"
-        case "科幻电影": return "discover/movie?sort_by=primary_release_date.desc&vote_count.gte=10&with_genres=878"
-        case "综艺": return "discover/tv?sort_by=first_air_date.desc&vote_count.gte=10&with_genres=10764&with_original_language=zh"
-        case "纪录片": return "discover/movie?sort_by=primary_release_date.desc&vote_count.gte=10&with_genres=99"
-        default: return "discover/tv?sort_by=first_air_date.desc&vote_count.gte=10"
+        case "韩剧": return "discover/tv?sort_by=first_air_date.desc&first_air_date.lte=\(Self.todayString)&vote_count.gte=10&with_original_language=ko"
+        case "日剧": return "discover/tv?sort_by=first_air_date.desc&first_air_date.lte=\(Self.todayString)&vote_count.gte=10&with_original_language=ja"
+        case "动作电影": return "discover/movie?sort_by=primary_release_date.desc&primary_release_date.lte=\(Self.todayString)&vote_count.gte=10&with_genres=28"
+        case "喜剧电影": return "discover/movie?sort_by=primary_release_date.desc&primary_release_date.lte=\(Self.todayString)&vote_count.gte=10&with_genres=35"
+        case "爱情电影": return "discover/movie?sort_by=primary_release_date.desc&primary_release_date.lte=\(Self.todayString)&vote_count.gte=10&with_genres=10749"
+        case "科幻电影": return "discover/movie?sort_by=primary_release_date.desc&primary_release_date.lte=\(Self.todayString)&vote_count.gte=10&with_genres=878"
+        case "综艺": return "discover/tv?sort_by=first_air_date.desc&first_air_date.lte=\(Self.todayString)&vote_count.gte=10&with_genres=10764&with_original_language=zh"
+        case "纪录片": return "discover/movie?sort_by=primary_release_date.desc&primary_release_date.lte=\(Self.todayString)&vote_count.gte=10&with_genres=99"
+        default: return "discover/tv?sort_by=first_air_date.desc&first_air_date.lte=\(Self.todayString)&vote_count.gte=10"
         }
     }
 
@@ -614,14 +644,14 @@ struct TMDBHomeView: View {
                 ("热门电影", "movie/popular?"), ("热门剧集", "tv/popular?"),
                 ("高分电影", "movie/top_rated?"), ("高分剧集", "tv/top_rated?"),
                 ("正在热映", "movie/now_playing?"), ("今日播出", "tv/airing_today?"),
-                ("韩剧", "discover/tv?sort_by=first_air_date.desc&vote_count.gte=10&with_original_language=ko"),
-                ("日剧", "discover/tv?sort_by=first_air_date.desc&vote_count.gte=10&with_original_language=ja"),
-                ("动作电影", "discover/movie?sort_by=primary_release_date.desc&vote_count.gte=10&with_genres=28"),
-                ("喜剧电影", "discover/movie?sort_by=primary_release_date.desc&vote_count.gte=10&with_genres=35"),
-                ("爱情电影", "discover/movie?sort_by=primary_release_date.desc&vote_count.gte=10&with_genres=10749"),
-                ("科幻电影", "discover/movie?sort_by=primary_release_date.desc&vote_count.gte=10&with_genres=878"),
-                ("综艺", "discover/tv?sort_by=first_air_date.desc&vote_count.gte=10&with_genres=10764&with_original_language=zh"),
-                ("纪录片", "discover/movie?sort_by=primary_release_date.desc&vote_count.gte=10&with_genres=99"),
+                ("韩剧", "discover/tv?sort_by=first_air_date.desc&first_air_date.lte=\(Self.todayString)&vote_count.gte=10&with_original_language=ko"),
+                ("日剧", "discover/tv?sort_by=first_air_date.desc&first_air_date.lte=\(Self.todayString)&vote_count.gte=10&with_original_language=ja"),
+                ("动作电影", "discover/movie?sort_by=primary_release_date.desc&primary_release_date.lte=\(Self.todayString)&vote_count.gte=10&with_genres=28"),
+                ("喜剧电影", "discover/movie?sort_by=primary_release_date.desc&primary_release_date.lte=\(Self.todayString)&vote_count.gte=10&with_genres=35"),
+                ("爱情电影", "discover/movie?sort_by=primary_release_date.desc&primary_release_date.lte=\(Self.todayString)&vote_count.gte=10&with_genres=10749"),
+                ("科幻电影", "discover/movie?sort_by=primary_release_date.desc&primary_release_date.lte=\(Self.todayString)&vote_count.gte=10&with_genres=878"),
+                ("综艺", "discover/tv?sort_by=first_air_date.desc&first_air_date.lte=\(Self.todayString)&vote_count.gte=10&with_genres=10764&with_original_language=zh"),
+                ("纪录片", "discover/movie?sort_by=primary_release_date.desc&primary_release_date.lte=\(Self.todayString)&vote_count.gte=10&with_genres=99"),
             ]
             await withTaskGroup(of: (String, [TMDBItem]?).self) { group in
                 for (name, path) in extra {
@@ -652,8 +682,6 @@ struct TMDBGridView: View {
     let title: String
     let initial: [TMDBItem]
     let path: String
-    // 分类页顶部常显双胶囊（放筛选上面），与首页同位
-    var topHeader: AnyView? = nil
     private var tmdbKey: String { SecureStore.tmdbKey }
     @State private var items: [TMDBItem] = []
     @State private var page = 0
@@ -668,7 +696,10 @@ struct TMDBGridView: View {
     private var filterable: Bool { path.contains("discover") }
     var body: some View {
         VStack(spacing: 0) {
-            if let topHeader { topHeader }
+            // 分类网格顶部常显双胶囊（放筛选上面），与首页同位；胶囊归
+            // 本页所有：同值点 TMDB 重拉本网格（保筛选），点豆瓣切源退回
+            // 首页豆瓣页，提示 alert 在本页弹——不再借根页快照/状态
+            DiscoverSourcePicker(onReselectTMDB: { Task { await reload() } })
             if filterable {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
@@ -1284,6 +1315,8 @@ struct DetailRatingRow: View {
                 Spacer()
             }
             .font(.subheadline).foregroundStyle(.secondary)
+            // 评分只占一行：窄屏缩字号也不许折成两行
+            .lineLimit(1).minimumScaleFactor(0.8)
         }
     }
 }
@@ -2510,12 +2543,13 @@ struct EnvVarsView: View {
             ModuleRequests(module: $0, requests: EnvAccess.requests(module: $0))
         }.filter { !$0.requests.isEmpty }
     }
-    /// 待授权：更新扩出的新键（不在 grants、未被拒绝），不注入等点选
+    /// 待授权：未真注入且未被拒绝的请求（更新新键/存量期限到/
+    /// 换源账清空/nil 未建账全算），不注入等点选
     private var pending: [(module: JSModule, request: EnvAccess.Request)] {
         moduleRequests.flatMap { mr in
             mr.requests.filter { r in
-                guard let grants = mr.module.envGrants else { return false }
-                return !grants.contains(r.canonical)
+                !EnvAccess.isGranted(module: mr.module,
+                                     canonical: r.canonical)
                     && !(mr.module.envDenied ?? []).contains(r.canonical)
             }.map { (mr.module, $0) }
         }
@@ -2550,9 +2584,7 @@ struct EnvVarsView: View {
                               _ r: EnvAccess.Request) -> Binding<Bool> {
         Binding(
             get: {
-                if (module.envDenied ?? []).contains(r.canonical) { return false }
-                guard let grants = module.envGrants else { return true }
-                return grants.contains(r.canonical)
+                EnvAccess.isGranted(module: module, canonical: r.canonical)
             },
             set: { store.setEnvGrant(moduleId: module.id,
                                      canonical: r.canonical, granted: $0) })
@@ -2561,7 +2593,7 @@ struct EnvVarsView: View {
         NavigationStack {
             Form {
                 if !pending.isEmpty {
-                    Section("待授权（更新新增的变量请求，未放行不注入）") {
+                    Section("待授权（新增请求/存量授权到期/换源，未放行不注入）") {
                         ForEach(Array(pending.enumerated()), id: \.offset) { _, item in
                             Toggle(isOn: grantBinding(item.module, item.request)) {
                                 VStack(alignment: .leading, spacing: 2) {
@@ -3651,6 +3683,10 @@ struct EmbyDetailView: View {
     @Environment(\.dismiss) private var dismissDetail
     var focusSeason: Int? = nil
     var focusEpisode: Int? = nil
+    // 继续观看带入：原 progressKey+秒数+强制起播（不受自动播/记住进度门控）
+    var resumeKey: String? = nil
+    var resumeSeconds: Int = 0
+    var forcePlay: Bool = false
     @State private var episodes: [EmbyItem] = []
     @State private var loading = true
     @State private var selectedSeason: Int? = nil
@@ -4011,6 +4047,7 @@ struct EmbyDetailView: View {
                              episodeURLs: episodes.map { client.streamURL(itemId: $0.Id) },
                              startEpisode: episodes.firstIndex(of: ep) ?? 0,
                              headers: client.playbackHeaders, startKernel: "fsplayer", progressKey: "emby|\(server.id)|\(item.SeriesId ?? item.Id)",
+                             forceResumeSeconds: episodes.firstIndex(of: ep) == resumeEpisodeIndex ? resumeSeconds : 0,
                              historyId: "emby|\(item.SeriesId ?? item.Id)", historyTitle: item.SeriesName ?? item.Name,
                              historyPoster: client.imageURL(item: item), historyModuleId: "emby|\(server.id)",
                              historyItemId: item.SeriesId ?? item.Id, historyItemRef: .string("Series"),
@@ -4025,6 +4062,7 @@ struct EmbyDetailView: View {
 resolveInitialURL: { try await client.playbackURL(itemId: ep.Id, mediaSourceId: mediaSourceId) })
         } else {
             DirectPlayerPage(title: item.Name, urlString: client.streamURL(itemId: item.Id), headers: client.playbackHeaders, startKernel: "fsplayer", progressKey: "emby|\(server.id)|\(item.Id)",
+                             forceResumeSeconds: resumeSeconds,
                              historyId: "emby|\(item.Id)", historyTitle: item.Name,
                              historyPoster: client.imageURL(item: item), historyModuleId: "emby|\(server.id)",
                              historyItemId: item.Id, historyItemRef: .string(item.type ?? "Movie"),
@@ -4043,7 +4081,7 @@ resolveInitialURL: { try await client.playbackURL(itemId: item.Id, mediaSourceId
         let seriesId = item.type == "Episode" ? item.SeriesId : item.Id
         guard isSeries, let seriesId else {
             loading = false
-            if AutoPlayPref.enabled { await startInlinePlay(ep: item) }
+            if AutoPlayPref.enabled || forcePlay { await startInlinePlay(ep: item) }
             return
         }
         loading = true
@@ -4068,13 +4106,24 @@ resolveInitialURL: { try await client.playbackURL(itemId: item.Id, mediaSourceId
             selectedSeason = seasonNumbers.first
             selectedEpisodeId = seasonEpisodes.first?.Id ?? episodes.first?.Id
         }
-        // 剧集同样自动播（用户定版）：续播集已定位选中，无历史首集
-        if AutoPlayPref.enabled, let ep = selectedEpisode {
+        // 剧集同样自动播（用户定版）：续播集已定位选中，无历史首集；
+        // 继续观看 forcePlay 不受自动播开关门控
+        if AutoPlayPref.enabled || forcePlay, let ep = selectedEpisode {
             await startInlinePlay(ep: ep)
         }
     }
 
+    private var resumeEpisodeIndex: Int? {
+        guard let key = resumeKey, key.hasPrefix("emby|"),
+              let last = key.split(separator: "|").last,
+              let idx = Int(last), idx >= 0 else { return nil }
+        return idx
+    }
     private var resumeEpisode: EmbyItem? {
+        // 继续观看带入的集序优先，不扫进度表拿最大集序（那可能是别次观看）
+        if let idx = resumeEpisodeIndex, episodes.indices.contains(idx) {
+            return episodes[idx]
+        }
         let keyPrefix = "emby|\(server.id)|\(item.SeriesId ?? item.Id)|"
         let dict = UserDefaults.standard.dictionary(forKey: SettingsKey.progress) as? [String: Int] ?? [:]
         let candidates = dict.keys.filter { $0.hasPrefix(keyPrefix) }
@@ -4118,6 +4167,9 @@ struct DirectPlayerPage: View {
     var externalSubtitles: [AetherExternalSubtitle] = []
     var startKernel: String = "aether"
     var progressKey: String = ""
+    // 继续观看强制续播秒数：显式点继续观看不受「记住进度」门控，
+    // 只对带入的那一集生效（宿主按集序判定后传入，切集不串秒数）
+    var forceResumeSeconds: Int = 0
     // 历史记录身份（猫源/Emby 传入）：记录的 progressKey 与保存 key 同为 progressKey|集序，切集同步更新
     var historyId: String? = nil
     var historyTitle: String? = nil
@@ -4328,7 +4380,9 @@ struct DirectPlayerPage: View {
         let key = (progressKey.isEmpty ? "direct|\(title)|\(urlString)" : progressKey) + "|\(curEp)"
         let dict = UserDefaults.standard.dictionary(forKey: SettingsKey.progress) as? [String: Int] ?? [:]
         let saved = remember ? Double(dict[key] ?? 0) : 0
-        return max(saved, Double(UserDefaults.standard.integer(forKey: "skipIntro." + showName)))
+        // force 秒数只认起始集：切到别的集 curEp 变了不再套用
+        let forced = curEp == startEpisode ? Double(max(forceResumeSeconds, 0)) : 0
+        return max(saved, forced, Double(UserDefaults.standard.integer(forKey: "skipIntro." + showName)))
     }
     var body: some View {
         ZStack {
@@ -5025,6 +5079,8 @@ struct MerlinPlayerView: View {
     @State private var skipTask: Task<Void, Never>?
     @State private var manualOrientationOverride = false
     @State private var showControls = true
+    // 控件显隐广播来源（本实例唯一，接收方按此隔离）
+    @State private var controlsSource = UUID()
     @State private var videoRotation = 0
     @State private var hideTask: Task<Void, Never>?
     @State private var panel: String?
@@ -5303,8 +5359,7 @@ struct MerlinPlayerView: View {
         }
         .animation(Theme.Motion.base, value: showControls)
         .onChange(of: showControls) { _, v in
-            NotificationCenter.default.post(
-                name: Notification.Name("MerlinControlsVisible"), object: v)
+            PlayerPrefs.postControlsVisible(source: controlsSource, visible: v)
         }
         .animation(Theme.Motion.drawer, value: panel)
         .sheet(isPresented: $showSettingsSheet, onDismiss: { scheduleHide() }) {
@@ -5323,9 +5378,7 @@ struct MerlinPlayerView: View {
             else if !coordinator.isPaused { onPlayingChange?(true) }
         }
         .onAppear {
-            NotificationCenter.default.post(
-                name: Notification.Name("MerlinControlsVisible"),
-                object: showControls)
+            PlayerPrefs.postControlsVisible(source: controlsSource, visible: showControls)
             scheduleHide()
             coordinator.rate = Float({ () -> Double in
                 if let legacy = UserDefaults.standard.object(forKey: "aether.rate") as? Double {
@@ -5455,8 +5508,7 @@ struct MerlinPlayerView: View {
         }
         .onDisappear {
             // 播放窗卸下后详情悬浮返回恢复常显，不卡在隐藏态
-            NotificationCenter.default.post(
-                name: Notification.Name("MerlinControlsVisible"), object: true)
+            PlayerPrefs.postControlsVisible(source: controlsSource, visible: true)
             endLongPress()
             skipTask?.cancel(); skipTask = nil
             hideTask?.cancel(); hideTask = nil
@@ -5540,6 +5592,7 @@ struct MerlinPlayerView: View {
                 timerText: SleepTimerStore.text,
                 hasEpisodes: !episodeNames.isEmpty && !isLive,
                 episodeText: episodeNames.isEmpty ? "" : "\(currentEpisode + 1) / \(episodeNames.count)",
+                currentEpisodeIndex: episodeNames.isEmpty ? nil : currentEpisode,
                 speedText: String(format: "%g×", coordinator.rate),
                 hasNext: onNext != nil && !isLive,
                 hasPiP: coordinator.pipSupported,
@@ -5734,6 +5787,7 @@ struct MerlinPlayerView: View {
                                                 : AnyShapeStyle(Color.white.opacity(0.15)),
                                                 in: RoundedRectangle(cornerRadius: Theme.Radius.m))
                                     .foregroundStyle(.white)
+                                    .id("ep-\(idx)")
                                 }
                             }
                         case "variants":

@@ -42,6 +42,55 @@ struct PosterImage: View {
         stateLock.lock()
         negativeCache.removeAll()
         stateLock.unlock()
+        // 磁盘封面一并清（旧版只清内存，存储页清理后磁盘封面还在）
+        try? FileManager.default.removeItem(at: diskDir)
+    }
+    /// 磁盘封面占用（存储页统计用，旧版统计不含它、释放量对不上）
+    static var diskBytes: Int64 {
+        let fm = FileManager.default
+        guard let items = try? fm.contentsOfDirectory(
+            at: diskDir, includingPropertiesForKeys: [.fileSizeKey])
+        else { return 0 }
+        return items.reduce(0) {
+            $0 + Int64((try? $1.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0)
+        }
+    }
+    // 磁盘 LRU 治理（旧版无 TTL/上限/淘汰，posters 只增不减）：
+    // 30 天未用删、总量超 200MB 按 mtime 最旧先删；写入后节流触发。
+    private static var lastPrune = Date.distantPast
+    private static func pruneDiskIfNeeded() {
+        stateLock.lock()
+        let due = Date().timeIntervalSince(lastPrune) > 600
+        if due { lastPrune = Date() }
+        stateLock.unlock()
+        guard due else { return }
+        Task.detached(priority: .utility) {
+            let fm = FileManager.default
+            guard let items = try? fm.contentsOfDirectory(
+                at: diskDir,
+                includingPropertiesForKeys: [.fileSizeKey, .contentModificationDateKey])
+            else { return }
+            var entries: [(url: URL, size: Int64, mtime: Date)] = []
+            for item in items {
+                let v = try? item.resourceValues(
+                    forKeys: [.fileSizeKey, .contentModificationDateKey])
+                entries.append((item, Int64(v?.fileSize ?? 0),
+                                v?.contentModificationDate ?? .distantPast))
+            }
+            let cutoff = Date().addingTimeInterval(-30 * 24 * 3600)
+            var total: Int64 = 0
+            for e in entries where e.mtime < cutoff {
+                try? fm.removeItem(at: e.url)
+            }
+            let alive = entries.filter { $0.mtime >= cutoff }
+                .sorted(by: { $0.mtime < $1.mtime })
+            total = alive.reduce(0) { $0 + $1.size }
+            let cap: Int64 = 200 * 1024 * 1024
+            for e in alive where total > cap {
+                try? fm.removeItem(at: e.url)
+                total -= e.size
+            }
+        }
     }
     /// 降采样解码：封面显示最大约 800px，原图几千像素整解码费内存
     static func decodeDownsampled(_ data: Data, maxPixel: Int = 800) -> UIImage? {
@@ -93,8 +142,19 @@ struct PosterImage: View {
     static func fetchImage(key: String, url: URL,
                            headers: [String: String]) async -> UIImage? {
         if let cached = imageCache.object(forKey: key as NSString) { return cached }
-        if let data = try? Data(contentsOf: diskFile(key)),
-           let img = decodeDownsampled(data) {
+        // 磁盘命中：超 30 天不认旧图（同 URL 换图不永远旧），删后走网络；
+        // 命中刷新 mtime 作 LRU 依据（超 1 天才写，免每次命中落盘）
+        let disk = diskFile(key)
+        let mtime = (try? disk.resourceValues(
+            forKeys: [.contentModificationDateKey]))?.contentModificationDate
+        if let mtime, Date().timeIntervalSince(mtime) > 30 * 24 * 3600 {
+            try? FileManager.default.removeItem(at: disk)
+        } else if let data = try? Data(contentsOf: disk),
+                  let img = decodeDownsampled(data) {
+            if let mtime, Date().timeIntervalSince(mtime) > 24 * 3600 {
+                try? FileManager.default.setAttributes(
+                    [.modificationDate: Date()], ofItemAtPath: disk.path)
+            }
             imageCache.setObject(img, forKey: key as NSString,
                                  cost: Int(img.size.width * img.size.height * 4))
             return img
@@ -128,8 +188,16 @@ struct PosterImage: View {
                 attempts.append(h)
             }
             attempts.append([:])
-            for attempt in attempts {
-                var r = URLRequest(url: url)
+            // https 降级兜底：https 全败（证书/握手/源站只开 http）最后
+            // 试同址 http（ATS 已开任意加载）；只作末位，不抢 https 首选
+            var attemptURLs = attempts.map { (url, $0) }
+            if url.scheme?.lowercased() == "https",
+               var c = URLComponents(url: url, resolvingAgainstBaseURL: false) {
+                c.scheme = "http"
+                if let httpURL = c.url { attemptURLs.append((httpURL, headers)) }
+            }
+            for (attemptURL, attempt) in attemptURLs {
+                var r = URLRequest(url: attemptURL)
                 r.timeoutInterval = 15
                 attempt.forEach { r.setValue($0.value, forHTTPHeaderField: $0.key) }
                 if r.value(forHTTPHeaderField: "User-Agent") == nil {
@@ -143,6 +211,7 @@ struct PosterImage: View {
                    let img = decodeDownsampled(data) {
                     image = img
                     try? data.write(to: Self.diskFile(key), options: .atomic)
+                    Self.pruneDiskIfNeeded()
                     break
                 }
             }

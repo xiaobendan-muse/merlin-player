@@ -932,6 +932,10 @@ struct CatDetailView: View {
     let base: String
     let site: CatSite
     let item: CatItem
+    // 继续观看带入：原 progressKey+秒数+强制起播（不受自动播/记住进度门控）
+    var resumeKey: String? = nil
+    var resumeSeconds: Int = 0
+    var forcePlay: Bool = false
     @Environment(\.dismiss) private var dismissDetail
     @State private var detail: CatItem?
     @State private var playURL: String?
@@ -1086,6 +1090,10 @@ struct CatDetailView: View {
                                      headers: playHeaders, danmakuURL: playDanmaku,
                                      externalSubtitles: playSubtitles,
                                      progressKey: "cat|\(site.key)|\(item.vod_id)|\(ctx.flag)",
+                                     forceResumeSeconds: {
+                                         let idx = ctx.episodes.firstIndex { $0.0 == ctx.ep.0 && $0.2 == ctx.ep.2 } ?? 0
+                                         return idx == resumeEpisodeIndex ? resumeSeconds : 0
+                                     }(),
                                      historyId: "cat|\(site.name)|\(item.vod_id)", historyTitle: item.vod_name,
                                      historyPoster: effectivePic, historyModuleId: ctx.site.historyModuleId(base: base),
                                      historyItemId: ctx.itemId,
@@ -1163,10 +1171,18 @@ struct CatDetailView: View {
         }
         return out
     }
+    private var resumeEpisodeIndex: Int? {
+        guard let key = resumeKey, key.hasPrefix("cat|"),
+              let last = key.split(separator: "|").last,
+              let idx = Int(last), idx >= 0 else { return nil }
+        return idx
+    }
     private var resumeEpisodeKey: String? {
-        guard let entry = HistoryStore.shared.entries.first(where: {
+        // 继续观看带入的 key 优先（站源改名/找回后历史 id 对不上也不丢集序）
+        let key = resumeKey ?? HistoryStore.shared.entries.first(where: {
             $0.id == "cat|\(site.name)|\(item.vod_id)"
-        }), let key = entry.progressKey else { return nil }
+        })?.progressKey
+        guard let key else { return nil }
         // progressKey: cat|site.key|vod_id|flag|集序
         let parts = key.split(separator: "|", omittingEmptySubsequences: false).map(String.init)
         guard parts.count >= 5, let idx = Int(parts[parts.count - 1]) else { return nil }
@@ -1434,7 +1450,7 @@ struct CatDetailView: View {
             }
             // 自动播放开关真生效（猫源同口径，都播不分单集剧集）：
             // 只在本次详情成功（id 守卫通过）且非手动选集时播
-            if AutoPlayPref.enabled, !manualEpisodePick,
+            if (AutoPlayPref.enabled || forcePlay), !manualEpisodePick,
                detailLoadedId == effItemId,
                let choice = selectedChoice, let hit = bestPlayHit(choice: choice) {
                 beginPlay(hit.1, groupIndex: hit.0)

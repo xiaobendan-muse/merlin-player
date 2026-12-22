@@ -57,7 +57,10 @@ final class NativePlayerCoordinator: NSObject, ObservableObject, AVPictureInPict
     @Published var downloadSpeed: Double = 0  // bytes/s，accessLog observedBitrate 换算
     @Published var errorText: String?
     @Published var rate: Float = 1 {
-        didSet { if !isPaused { player.rate = rate } }
+        didSet {
+            if !isPaused { player.rate = rate }
+            PlayerPrefs.publishLiveRate(rate) // 分离音轨倍速直传
+        }
     }
     @Published var volume: Float = 1 {
         didSet {
@@ -78,6 +81,9 @@ final class NativePlayerCoordinator: NSObject, ObservableObject, AVPictureInPict
     // 从 Aether/FS 切来时系统音量已被压 0：记原音量，取消静音/退场时恢复，
     // 否则 player 解静音了系统仍 0，永久无声。
     private var inheritedSavedVolume: Float?
+    // 静音时系统音量基线：硬件键拉高超基线即取消静音（FS/Aether 已有
+    // 此感知，Native 旧版没有，开始/手动静音后按音量键仍无声像卡死）
+    private var mutedBaselineVolume: Float?
     // 有效静音 = 用户静音 或 续播定位未落地；所有解静音路径都走这里，
     // 定位中点喇叭/调音量/点播放都不许提前出 0 秒声。
     private func applyMute() {
@@ -98,6 +104,8 @@ final class NativePlayerCoordinator: NSObject, ObservableObject, AVPictureInPict
     }
     func toggleMute() {
         isMutedUser.toggle()
+        mutedBaselineVolume = isMutedUser
+            ? AVAudioSession.sharedInstance().outputVolume : nil
         if !isMutedUser { restoreInheritedSystemVolume() }
         applyMute()
         syncMuteSession()
@@ -256,6 +264,9 @@ final class NativePlayerCoordinator: NSObject, ObservableObject, AVPictureInPict
                 }
             } else {
                 isMutedUser = PlayerPrefs.startsMuted
+            }
+            if isMutedUser {
+                mutedBaselineVolume = AVAudioSession.sharedInstance().outputVolume
             }
             syncMuteSession()
         }
@@ -453,6 +464,17 @@ final class NativePlayerCoordinator: NSObject, ObservableObject, AVPictureInPict
     }
     private func updateTimes() {
         guard let item = player.currentItem else { return }
+        // 硬件音量键取消静音感知（同 FS/Aether）：静音中系统音量被拉高
+        // 超基线 0.05 即解静音；基线为 nil（旧路径）时以 0.05 为界
+        if isMutedUser,
+           AVAudioSession.sharedInstance().outputVolume
+               > (mutedBaselineVolume ?? 0) + 0.05 {
+            isMutedUser = false
+            mutedBaselineVolume = nil
+            restoreInheritedSystemVolume()
+            applyMute()
+            syncMuteSession()
+        }
         // 节流：0.5 秒周期回调只在值真变时写 @Published，免控制层 2fps 空转重绘；
         // accessLog 较贵，降到约 4 秒查一次码率
         let waiting = player.timeControlStatus == .waitingToPlayAtSpecifiedRate
@@ -472,6 +494,7 @@ final class NativePlayerCoordinator: NSObject, ObservableObject, AVPictureInPict
         if item.presentationSize.width > 0, item.presentationSize != naturalSize {
             naturalSize = item.presentationSize
         }
+        PlayerPrefs.publishLiveRate(rate) // 分离音轨倍速直传（tick 保鲜）
         updateTick += 1
         if updateTick % 8 == 0, let event = item.accessLog()?.events.last {
             if event.indicatedBitrate > 0, event.indicatedBitrate != videoBitrate {

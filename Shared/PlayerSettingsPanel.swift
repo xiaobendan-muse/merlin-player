@@ -106,6 +106,33 @@ enum PlayerPrefs {
         guard let key = showSpeedKey(title: title) else { return }
         UserDefaults.standard.set(Double(rate), forKey: "speed." + key)
     }
+    // 实时倍速直传（分离音轨合流用）：三内核时钟 tick 发布当前实际倍速
+    // （含长按临时倍速），伴随音轨直读，不再靠时钟差估算。带时间戳，
+    // 超 15 秒无发布视为无活内核，读方回落按剧/默认倍速。
+    static func publishLiveRate(_ rate: Float) {
+        let ud = UserDefaults.standard
+        ud.set(Double(rate), forKey: "liveRate.value")
+        ud.set(Date().timeIntervalSince1970, forKey: "liveRate.at")
+    }
+    static var liveRate: Float? {
+        let ud = UserDefaults.standard
+        let at = ud.double(forKey: "liveRate.at")
+        guard at > 0, Date().timeIntervalSince1970 - at < 15,
+              let v = ud.object(forKey: "liveRate.value") as? Double,
+              v >= 0.25, v <= 4 else { return nil }
+        return Float(v)
+    }
+    // 当前有效静音（分离音轨合流用）：活会话的 muteSession 为准
+    // （手动静音/取消都经 syncMuteSession 落盘）；无活会话回开始静音设置。
+    // 陈旧会话（alive=false）不认，防上一会话静音残留把伴随音轨永久压死。
+    static var currentMuted: Bool {
+        let ud = UserDefaults.standard
+        if ud.bool(forKey: "muteSession.alive"),
+           ud.string(forKey: "muteSession.owner") != nil {
+            return ud.bool(forKey: "muteSession.muted")
+        }
+        return startsMuted
+    }
     // 开始静音会话交接（三内核共用 UserDefaults，本文件编进三个 target，
     // 静态变量跨 framework 不共享，只能落盘交接）：切内核/切集新视图先 claim
     // 上一视图的静音态（用户已取消静音不重新静音、仍静音则继承），退场视图
@@ -270,6 +297,22 @@ enum PlayerPrefs {
             return scores.indices.max { scores[$0] < scores[$1] } ?? 0
         }
     }
+    // 控件显隐通知来源隔离：三内核各带本实例 UUID 广播，接收方只认
+    // 自己那份来源；无来源的旧式广播一律忽略，防别的播放窗/内核
+    // 显隐串到本页返回钮。本文件编进三 target，通知只带字符串跨 framework。
+    static let controlsVisibleName = Notification.Name("MerlinControlsVisible")
+    static func postControlsVisible(source: UUID, visible: Bool) {
+        NotificationCenter.default.post(
+            name: controlsVisibleName, object: visible,
+            userInfo: ["source": source.uuidString, "visible": visible])
+    }
+    static func controlsVisible(from note: Notification, source: UUID?) -> Bool? {
+        guard let source,
+              let src = note.userInfo?["source"] as? String,
+              src == source.uuidString,
+              let visible = note.userInfo?["visible"] as? Bool else { return nil }
+        return visible
+    }
     // 按钮显隐：藏按钮≠禁用功能，设置面板里仍有入口；默认全显不回归
     static func buttonVisible(_ name: String) -> Bool {
         UserDefaults.standard.object(forKey: "settings.button." + name) as? Bool ?? true
@@ -356,6 +399,7 @@ struct PlayerSettingsState {
     var timerText: String           // 定时瓷砖回显：定时关闭 / 剩 X 分 / 播完本集
     var hasEpisodes: Bool
     var episodeText: String
+    var currentEpisodeIndex: Int? = nil // 选集面板打开滚到当前集
     var speedText: String = "1×"    // 倍速行状态：当前倍速
     var hasNext: Bool
     var hasPiP: Bool
@@ -387,6 +431,7 @@ struct PlayerSettingsPanel<Subpage: View>: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             header
+            ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     if let page {
@@ -397,6 +442,22 @@ struct PlayerSettingsPanel<Subpage: View>: View {
                 }
                 // 底部留安全区：滑杆太靠底拖动触发切App手势，内容上移
                 .padding(.bottom, 56)
+            }
+            // 选集面板打开滚到当前集（旧版长剧集恒停顶部，当前集要手滑找）
+            .onChange(of: page) { _, newPage in
+                if newPage == "episodes", let idx = state.currentEpisodeIndex {
+                    DispatchQueue.main.async {
+                        proxy.scrollTo("ep-\(idx)", anchor: .center)
+                    }
+                }
+            }
+            .onAppear {
+                if page == "episodes", let idx = state.currentEpisodeIndex {
+                    DispatchQueue.main.async {
+                        proxy.scrollTo("ep-\(idx)", anchor: .center)
+                    }
+                }
+            }
             }
         }
         .padding(.horizontal, 18)
@@ -1046,14 +1107,18 @@ struct FullscreenPlayerChrome<AirPlay: View, Progress: View>: View {
                     iconButton("rotate.right", label: "切竖屏", action: onRotate)
                 }
                 Spacer()
-                if let onPiP { iconButton("pip.enter", label: "画中画") { onInteract(); onPiP() } }
-                if let isFavorite, let onFavorite {
+                if let onPiP, PlayerPrefs.buttonVisible("pip") {
+                    iconButton("pip.enter", label: "画中画") { onInteract(); onPiP() }
+                }
+                if let isFavorite, let onFavorite, PlayerPrefs.buttonVisible("favorite") {
                     iconButton(isFavorite ? "bookmark.fill" : "bookmark", label: "喜欢") {
                         onInteract(); onFavorite()
                     }
                 }
-                iconButton("camera", label: "截图") { onInteract(); onScreenshot() }
-                if !isLive {
+                if PlayerPrefs.buttonVisible("screenshot") {
+                    iconButton("camera", label: "截图") { onInteract(); onScreenshot() }
+                }
+                if !isLive, PlayerPrefs.buttonVisible("speed") {
                     iconButton("gauge.with.dots.needle.50percent", label: "倍速") {
                         onInteract(); onSpeed()
                     }

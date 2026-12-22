@@ -33,6 +33,8 @@ final class ModuleStore: ObservableObject {
     /// 数据文件损坏且备份也救不回时置位，界面提示用户（不静默当空覆盖，P0-6）
     @Published var dataWarning: String?
     private var importing = false
+    /// 健康探活在飞集合（节流+防重复并发打站）
+    private var probingIds: Set<String> = []
     private let key = "modules.v1"
     private var docsURL: URL {
         FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -94,7 +96,44 @@ final class ModuleStore: ObservableObject {
         }
         subscriptions = loadJSON([SubscriptionRecord].self, from: subscriptionsURL) ?? []
         migrateSubscriptions()
+        migrateEnvGrantsAndCredentials()
         installBuiltinDouban()
+    }
+    /// 存量授权账迁移（0.3.115）：nil 账按现请求建账但只给 30 天期限，
+    /// 到期未在环境页亲自确认即停注入（不无期限全放行）；已有账补绑
+    /// 来源指纹（往后换源即失效）。移回凭据指向已删订阅的当场清掉，
+    /// 不让模块永远移不回、也不让同 id 新订阅冒领旧凭据。
+    private func migrateEnvGrantsAndCredentials() {
+        var changed = false
+        let liveSubIds = Set(subscriptions.map { $0.id })
+        for i in modules.indices {
+            if modules[i].envGrants == nil {
+                let denied = Set(modules[i].envDenied ?? [])
+                modules[i].envGrants = EnvAccess.requests(module: modules[i])
+                    .map { $0.canonical }
+                    .filter { !denied.contains($0) }
+                modules[i].envGrantsExpireAt = Date().addingTimeInterval(
+                    Double(EnvAccess.legacyGrantDays) * 86400)
+                modules[i].envGrantOrigin =
+                    EnvAccess.originFingerprint(module: modules[i])
+                changed = true
+            } else if modules[i].envGrantOrigin == nil {
+                modules[i].envGrantOrigin =
+                    EnvAccess.originFingerprint(module: modules[i])
+                changed = true
+            }
+            if let origin = modules[i].detachedFromSubscriptionId,
+               !liveSubIds.contains(origin) {
+                modules[i].detachedFromSubscriptionId = nil
+                changed = true
+            }
+            if modules[i].subscriptionId == nil,
+               modules[i].manuallyAttached == true {
+                modules[i].manuallyAttached = nil
+                changed = true
+            }
+        }
+        if changed { save() }
     }
     /// 内置豆瓣发现（大老板定：打开就能用）：包内脚本首启装入，
     /// 已有同 id 不覆盖用户版；删掉后下次启动会再装（内置件口径）。
@@ -114,45 +153,67 @@ final class ModuleStore: ObservableObject {
             id: "lab.douban-discover", name: "豆瓣发现", version: "1.1.0",
             icon: nil, code: code, sourceURL: nil,
             capabilities: ["home", "category", "detail"],
-            supportSections: true, supportSearch: false))
+            supportSections: true, supportSearch: false,
+            envGrants: [], envGrantOrigin: "local"))
         save()
     }
     private func save() { saveJSON(modules, to: fileURL) }
-    /// 文件夹里的源拖到媒体库外层：解除订阅归属成独立模块，
-    /// 原订阅 id 留凭据，移回只许回原属（0.3.113 目标校验）
+    /// 文件夹里的源拖到媒体库外层：解除订阅归属成独立模块。
+    /// 移回凭据只给真成员铸：手动移入/直链不一致的外来模块 detach
+    /// 不许洗白成原属成员（旧版 detach 一律铸凭据+清手动标记，
+    /// attach 回去就变真成员，订阅同步删除能删源清数据）。
     func detachModule(_ id: String) {
         guard let i = modules.firstIndex(where: { $0.id == id }) else { return }
-        if let sid = modules[i].subscriptionId, !sid.isEmpty {
+        if let sid = modules[i].subscriptionId, !sid.isEmpty,
+           subscriptions.contains(where: { $0.id == sid }),
+           !isForeign(modules[i], inSubscription: sid) {
             modules[i].detachedFromSubscriptionId = sid
+        } else if modules[i].subscriptionId != nil {
+            // 外来模块移出：不铸凭据；旧凭据若指别的订阅保留原样
+            if modules[i].detachedFromSubscriptionId
+                == modules[i].subscriptionId {
+                modules[i].detachedFromSubscriptionId = nil
+            }
         }
         modules[i].subscriptionId = nil
         modules[i].manuallyAttached = nil
         save()
     }
-    /// 移回合格目标：有凭据只许原属订阅；无凭据（存量独立模块）任意
-    /// 启用订阅可移，但打手动移入标记，更新同步删除时只解除不删。
+    /// 移回合格目标：有凭据只许原属订阅（原属被禁用也列：移回后随
+    /// 订阅禁用，不卡死、不必清凭据洗白）；无凭据任意启用订阅可移，
+    /// 打手动移入标记，更新同步删除时只解除不删。
     func attachTargets(for module: JSModule) -> [SubscriptionRecord] {
         if let origin = module.detachedFromSubscriptionId {
-            return subscriptions.filter { $0.id == origin && $0.enabled }
+            return subscriptions.filter { $0.id == origin }
         }
         return subscriptions.filter { $0.enabled }
     }
-    /// 移出的源移回文件夹：目标校验不过直接拒绝（菜单/拖放都走这里），
-    /// 移回同步订阅名/直链，不再挂旧订阅的更新入口。
+    /// 移出的源移回文件夹：验归属——已在某订阅里的不许直移（先 detach）、
+    /// 有凭据只回原属、无凭据只进启用订阅。原直链不覆盖：存量误移模块
+    /// 的 subscriptionURL 是来源证据，覆盖掉就洗白成目标订阅成员。
     @discardableResult
     func attachModule(_ id: String, toSubscription subId: String) -> Bool {
         guard let sub = subscriptions.first(where: { $0.id == subId }),
-              sub.enabled,
-              let i = modules.firstIndex(where: { $0.id == id }) else { return false }
-        if let origin = modules[i].detachedFromSubscriptionId, origin != subId {
+              let i = modules.firstIndex(where: { $0.id == id })
+        else { return false }
+        // 已归属现存订阅：拒绝直移，防绕过 detach 凭据校验换文件夹
+        if let current = modules[i].subscriptionId, !current.isEmpty,
+           subscriptions.contains(where: { $0.id == current }) {
             return false
         }
-        modules[i].manuallyAttached =
-            modules[i].detachedFromSubscriptionId == nil ? true : nil
+        if let origin = modules[i].detachedFromSubscriptionId {
+            guard origin == subId else { return false }
+            modules[i].manuallyAttached = nil
+        } else {
+            guard sub.enabled else { return false }
+            modules[i].manuallyAttached = true
+        }
         modules[i].detachedFromSubscriptionId = nil
         modules[i].subscriptionId = subId
         modules[i].subscriptionName = sub.name
-        if let url = sub.url { modules[i].subscriptionURL = url }
+        if (modules[i].subscriptionURL ?? "").isEmpty, let url = sub.url {
+            modules[i].subscriptionURL = url
+        }
         save()
         return true
     }
@@ -181,6 +242,11 @@ final class ModuleStore: ObservableObject {
                 var detached = m
                 detached.subscriptionId = nil
                 detached.manuallyAttached = nil
+                // 凭据指本订阅的外来件（直链不一致）：凭据随解除清掉，
+                // 不留指向本订阅的假原属
+                if detached.detachedFromSubscriptionId == subId {
+                    detached.detachedFromSubscriptionId = nil
+                }
                 kept.append(detached)
             } else {
                 cleanupModuleData(m)
@@ -190,13 +256,16 @@ final class ModuleStore: ObservableObject {
         modules = kept
         return removed
     }
-    /// 逐模块变量授权开关（环境变量页点选）：放行写 grants 并移出 denied，
-    /// 撤销写 denied 并移出 grants；存量未建账首次操作先按现请求建账。
+    /// 逐模块变量授权开关（环境变量页点选）：用户亲自点选即确认，
+    /// 清存量期限、绑当前来源；来源已变（指纹对不上）先清旧账再记
+    /// 本次点选，不让旧来源 grants 借点选复活。nil 账不整账放行。
     func setEnvGrant(moduleId: String, canonical: String, granted: Bool) {
         guard let i = modules.firstIndex(where: { $0.id == moduleId }) else { return }
-        if modules[i].envGrants == nil {
-            modules[i].envGrants = EnvAccess.requests(module: modules[i])
-                .map { $0.canonical }
+        let origin = EnvAccess.originFingerprint(module: modules[i])
+        if modules[i].envGrants == nil
+            || (modules[i].envGrantOrigin != nil
+                && modules[i].envGrantOrigin != origin) {
+            modules[i].envGrants = []
         }
         var grants = Set(modules[i].envGrants ?? [])
         var denied = Set(modules[i].envDenied ?? [])
@@ -207,6 +276,8 @@ final class ModuleStore: ObservableObject {
         }
         modules[i].envGrants = grants.sorted()
         modules[i].envDenied = denied.sorted()
+        modules[i].envGrantsExpireAt = nil
+        modules[i].envGrantOrigin = origin
         save()
     }
     private func saveSubscriptions() { saveJSON(subscriptions, to: subscriptionsURL) }
@@ -255,7 +326,14 @@ final class ModuleStore: ObservableObject {
     }
     func isModuleEnabled(_ m: JSModule) -> Bool {
         guard m.isEnabled else { return false }
-        if let sub = subscription(for: m), !sub.enabled { return false }
+        // 换源/删订阅留下的孤儿（subscriptionId 指向不存在的订阅）判停用：
+        // 旧版查不到订阅就当散装启用，来源已没了还进搜索/媒体库。
+        // 管理页 looseModules 仍可见，可 detach 成散装或移回恢复。
+        if let subId = m.subscriptionId, !subId.isEmpty {
+            guard let sub = subscriptions.first(where: { $0.id == subId })
+            else { return false }
+            if !sub.enabled { return false }
+        }
         return true
     }
     /// 参与搜索/展示的模块（订阅关或模块关都不进）
@@ -282,6 +360,13 @@ final class ModuleStore: ObservableObject {
         // 外来手动移入模块只解除归属，不随订阅陪葬清数据
         pruneSubscriptionModules(subId: id, presentIds: [])
         modules.removeAll { $0.subscriptionId == id }
+        // 原属订阅已删：指向它的移回凭据当场清（不卡死散装模块，
+        // 也不让日后同 id 新订阅冒领旧凭据）。禁用不清凭据：
+        // attach 允许移回禁用原属，禁用是可逆开关不该洗白归属。
+        for i in modules.indices
+        where modules[i].detachedFromSubscriptionId == id {
+            modules[i].detachedFromSubscriptionId = nil
+        }
         subscriptions.removeAll { $0.id == id }
         save(); saveSubscriptions()
     }
@@ -416,8 +501,23 @@ final class ModuleStore: ObservableObject {
 
     /// 真探活：实拉订阅地址验 HTTP 200 + 内容是可解析的订阅清单，
     /// 结果落盘三态（正常/异常+原因/未验）。超时/失败都记异常原因，不假绿。
-    func probeSubscription(_ sub: SubscriptionRecord) async {
-        guard let url = sub.url, !url.isEmpty else { return }
+    /// 健康探活节流：10 分钟内探过/离线试过的不重复探（详情页 .task
+    /// 每次进页都调，旧版无节流反复打站）；force 只给手动刷新。
+    /// 在飞同 id 直接返回，批量与详情并发不双打。
+    func probeSubscription(_ sub: SubscriptionRecord,
+                           force: Bool = false) async {
+        // 以现行记录为准（快照可能已删/已换直链）
+        guard let current = subscriptions.first(where: { $0.id == sub.id }),
+              let url = current.url, !url.isEmpty else { return }
+        if !force {
+            let recent = [current.probeAttemptAt, current.probeOfflineAt]
+                .compactMap { $0 }
+                .contains { Date().timeIntervalSince($0) <= 600 }
+            if recent { return }
+        }
+        guard !probingIds.contains(sub.id) else { return }
+        probingIds.insert(sub.id)
+        defer { probingIds.remove(sub.id) }
         do {
             let data = try await download(url, maxBytes: 1_500_000, timeout: 10)
             guard Self.looksLikeSubscription(data) || DrpyAdapter.isYingxiaSubscription(data) else {
@@ -492,13 +592,11 @@ final class ModuleStore: ObservableObject {
         saveSubscriptions()
     }
 
-    /// 进点播源页批量探活：10 分钟内探过的跳过，防反复进页打站
+    /// 进点播源页批量探活：节流在 probeSubscription 内统一管，
+    /// 这里只选启用且有直链的，force 透传给手动刷新。
     func probeAllSubscriptions(force: Bool = false) async {
         let targets = subscriptions.filter {
             $0.enabled && !($0.url ?? "").isEmpty
-                && (force || ($0.probeAttemptAt.map { Date().timeIntervalSince($0) > 600 } ?? true))
-                && (force || ($0.probeOfflineAt.map {
-                    Date().timeIntervalSince($0) > 600 } ?? true))
         }
         // 并发上限4滑窗，不全订阅齐发打站
         var queue = targets
@@ -506,12 +604,12 @@ final class ModuleStore: ObservableObject {
             var running = 0
             while running < 4, !queue.isEmpty {
                 let sub = queue.removeFirst(); running += 1
-                group.addTask { await self.probeSubscription(sub) }
+                group.addTask { await self.probeSubscription(sub, force: force) }
             }
             for await _ in group {
                 if !queue.isEmpty {
                     let sub = queue.removeFirst()
-                    group.addTask { await self.probeSubscription(sub) }
+                    group.addTask { await self.probeSubscription(sub, force: force) }
                 }
             }
         }
@@ -667,10 +765,57 @@ final class ModuleStore: ObservableObject {
     /// 版本择优落盘：同 id 现行版 >= 传入版时不覆盖（旧不盖新、同版不刷新代码），
     /// 只有传入版严格更高才更新。effectiveVersion 为实际比较口径（订阅取清单/脚本两者较低者）。
     @discardableResult
+    /// 重导归属校验：订阅清单不许认领已在别的现存订阅里的同 id 模块
+    /// （自动更新的清单 id 撞车会把别家模块偷走、连授权一起带走）；
+    /// 散装件有移回凭据时只许原属订阅认领。手动导入（无订阅）不认领、
+    /// 保留原归属。孤儿（原订阅已不存在）可被新订阅认领修复。
+    private func claimAllowed(existing: JSModule,
+                              incomingSubId: String?) -> Bool {
+        guard let incomingSubId, !incomingSubId.isEmpty else { return true }
+        if let current = existing.subscriptionId, !current.isEmpty {
+            if current == incomingSubId { return true }
+            return !subscriptions.contains { $0.id == current }
+        }
+        if let origin = existing.detachedFromSubscriptionId {
+            return origin == incomingSubId
+        }
+        return true
+    }
+    /// 授权账跨重导携带：来源指纹同才带 grants（含存量期限），
+    /// 换源 grants 清空待环境页重新点选；denied 永远保留。
+    /// 存量 nil 账只在同来源时按旧请求迁移+30 天期限。
+    private func carryEnvGrants(next: inout JSModule, existing: JSModule) {
+        let nextOrigin = EnvAccess.originFingerprint(module: next)
+        let sameOrigin = nextOrigin
+            == EnvAccess.originFingerprint(module: existing)
+        if let grants = existing.envGrants {
+            next.envGrants = sameOrigin ? grants : []
+            next.envGrantsExpireAt = sameOrigin
+                ? existing.envGrantsExpireAt : nil
+        } else if sameOrigin {
+            let denied = Set(existing.envDenied ?? [])
+            next.envGrants = EnvAccess.requests(module: existing)
+                .map { $0.canonical }
+                .filter { !denied.contains($0) }
+            next.envGrantsExpireAt = Date().addingTimeInterval(
+                Double(EnvAccess.legacyGrantDays) * 86400)
+        } else {
+            next.envGrants = []
+            next.envGrantsExpireAt = nil
+        }
+        next.envDenied = existing.envDenied
+        next.envGrantOrigin = nextOrigin
+    }
+
     func upsertVersioned(_ m: JSModule, effectiveVersion: String? = nil) -> UpsertOutcome {
         let incoming = effectiveVersion ?? m.version
         if let i = modules.firstIndex(where: { $0.id == m.id }) {
             let existing = modules[i]
+            // 归属校验不过：整件跳过（不换代码、不改归属、不带授权）
+            guard claimAllowed(existing: existing,
+                               incomingSubId: m.subscriptionId) else {
+                return .skipped(existingVersion: existing.version)
+            }
             guard Self.compareVersions(existing.version, incoming) < 0 else {
                 // 同版订阅重导只补订阅归属（长按更新入口/同步删除），不换代码；旧版不认领
                 if Self.compareVersions(existing.version, incoming) == 0 {
@@ -680,7 +825,15 @@ final class ModuleStore: ObservableObject {
                         modules[i].subscriptionName = m.subscriptionName
                         // 文件/粘贴重导无直链（subscriptionURL=nil）不冲掉已存订阅直链，
                         // 否则长按「更新订阅」入口丢失（FEAT-04 边界）
-                        if let url = m.subscriptionURL { modules[i].subscriptionURL = url }
+                        if let url = m.subscriptionURL {
+                            modules[i].subscriptionURL = url
+                        }
+                        // 清单正式收录：手动移入/移回凭据使命完成，清标记
+                        // （否则真成员永远按外来件保护、同步删除删不掉）
+                        modules[i].manuallyAttached = nil
+                        if modules[i].detachedFromSubscriptionId == subId {
+                            modules[i].detachedFromSubscriptionId = nil
+                        }
                         changed = true
                     }
                     // 同版重导补齐全部元数据（不换代码）：旧版只补 actions
@@ -693,11 +846,16 @@ final class ModuleStore: ObservableObject {
                     if modules[i].capabilities == nil, let caps = m.capabilities {
                         modules[i].capabilities = caps; changed = true
                     }
-                    // 同版重导刷新清单前，存量未建账先按旧请求建账，
-                    // 新声明键不借刷新直接注入（2号打回）
-                    if modules[i].envGrants == nil {
-                        modules[i].envGrants = EnvAccess.requests(module: modules[i])
-                            .map { $0.canonical }
+                    // 同版重导刷新请求清单前先结授权账（同来源迁移带期限/
+                    // 换源清空），新声明键不借刷新直接注入
+                    var settled = modules[i]
+                    carryEnvGrants(next: &settled, existing: existing)
+                    if settled.envGrants != modules[i].envGrants
+                        || settled.envGrantOrigin != modules[i].envGrantOrigin {
+                        modules[i].envGrants = settled.envGrants
+                        modules[i].envGrantsExpireAt =
+                            settled.envGrantsExpireAt
+                        modules[i].envGrantOrigin = settled.envGrantOrigin
                         changed = true
                     }
                     if modules[i].envPaths != m.envPaths {
@@ -722,25 +880,35 @@ final class ModuleStore: ObservableObject {
             }
             var next = m
             next.enabled = existing.enabled  // 更新不冲掉用户开关（旧版更新后自动启用）
-            // 变量授权跨版本保留：新版扩出的键不在 grants 内即待授权不注入，
-            // 环境页点选放行（声明门，不弹窗卡播放）。存量未建账按旧请求建账。
-            next.envGrants = existing.envGrants
-                ?? EnvAccess.requests(module: existing).map { $0.canonical }
-            next.envDenied = existing.envDenied
-            next.detachedFromSubscriptionId = existing.detachedFromSubscriptionId
-            next.manuallyAttached = existing.manuallyAttached
-            if next.subscriptionURL == nil, let subId = next.subscriptionId,
-               existing.subscriptionId == subId {
+            if next.subscriptionId == nil {
+                // 手动文件更新订阅模块：保留归属，不静默 detach
+                next.subscriptionId = existing.subscriptionId
+                next.subscriptionName = existing.subscriptionName
                 next.subscriptionURL = existing.subscriptionURL
+                next.detachedFromSubscriptionId =
+                    existing.detachedFromSubscriptionId
+                next.manuallyAttached = existing.manuallyAttached
+            } else {
+                // 清单正式收录本订阅：清手动/凭据标记（见同版分支）
+                next.manuallyAttached = nil
+                next.detachedFromSubscriptionId =
+                    existing.detachedFromSubscriptionId == next.subscriptionId
+                    ? nil : existing.detachedFromSubscriptionId
+                if next.subscriptionURL == nil {
+                    next.subscriptionURL = existing.subscriptionURL
+                }
             }
+            // 变量授权跨版本保留的前提是同来源；新版扩出的键不在
+            // grants 内即待授权，环境页点选放行（不弹窗卡播放）
+            carryEnvGrants(next: &next, existing: existing)
             modules[i] = next
             save()
             return .updated
         }
-        // 首装不自动全授权（2号打回）：建空账，环境页逐键放行才注入；
-        // 空数组≠nil，nil 是存量 grandfather 口径不许新装再产生
+        // 首装不自动全授权：建空账绑来源，环境页逐键放行才注入
         var fresh = m
         if fresh.envGrants == nil { fresh.envGrants = [] }
+        fresh.envGrantOrigin = EnvAccess.originFingerprint(module: fresh)
         modules.append(fresh)
         save()
         return .installed
@@ -854,10 +1022,9 @@ final class ModuleStore: ObservableObject {
                 next.subscriptionId = modules[i].subscriptionId
                 next.subscriptionName = modules[i].subscriptionName
                 next.subscriptionURL = modules[i].subscriptionURL
-                // 重导保留授权账与撤销、移回凭据（2号打回：不许抹撤销全放行）
-                next.envGrants = modules[i].envGrants
-                    ?? EnvAccess.requests(module: modules[i]).map { $0.canonical }
-                next.envDenied = modules[i].envDenied
+                // 重导授权账同来源才带（换源清空待点选、撤销永保留）、
+                // 移回凭据保留（不许抹撤销全放行，也不许换源带授权）
+                carryEnvGrants(next: &next, existing: modules[i])
                 next.detachedFromSubscriptionId = modules[i].detachedFromSubscriptionId
                 next.manuallyAttached = modules[i].manuallyAttached
                 modules[i] = next
@@ -866,6 +1033,8 @@ final class ModuleStore: ObservableObject {
             } else {
                 var fresh = m
                 if fresh.envGrants == nil { fresh.envGrants = [] }
+                fresh.envGrantOrigin =
+                    EnvAccess.originFingerprint(module: fresh)
                 modules.append(fresh)
                 save()
                 result.installed = 1
@@ -1235,6 +1404,19 @@ final class ModuleStore: ObservableObject {
             if let existing = modules.first(where: { $0.id == eid }),
                existing.subscriptionId == subId,
                Self.compareVersions(existing.version, entry.version) >= 0 {
+                // 增量跳过不下载，但订阅换源（同 id 换直链）必须结授权账：
+                // 更新模块订阅直链、旧来源 grants 清空待重新点选，
+                // 不许跳过路径绕过授权绑来源
+                if let sourceURL, existing.subscriptionURL != sourceURL,
+                   let mi = modules.firstIndex(where: { $0.id == eid }) {
+                    modules[mi].subscriptionURL = sourceURL
+                    var settled = modules[mi]
+                    carryEnvGrants(next: &settled, existing: existing)
+                    modules[mi].envGrants = settled.envGrants
+                    modules[mi].envGrantsExpireAt = settled.envGrantsExpireAt
+                    modules[mi].envGrantOrigin = settled.envGrantOrigin
+                    save()
+                }
                 result.skipped.append("\(entry.name)（\(eid)）：现行 v\(existing.version) ≥ 清单 v\(entry.version)，增量跳过未下载")
                 continue
             }

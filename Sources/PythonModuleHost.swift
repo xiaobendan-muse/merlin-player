@@ -114,17 +114,69 @@ final class PythonModuleHost {
         }
     }
 
+    /// Python probe 静态扫描替代执行（0.3.115）：导入期不再 exec 未启用
+    /// 代码（旧版 __meta 真跑顶层+getName，网络/文件副作用全无沙盒，
+    /// 还把无 env 顶层缓存进子解释器）。meta 只需要名字+capabilities，
+    /// 骨架扫描（注释/字符串抹除）静态提取：class Spider 存在性、
+    /// 入口 def 清单、getName 字面量返回。语法深检留正式调用显形，
+    /// 不冒充沙盒。正式入口仍走子解释器执行（用户启用后）。
     func meta() async throws -> (id: String, name: String, version: String, icon: String?,
                                  configSchemaJSON: String?, capabilities: [String]?,
                                  envPaths: [String]?, readme: String?, actionsJSON: String?,
                                  supportSections: Bool?) {
-        let json = try await run(entry: "__meta", params: [:], timeout: 30)
-        let obj = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any] ?? [:]
-        let name = (obj["name"] as? String)?.trimmingCharacters(in: .whitespaces)
-        return (module.id,
-                (name?.isEmpty == false ? name! : module.name),
-                module.version, module.icon, nil,
-                obj["capabilities"] as? [String], nil, nil, nil, nil)
+        let skel = EnvAccess.skeletonize(module.code, kind: .python)
+        let text = skel.text
+        func has(_ pattern: String) -> Bool {
+            text.range(of: pattern, options: .regularExpression) != nil
+        }
+        guard has(#"(?m)^\s*class\s+Spider\b"#) else {
+            throw JSError.message("py 源里没有 class Spider")
+        }
+        // 括号配平粗检（骨架已抹字符串/注释）：明显截断的件导入期就报，
+        // 不等用户点开才炸；配平不等于语法正确，不冒充完整解析。
+        var depth: [Character: Int] = ["(": 0, "[": 0, "{": 0]
+        let closers: [Character: Character] = [")": "(", "]": "[", "}": "{"]
+        for ch in text {
+            if depth[ch] != nil { depth[ch]! += 1 }
+            if let open = closers[ch] {
+                depth[open]! -= 1
+                if depth[open]! < 0 {
+                    throw JSError.message("py 源括号不配平（文件可能截断）")
+                }
+            }
+        }
+        if depth.values.contains(where: { $0 != 0 }) {
+            throw JSError.message("py 源括号不配平（文件可能截断）")
+        }
+        var caps: [String] = []
+        let capMap: [(String, String)] = [
+            ("homeContent", "home"), ("categoryContent", "category"),
+            ("searchContent", "search"), ("detailContent", "detail"),
+            ("playerContent", "resolve"),
+        ]
+        for (defName, cap) in capMap
+        where has("(?m)^\\s*(?:async\\s+)?def\\s+\(defName)\\s*\\(") {
+            caps.append(cap)
+        }
+        // getName 字面量：def getName 后首个 return §n§
+        var name = module.name
+        if let defRange = text.range(
+            of: #"(?m)^\s*(?:async\s+)?def\s+getName\s*\([^)]*\)\s*:"#,
+            options: .regularExpression) {
+            let tail = String(text[defRange.upperBound...].prefix(600))
+            if let m = tail.range(of: #"return\s+§(\d+)§"#,
+                                  options: .regularExpression) {
+                let digits = tail[m].filter { $0.isNumber }
+                if let idx = Int(digits),
+                   skel.literals.indices.contains(idx) {
+                    let literal = skel.literals[idx]
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !literal.isEmpty { name = literal }
+                }
+            }
+        }
+        return (module.id, name, module.version, module.icon, nil,
+                caps.isEmpty ? nil : caps, nil, nil, nil, nil)
     }
 
     func proxyImage(params: [String: Any]) async throws -> Data {

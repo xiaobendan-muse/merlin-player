@@ -212,7 +212,9 @@ final class JSModuleHost {
                 // 变量注入收紧（0.3.113）：只认锚定的真实 env 访问表达式
                 // （EnvAccess 骨架扫描，注释/字符串/同名后缀不触发）+声明，
                 // 且过逐模块授权；只填模块实际读的槽，值走单槽读法。
-                // __meta probe 期恒不注入，顶层代码无从外发凭据。
+                // __meta probe 期恒不注入，顶层代码无从外发凭据；
+                // __proxy/__action 是正式入口，带 env（封面代理/按钮
+                // handler 要读账号变量，与 home/resolve 同口径过授权门）。
                 var cookies: [String: Any] = [:]
                 var custom: [String: Any] = [:]
                 if entry != "__meta" {
@@ -234,10 +236,8 @@ final class JSModuleHost {
                 let envJSON = (try? JSONSerialization.data(withJSONObject: envObj)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
                 var cfgObj = configOverride
                     ?? UserDefaults.standard.dictionary(forKey: "moduleConfig.\(module.id)") ?? [:]
-                // probe 期顶层不可读凭据类 config（与 env 不注入同口径）
-                if entry == "__meta" {
-                    cfgObj = EnvAccess.strippingCredentials(cfgObj)
-                }
+                // probe 期顶层不可读凭据类 config（与 env 不注入同口径，
+                // 递归剥全嵌套 dict/array）
                 // configSchema default 未打开配置页也注入（已保存值优先）
                 if let schemaJSON = module.configSchemaJSON,
                    let data = schemaJSON.data(using: .utf8),
@@ -257,6 +257,11 @@ final class JSModuleHost {
                             cfgObj[k] = d
                         }
                     }
+                }
+                // schema default 补齐后再剥一遍：凭据类 default 不许借
+                // 默认值在 probe 期漏给顶层代码（剥全的最后一道）
+                if entry == "__meta" {
+                    cfgObj = EnvAccess.strippingCredentials(cfgObj)
                 }
                 let cfgJSON = (try? JSONSerialization.data(withJSONObject: cfgObj)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
                 ctx.evaluateScript("var __config = \(cfgJSON);")

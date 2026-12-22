@@ -49,7 +49,7 @@ async function category({ categoryId, page = 1, filters = {}, siteId }) {
   const seen = new Set(), items = [];
   for (const row of data.subjects) {
     const id = String(row?.id || ""), title = String(row?.title || "").trim();
-    if (!/^\d+$/.test(id) || !title) throw new Error("豆瓣影片信息不完整");
+    if (!/^\d+$/.test(id) || !title) continue; // 空名/坏行跳过，不整表陪葬
     if (seen.has(id)) continue;
     seen.add(id);
     const rating = Number(row.rate) > 0 && Number(row.rate) <= 10 ? Number(row.rate) : null;

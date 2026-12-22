@@ -64,22 +64,47 @@ final class HistoryStore: ObservableObject {
         }
         return v.components(separatedBy: CharacterSet.alphanumerics.inverted).joined() + season
     }
+    /// 同片合并组：组内按最近观看排序，组间按胜出条时间排序
+    var mergedGroups: [[HistoryEntry]] {
+        var groups: [String: [HistoryEntry]] = [:]
+        for e in entries { groups[Self.normTitle(e.title), default: []].append(e) }
+        return groups.values
+            .map { $0.sorted { $0.date > $1.date } }
+            .sorted { ($0.first?.date ?? .distantPast) > ($1.first?.date ?? .distantPast) }
+    }
     /// 存量同片多条合并显示：取最近看的一条（重看/新集不被旧大进度盖）
-    var mergedEntries: [HistoryEntry] {
-        var best: [String: HistoryEntry] = [:]
-        for e in entries {
-            let k = Self.normTitle(e.title)
-            if let cur = best[k] {
-                if e.date > cur.date { best[k] = e }
-            } else { best[k] = e }
+    var mergedEntries: [HistoryEntry] { mergedGroups.compactMap(\.first) }
+    /// 胜出条来源已删/停用时回落同组下一条可播的，不留死卡；
+    /// 全组不可播才显胜出条（明说旧记录无来源）
+    func mergedEntries(playable: (HistoryEntry) -> Bool) -> [HistoryEntry] {
+        mergedGroups.compactMap { group in
+            group.first(where: playable) ?? group.first
         }
-        return best.values.sorted { $0.date > $1.date }
     }
     func remove(_ e: HistoryEntry) {
         entries.removeAll { $0.id == e.id }
+        persist()
+    }
+    /// 合并卡删除删整组：只删胜出条同名旧条会立刻回落冒出来，
+    /// 用户删了等于没删
+    func removeMerged(_ e: HistoryEntry) {
+        let k = Self.normTitle(e.title)
+        entries.removeAll { Self.normTitle($0.title) == k }
+        persist()
+    }
+    private func persist() {
         if let data = try? JSONEncoder().encode(entries) {
             UserDefaults.standard.set(data, forKey: key)
         }
+    }
+    /// 猫源/Emby progressKey 末段是集序（cat|…|flag|集序、emby|…|集序），
+    /// 继续观看带入时按它定位集，不靠扫进度表猜最近集
+    func resumeEpisodeIndex(_ e: HistoryEntry) -> Int? {
+        guard let k = e.progressKey,
+              k.hasPrefix("cat|") || k.hasPrefix("emby|"),
+              let last = k.split(separator: "|").last,
+              let idx = Int(last), idx >= 0 else { return nil }
+        return idx
     }
     /// 真进度比例：只认落盘总时长，没有就不显进度条、不估算
     func progressFraction(_ e: HistoryEntry) -> Double? {
@@ -146,15 +171,28 @@ struct HistoryView: View {
     @EnvironmentObject var modules: ModuleStore
     @EnvironmentObject var embyStore: EmbyStore
     @AppStorage("catBase") private var catBase = ""
+    private func playable(_ e: HistoryEntry) -> Bool {
+        guard let mid = e.moduleId, e.itemId != nil else { return false }
+        if mid.hasPrefix("cat|") {
+            return CatSite.fromHistory(moduleId: mid, currentBase: catBase) != nil
+        }
+        if mid.hasPrefix("emby|") {
+            return embyStore.servers.contains { "emby|" + $0.id == mid }
+        }
+        return modules.modules.contains { $0.id == mid && modules.isModuleEnabled($0) }
+    }
     var body: some View {
         List {
-            ForEach(store.mergedEntries) { e in
+            ForEach(store.mergedEntries(playable: playable)) { e in
             if let mid = e.moduleId, mid.hasPrefix("cat|"), let iid = e.itemId {
                 // moduleId 新格式 cat|<base>|<key>|<api>|<name>，旧格式无 api，与继续观看同口径
                 if let rec = CatSite.fromHistory(moduleId: mid, currentBase: catBase) {
                     NavigationLink {
                         CatDetailView(base: rec.base, site: rec.site,
-                                      item: CatItem(vod_id: iid, vod_name: e.title, vod_pic: e.poster, vod_remarks: nil, vod_year: nil, vod_content: nil, vod_play_from: nil, vod_play_url: nil))
+                                      item: CatItem(vod_id: iid, vod_name: e.title, vod_pic: e.poster, vod_remarks: nil, vod_year: nil, vod_content: nil, vod_play_from: nil, vod_play_url: nil),
+                                      resumeKey: e.progressKey,
+                                      resumeSeconds: store.exactProgressSeconds(e),
+                                      forcePlay: true)
                     } label: { row(e) }
                 } else { row(e) }
             } else if let mid = e.moduleId, mid.hasPrefix("emby|"), let iid = e.itemId,
@@ -162,7 +200,10 @@ struct HistoryView: View {
                 NavigationLink {
                     EmbyDetailView(server: server,
                                    item: EmbyItem(Id: iid, Name: e.title,
-                                                  type: { if case .string(let t)? = e.itemRef { return t }; return nil }()))
+                                                  type: { if case .string(let t)? = e.itemRef { return t }; return nil }()),
+                                   resumeKey: e.progressKey,
+                                   resumeSeconds: store.exactProgressSeconds(e),
+                                   forcePlay: true)
                 } label: { row(e) }
             } else if let mid = e.moduleId, let iid = e.itemId,
                let m = modules.modules.first(where: { $0.id == mid }), modules.isModuleEnabled(m) {
@@ -170,8 +211,8 @@ struct HistoryView: View {
             } else { row(e) }
             }
             .onDelete { offsets in
-                let merged = store.mergedEntries
-                for i in offsets where merged.indices.contains(i) { store.remove(merged[i]) }
+                let merged = store.mergedEntries(playable: playable)
+                for i in offsets where merged.indices.contains(i) { store.removeMerged(merged[i]) }
             }
         }
         .overlay {

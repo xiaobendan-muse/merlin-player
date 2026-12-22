@@ -115,7 +115,8 @@ enum BackupService {
     /// （原文可能带 token 查询串）；字段值解析不成 URL 直接剥掉该字段。
     static func stripURLSecrets(_ text: String, fileName: String) -> String {
         switch fileName {
-        case "subscriptions.json", "modules.json": break
+        // library-layout 同剥（旧版原样导出，布局里若嵌 url/凭据键全漏）
+        case "subscriptions.json", "modules.json", "library-layout.json": break
         default: return text
         }
         guard let obj = try? JSONSerialization.jsonObject(with: Data(text.utf8))
@@ -219,7 +220,14 @@ enum BackupService {
                     if keyIsCredential(key) {
                         dict.removeValue(forKey: key); continue
                     }
-                    if ["url", "subscriptionurl", "sourceurl", "icon"].contains(key.lowercased()) {
+                    // url 类键全集（旧版只认 4 个，api/base/poster/link 等
+                    // 带 token 查询串原样漏出）
+                    if ["url", "subscriptionurl", "sourceurl", "icon",
+                        "api", "apiurl", "base", "baseurl", "home", "homepage",
+                        "poster", "cover", "link", "href", "src", "image",
+                        "avatar", "logo", "endpoint", "host", "server",
+                        "address", "downloadurl", "playurl", "streamurl"]
+                        .contains(key.lowercased()) {
                         guard let raw = dict[key] as? String,
                               var c = URLComponents(string: raw),
                               !pathHasToken(c.path) else {

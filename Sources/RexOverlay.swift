@@ -134,6 +134,7 @@ struct RexOverlay: View {
                     Text(clockText).font(.subheadline.monospacedDigit())
                         .foregroundStyle(.white).lineLimit(1).fixedSize()
                 }
+                if PlayerPrefs.buttonVisible("danmaku") {
                 Button { onInteract(); onPanel("danmaku") } label: {
                     Text("D").font(.footnote.bold())
                         .overlay(RoundedRectangle(cornerRadius: 5).stroke(.white.opacity(0.9), lineWidth: 1.5).frame(width: 20, height: 20)).foregroundStyle(.white)
@@ -149,7 +150,10 @@ struct RexOverlay: View {
                 // 返回 padding.top 38+14=52pt。三钮同高（旧右上54低8pt已校正，
                 // 返回按令下移2mm到52，右上净上移2pt与之平齐）。
                 .offset(y: -26)
-                airPlayButton.offset(y: -26)
+                }
+                if PlayerPrefs.buttonVisible("airplay") {
+                    airPlayButton.offset(y: -26)
+                }
             // 设置只留底栏 … 一个入口，顶栏齿轮已撤（重复）
             }
             // 与 Aether/FS 逐字同构：HStack 44 高居中，同位由构造保证
