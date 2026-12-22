@@ -1054,7 +1054,7 @@ struct CatDetailView: View {
                 if !playerFullscreen {
                     FloatingBackButton(onDark: true) { dismissDetail() } // 黑边常驻不跟控件隐
                         .padding(.leading, 4)
-                        .padding(.top, 36) /*三钮真下移6pt中心58*/
+                        .padding(.top, 39) /*三钮再下移3pt中心61*/
                         .zIndex(20)
                 }
             }
@@ -1067,6 +1067,9 @@ struct CatDetailView: View {
         .navigationBarBackButtonHidden(true)
         .toolbar(.hidden, for: .tabBar)
         .toolbar(.hidden, for: .navigationBar)
+        // 黑顶带状态栏白字（与源/TMDB/Emby 详情同口径）；不设
+        // toolbarBackground visible，背景层会盖顶带拦截三钮触摸
+        .toolbarColorScheme(playerFullscreen ? nil : .dark, for: .navigationBar)
         .edgeSwipeBack(enabled: !playerFullscreen)
         .task { if detail == nil { await loadDetail() } }
         .onDisappear {

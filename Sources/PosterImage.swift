@@ -188,13 +188,43 @@ struct PosterImage: View {
                 attempts.append(h)
             }
             attempts.append([:])
-            // https 降级兜底：https 全败（证书/握手/源站只开 http）最后
-            // 试同址 http（ATS 已开任意加载）；只作末位，不抢 https 首选
+            // https 降级兜底：https 全败（源站只开 http）最后试同址
+            // http，只作末位。降级是明文：带 Cookie/授权头、userinfo、
+            // 签名类 query 的地址不许降（凭据/签名会被明文送出且可被
+            // 中间人换图）；可降的也剥敏感头，显式 443 端口一并清掉
+            // （http://host:443 必连不上，旧版降级对这类地址恒失败）
             var attemptURLs = attempts.map { (url, $0) }
+            let sensitiveHeaders: Set<String> = [
+                "cookie", "authorization", "proxy-authorization",
+                "x-api-key", "apikey"]
+            let hasSensitiveHeader = headers.keys.contains {
+                sensitiveHeaders.contains($0.lowercased())
+            }
+            let signedQuery = (URLComponents(
+                url: url, resolvingAgainstBaseURL: false)?
+                .queryItems ?? []).contains {
+                ["token", "sign", "signature", "auth", "key",
+                 "expires", "exp", "policy", "credential"]
+                    .contains($0.name.lowercased())
+            }
             if url.scheme?.lowercased() == "https",
+               !hasSensitiveHeader, !signedQuery,
+               url.user == nil, url.password == nil,
                var c = URLComponents(url: url, resolvingAgainstBaseURL: false) {
                 c.scheme = "http"
-                if let httpURL = c.url { attemptURLs.append((httpURL, headers)) }
+                if c.port == 443 { c.port = nil }
+                // Referer 只留站点根：原值常是详情页地址，明文送出
+                // 等于把在看什么一并广播；防盗链认根域足够
+                var safeHeaders = headers.filter {
+                    !sensitiveHeaders.contains($0.key.lowercased())
+                        && $0.key.lowercased() != "referer"
+                }
+                if let host = c.host {
+                    safeHeaders["Referer"] = "http://\(host)/"
+                }
+                if let httpURL = c.url {
+                    attemptURLs.append((httpURL, safeHeaders))
+                }
             }
             for (attemptURL, attempt) in attemptURLs {
                 var r = URLRequest(url: attemptURL)

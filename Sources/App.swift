@@ -239,36 +239,68 @@ struct EpisodeGridSkeleton: View {
 
 // 分离音轨合流（YouTube 4K 等 video-only + audio 分离）：三内核均无
 // split 接口，旧版只挂「可能无声」提示从不下传 audio。宿主伴随
-// AVPlayer 只播音轨，按视频时钟纠偏同步（漂移>1.2s seek 对齐），
+// AVPlayer 只播音轨，按视频时钟纠偏同步（漂移>0.45s seek 对齐；宿主
+// 时钟约 1 秒一报，1.2s 阈值常态可差近 2 秒才纠，口型明显对不上），
 // 播放/暂停跟随；视频本身无音轨不双声。
 final class AudioCompanion: ObservableObject {
     private var player: AVPlayer?
     private var loadedURL: String?
+    private var loadedHeaders: [String: String] = [:]
     private var lastSeek = Date.distantPast
+    private var notReadySince: Date?
     private var statusObservation: NSKeyValueObservation?
     private var failObserver: NSObjectProtocol?
+    private var stallObserver: NSObjectProtocol?
     /// 音轨加载/播放失败原因（banner 上报，不再恒绿假装合流中）
     @Published private(set) var failure: String?
+    /// 真就绪才绿：item readyToPlay 且（视频暂停或音轨真在播）；
+    /// 加载/缓冲/卡顿期 banner 橙色「加载中」，不假绿
+    @Published private(set) var isReady = false
     func start(urlString: String, headers: [String: String], at time: Double) {
-        guard loadedURL != urlString, let url = URL(string: urlString) else { return }
+        // 同 URL 同头且没失败才跳过；失败后 task 重跑要能重试，
+        // 换头（签名刷新）同 URL 也要重拉，旧版一律 return 卡死
+        if loadedURL == urlString, loadedHeaders == headers,
+           failure == nil, player != nil { return }
+        guard let url = URL(string: urlString), url.host != nil else {
+            stop()
+            failure = "音轨地址无效"
+            return
+        }
         stop()
         loadedURL = urlString
+        loadedHeaders = headers
+        notReadySince = Date()
         failure = nil
+        isReady = false
         let asset = AVURLAsset(url: url, options: headers.isEmpty ? nil :
             ["AVURLAssetHTTPHeaderFieldsKey": headers])
         let item = AVPlayerItem(asset: asset)
         item.preferredForwardBufferDuration = 10
         // 失败上报：item 状态失败/播到一半失败都落 failure，banner 明说
         statusObservation = item.observe(\.status, options: [.new]) { [weak self] item, _ in
-            guard item.status == .failed else { return }
-            let msg = item.error?.localizedDescription ?? "音轨加载失败"
-            Task { @MainActor in self?.failure = msg }
+            let status = item.status
+            let msg = item.error?.localizedDescription
+            Task { @MainActor in
+                guard let self, self.loadedURL == urlString else { return }
+                if status == .failed {
+                    self.failure = msg ?? "音轨加载失败"
+                    self.isReady = false
+                } else if status == .readyToPlay, self.failure == nil {
+                    self.isReady = true
+                }
+            }
+        }
+        stallObserver = NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemPlaybackStalled, object: item,
+            queue: .main) { [weak self] _ in
+            self?.isReady = false
         }
         failObserver = NotificationCenter.default.addObserver(
             forName: .AVPlayerItemFailedToPlayToEndTime, object: item,
             queue: .main) { [weak self] note in
             let err = note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error
             self?.failure = err?.localizedDescription ?? "音轨播放中断"
+            self?.isReady = false
         }
         player = AVPlayer(playerItem: item)
         player?.automaticallyWaitsToMinimizeStalling = true
@@ -290,22 +322,49 @@ final class AudioCompanion: ObservableObject {
             let rate = PlayerPrefs.liveRate ?? 1
             if player.rate == 0 { player.play() }
             if abs(player.rate - rate) > 0.01 { player.rate = rate }
+            // 就绪态每轮复核：卡顿恢复转绿、播中停转橙，不靠一次性 KVO
+            let ready = failure == nil
+                && player.currentItem?.status == .readyToPlay
+                && player.timeControlStatus == .playing
+            if isReady != ready { isReady = ready }
+            // 加载超时明说：403/挂死常只 stall 不 failed，橙色挂
+            // 永远等于假装在加载；20 秒未就绪落 failure 转红
+            if ready {
+                notReadySince = nil
+            } else if failure == nil {
+                if notReadySince == nil { notReadySince = Date() }
+                if let since = notReadySince,
+                   Date().timeIntervalSince(since) > 20 {
+                    failure = "音轨加载超时"
+                    isReady = false
+                }
+            }
             let cur = player.currentTime().seconds
-            if cur.isFinite, abs(cur - time) > 1.2,
+            if cur.isFinite, abs(cur - time) > 0.45,
                Date().timeIntervalSince(lastSeek) > 2 {
                 lastSeek = Date()
                 player.seek(to: CMTime(seconds: time, preferredTimescale: 600),
                             toleranceBefore: .zero, toleranceAfter: .zero)
             }
-        } else if player.rate != 0 {
-            player.pause()
+        } else {
+            if player.rate != 0 { player.pause() }
+            // 视频暂停时音轨 ready 即算合流就绪，不因 rate=0 假橙
+            let ready = failure == nil
+                && player.currentItem?.status == .readyToPlay
+            if isReady != ready { isReady = ready }
         }
     }
     func stop() {
         statusObservation?.invalidate(); statusObservation = nil
         if let failObserver { NotificationCenter.default.removeObserver(failObserver) }
         failObserver = nil
-        player?.pause(); player = nil; loadedURL = nil; failure = nil
+        if let stallObserver {
+            NotificationCenter.default.removeObserver(stallObserver)
+        }
+        stallObserver = nil
+        player?.pause(); player = nil; loadedURL = nil
+        loadedHeaders = [:]; failure = nil; isReady = false
+        notReadySince = nil
     }
 }
 
@@ -313,12 +372,8 @@ final class AudioCompanion: ObservableObject {
 // 旧版一律白箭头 ultraThinMaterial，浅色页（订阅详情等）几乎看不见。
 struct FloatingBackButton: View {
     var onDark = false
-    // 详情播放窗内跟控件一起显隐；非播放页常显。跟随必须带来源 UUID，
-    // 只认本页播放器那份广播，别页/别内核显隐不串（来源隔离）
-    var followsControls = false
-    var controlsSource: UUID? = nil
+    // 黑边常驻定版：不跟播放控件显隐，详情内始终可点返回
     let action: () -> Void
-    @State private var visible = true
     var body: some View {
         Button(action: action) {
             Image(systemName: "chevron.left").font(.system(size: 20, weight: .bold))
@@ -336,16 +391,6 @@ struct FloatingBackButton: View {
         }
         .buttonStyle(PressableButtonStyle())
         .accessibilityLabel("返回")
-        .opacity(visible ? 1 : 0)
-        .allowsHitTesting(visible)
-        .animation(Theme.Motion.base, value: visible)
-        .onReceive(NotificationCenter.default.publisher(
-            for: PlayerPrefs.controlsVisibleName)) { note in
-            guard followsControls,
-                  let v = PlayerPrefs.controlsVisible(from: note, source: controlsSource)
-            else { return }
-            visible = v
-        }
     }
 }
 
@@ -358,6 +403,9 @@ struct UnifiedDetailWindow: View {
     var playLabel: String = "播放"
     var canPlay = true
     var onPlay: () -> Void = {}
+    // 匹配/加载中同形态（源骨架/豆瓣/TMDB/Emby/猫源共用本窗）：
+    // 转圈+压暗背景图，不再大海报+沙漏占窗；终态无资源只显空播标
+    private var isMatching: Bool { !canPlay && playLabel.hasSuffix("中…") }
     var body: some View {
         GeometryReader { geo in
             ZStack {
@@ -365,14 +413,22 @@ struct UnifiedDetailWindow: View {
                 PosterImage(urlString: posterURL, module: module, baseURL: posterBaseURL)
                     .frame(width: geo.size.width, height: geo.size.height)
                     .clipped()
+                    .opacity(isMatching ? 0.45 : 1)
                 LinearGradient(colors: [.black.opacity(0.18), .clear, .black.opacity(0.42)],
                                startPoint: .top, endPoint: .bottom)
                 Button(action: onPlay) {
                     VStack(spacing: 8) {
-                        Image(systemName: canPlay ? "play.circle.fill" : "hourglass.circle.fill")
-                            .font(.system(size: 58))
-                            .foregroundStyle(.white)
-                            .shadow(color: .black.opacity(0.45), radius: 8, y: 2)
+                        if isMatching {
+                            ProgressView()
+                                .controlSize(.large)
+                                .tint(.white)
+                                .frame(height: 58)
+                        } else {
+                            Image(systemName: canPlay ? "play.circle.fill" : "play.circle")
+                                .font(.system(size: 58))
+                                .foregroundStyle(.white.opacity(canPlay ? 1 : 0.65))
+                                .shadow(color: .black.opacity(0.45), radius: 8, y: 2)
+                        }
                         Text(playLabel).font(.subheadline.bold()).foregroundStyle(.white)
                             .shadow(color: .black.opacity(0.45), radius: 6, y: 1)
                     }
@@ -385,6 +441,83 @@ struct UnifiedDetailWindow: View {
             .clipped()
         }
         .background(Color.black)
+    }
+}
+
+// 豆瓣/TMDB 跨源匹配共用清洗（两条实际渲染数据链同走这一份，
+// 不再各写一份只查标题的过滤）：未找到占位、解说/预告等非正片
+// 在标题/状态/类型/简介任一处命中即不占卡；同源同剧变体
+// （年份/画质/语种/进度后缀不同）归一去重，封顶 3。
+enum MatchItemCleaner {
+    static func norm(_ t: String) -> String {
+        var v = t.lowercased()
+        for sep in ["：", ":", "·", "-", "—", "(", "（"] {
+            if let r = v.range(of: sep) { v = String(v[..<r.lowerBound]) }
+        }
+        return v.components(separatedBy: CharacterSet.alphanumerics.inverted).joined()
+    }
+    /// 同剧去重键：norm 后再剥年份/画质/语种/进度后缀（季号保留，
+    /// 异季不吞），「以他人之名」「以他人之名2025」「以他人之名 国语」
+    /// 同键只留排序最靠前一条（旧版只比 norm 原样，三张同名卡刷屏）
+    static func dedupeKey(_ title: String) -> String {
+        var v = norm(title)
+        let strip = [
+            "(19|20)[0-9]{2}",
+            "更新至[0-9]+集", "全[0-9]+集",
+            "国语", "普通话", "粤语", "中字", "中文", "高清", "超清",
+            "蓝光", "原盘", "完结", "连载中", "4k", "2160p", "1080p", "720p"
+        ]
+        for pattern in strip {
+            v = v.replacingOccurrences(of: pattern, with: "",
+                                       options: .regularExpression)
+        }
+        return v.isEmpty ? norm(title) : v
+    }
+    static func isUsable(_ item: Item, targetTitle: String) -> Bool {
+        let title = item.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !title.isEmpty, !item.id.trimmingCharacters(in: .whitespaces).isEmpty
+        else { return false }
+        // 目标正名本身带该词（如片名含「解析」）不误杀
+        func hits(_ text: String, _ words: [String]) -> Bool {
+            words.contains { text.contains($0) && !targetTitle.contains($0) }
+        }
+        // 标题/状态/类型：占位与非正片全查（旧版只查标题，
+        // YouTube 解说词常在状态/频道简介里，标题干净照样刷屏）
+        let head = title + " " + (item.status ?? "")
+            + " " + (item.genres ?? []).joined(separator: " ")
+        if hits(head, ["未找到", "没有找到", "未搜到", "无结果", "暂无",
+                       "解说", "讲解", "说剧", "一口气", "速看", "剧情解析",
+                       "预告", "花絮", "先导", "特辑", "导演新作", "幕后",
+                       "访谈", "影评", "盘点", "混剪"]) { return false }
+        // 简介只认强解说词：正片简介偶提预告/幕后不误杀，
+        // 解说频道简介必带解说/讲解/一口气看完类自述
+        if hits(item.summary ?? "", ["解说", "讲解", "说剧", "一口气看完",
+                                     "剧情解析", "影视解说", "带你看完"]) {
+            return false
+        }
+        return true
+    }
+    /// 已排序候选同源去重+封顶（默认 3）：同 id 或同去重键只留首条
+    static func dedupeCap<T>(_ sorted: [T], cap: Int = 3,
+                             item: (T) -> Item) -> [T] {
+        var seenIds = Set<String>()
+        var seenKeys = Set<String>()
+        var out: [T] = []
+        for entry in sorted {
+            let it = item(entry)
+            // 季号可能只在状态里（同名异季），并入键防吞季
+            let haystack = it.title + " " + (it.status ?? "")
+            let season = haystack
+                .range(of: "第[0-9]+季|(?i)season[0-9]+",
+                       options: .regularExpression)
+                .map { String(haystack[$0]).lowercased() } ?? ""
+            guard seenIds.insert(it.id).inserted,
+                  seenKeys.insert(dedupeKey(it.title) + "|" + season).inserted
+            else { continue }
+            out.append(entry)
+            if out.count >= cap { break }
+        }
+        return out
     }
 }
 
@@ -1536,7 +1669,7 @@ struct DetailView: View {
                     .ignoresSafeArea(edges: .top)
                     .overlay(alignment: .topLeading) {
                         FloatingBackButton(onDark: true) { dismissDetail() }
-                            .padding(.leading, 4).padding(.top, 36) /*三钮真下移6pt中心58*/.zIndex(20)
+                            .padding(.leading, 4).padding(.top, 39) /*三钮再下移3pt中心61*/.zIndex(20)
                     }
             } else if let detail {
                 // 尺寸一律由 GeometryReader 驱动，不用 UIScreen.main.bounds：
@@ -1613,7 +1746,7 @@ struct DetailView: View {
                         if !playerFullscreen {
                             FloatingBackButton(onDark: true) { dismissDetail() } // 黑边常驻不跟控件隐
                                 .padding(.leading, 4)
-                                .padding(.top, 36) /*三钮真下移6pt中心58*/
+                                .padding(.top, 39) /*三钮再下移3pt中心61*/
                                 .zIndex(20)
                         }
                     }
@@ -1634,7 +1767,7 @@ struct DetailView: View {
         .toolbar(.hidden, for: .tabBar)
         .toolbar(.hidden, for: .navigationBar)
         // 内嵌黑顶带上状态栏强制浅色字：浅色外观下默认深色字黑-on-黑，
-        // 时间/信号看不见只剩电量。toolbarColorScheme 须配背景可见才生效，
+        // 时间/信号看不见只剩电量。只声明 toolbarColorScheme dark，
         // 导航栏本身仍隐藏不占位、不盖播放框；全屏状态栏照旧隐藏。
         // 不设toolbarBackground visible：导航栏背景层盖黑顶带拦截返回/弹幕/投屏触摸（真机实锤）
         .toolbarColorScheme(detail != nil && !playerFullscreen ? .dark : nil,
@@ -2086,88 +2219,82 @@ struct DetailView: View {
         }
     }
 
-    // 无源匹配：并发搜其他启用源同名条目（supportSearch=false 与无 search 能力跳过）
+    // 无源（豆瓣等）资源区：与 TMDB/Emby/猫源同一形态——「资源 N个」
+    // 头+横滚 DetailResourceCard，同名源（CN影院两份模块）合并一张卡，
+    // 点卡在本窗依次试该源封顶 3 条候选，首条可播即播。不再
+    // 「在其他源播放」+两列竖排每条目一张卡的另一套（重复/刷屏根因）。
     private func matchSection(_ d: DetailResult) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("在其他源播放").font(.title3.bold())
-            if matchLoading {
-                HStack(spacing: 8) {
-                    ProgressView()
-                    Text("正在匹配「\(d.title)」…").font(.subheadline)
-                        .foregroundStyle(.secondary)
-                }
-            } else if matchResults.isEmpty {
+        // 按源名合并：同名不同 id 模块只出一张卡，候选并池封顶 3
+        var grouped: [(name: String, entries: [(JSModule, Item)])] = []
+        for pair in matchResults where !pair.1.isEmpty {
+            let entries = pair.1.prefix(3).map { (pair.0, $0) }
+            if let i = grouped.firstIndex(where: { $0.name == pair.0.name }) {
+                grouped[i].entries = Array((grouped[i].entries + entries).prefix(3))
+            } else {
+                grouped.append((pair.0.name, Array(entries)))
+            }
+        }
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text("资源").font(.title3.bold())
+                Text("\(grouped.count)个").font(.caption).foregroundStyle(.secondary)
+                if matchLoading { ProgressView().controlSize(.small) }
+            }
+            if matchLoading && grouped.isEmpty {
+                EpisodeGridSkeleton()
+            } else if grouped.isEmpty && matchDone {
                 HStack(spacing: 12) {
-                    Text(matchDone ? "其他源没搜到同名条目，可点「换源」手动找"
-                                   : "准备匹配其他源…")
+                    Text("没有模块匹配到《\(d.title)》")
                         .font(.subheadline).foregroundStyle(.secondary)
-                    if matchDone {
-                        Button("重试匹配") {
-                            matchTask?.cancel()
-                            matchDone = false
-                            matchTask = Task { await runMatch(d) }
-                        }
-                        .font(.subheadline.bold())
+                    Button("重试匹配") {
+                        matchTask?.cancel()
+                        matchDone = false
+                        matchTask = Task { await runMatch(d) }
                     }
+                    .font(.subheadline.bold())
                 }
             }
-            // 资源卡两列完整（与 TMDB/Emby/猫源同口径，不再竖排单列另一套）
-            LazyVGrid(columns: [GridItem(.flexible(), spacing: 10),
-                                GridItem(.flexible(), spacing: 10)], spacing: 10) {
-                ForEach(Array(matchResults.flatMap { pair in
-                    pair.1.prefix(3) /*同模块封顶3防刷屏*/.map { (pair.0, $0) }
-                }.enumerated()), id: \.offset) { _, pair in
-                    Button {
-                        didAutoMatchPlay = true
-                        matchedLoadingId = pair.0.id + "|" + pair.1.id
-                        Task {
-                            var params: [String: Any] = ["itemId": pair.1.id, "extra": [:]]
-                            params["ref"] = pair.1.ref?.foundation ?? [:]
-                            if let detail: DetailResult = try? await ModuleHost(module: pair.0)
-                                .call("detail", params: params, timeout: 15),
-                               detail.sources.contains(where: { !$0.episodes.isEmpty }) {
-                                matchedPlayback = (pair.0, pair.1, detail)
-                            } else {
-                                NotificationCenter.default.post(
-                                    name: Notification.Name("MerlinToast"),
-                                    object: "该源暂无可播集数，换一个试试")
-                            }
-                            matchedLoadingId = nil
-                        }
-                    } label: {
-                        VStack(alignment: .leading, spacing: 6) {
-                            HStack {
-                                Text(pair.0.name).font(.headline.bold()).lineLimit(1)
-                                Spacer(minLength: 0)
-                                if matchedPlayback?.module.id == pair.0.id
-                                    && matchedPlayback?.item.id == pair.1.id {
-                                    Label("正在播放", systemImage: "waveform")
-                                        .font(.caption.bold()).foregroundStyle(Theme.accent)
-                                } else if matchedLoadingId == pair.0.id + "|" + pair.1.id {
-                                    ProgressView().controlSize(.small)
-                                } else {
-                                    Image(systemName: "play.circle.fill")
-                                        .foregroundStyle(Theme.accent)
+            if !grouped.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(alignment: .top, spacing: 10) {
+                        ForEach(grouped, id: \.name) { group in
+                            let first = group.entries[0]
+                            Button {
+                                didAutoMatchPlay = true
+                                matchedLoadingId = group.name
+                                Task {
+                                    var played = false
+                                    for (mod, it) in group.entries {
+                                        var params: [String: Any] = ["itemId": it.id, "extra": [:]]
+                                        params["ref"] = it.ref?.foundation ?? [:]
+                                        if let detail: DetailResult = try? await ModuleHost(module: mod)
+                                            .call("detail", params: params, timeout: 15),
+                                           detail.sources.contains(where: { !$0.episodes.isEmpty }) {
+                                            matchedPlayback = (mod, it, detail)
+                                            played = true
+                                            break
+                                        }
+                                    }
+                                    if !played {
+                                        NotificationCenter.default.post(
+                                            name: Notification.Name("MerlinToast"),
+                                            object: "该源暂无可播集数，换一个试试")
+                                    }
+                                    matchedLoadingId = nil
                                 }
+                            } label: {
+                                DetailResourceCard(
+                                    title: group.name,
+                                    subtitle: first.1.title,
+                                    detail: first.1.status ?? "",
+                                    badgeText: first.1.title + " " + (first.1.status ?? ""),
+                                    isPlaying: matchedPlayback?.module.name == group.name,
+                                    isLoading: matchedLoadingId == group.name)
                             }
-                            Text(pair.1.title).font(.subheadline).lineLimit(2)
-                                .multilineTextAlignment(.leading)
-                            if let st = pair.1.status, !st.isEmpty {
-                                Text(st).font(.caption)
-                                    .foregroundStyle(.secondary).lineLimit(1)
-                            }
+                            .buttonStyle(PressableButtonStyle())
                         }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(12)
-                        .background(matchedPlayback?.module.id == pair.0.id
-                                    && matchedPlayback?.item.id == pair.1.id
-                                    ? Theme.accent.opacity(0.12) : Theme.card,
-                                    in: RoundedRectangle(cornerRadius: Theme.Radius.l))
-                        .overlay(RoundedRectangle(cornerRadius: Theme.Radius.l).stroke(
-                            matchedPlayback?.module.id == pair.0.id
-                                && matchedPlayback?.item.id == pair.1.id
-                                ? Theme.accent : Color.clear, lineWidth: 1.5))
-                    }.buttonStyle(.plain)
+                    }
+                    .padding(.trailing, 4)
                 }
             }
         }
@@ -2226,14 +2353,11 @@ struct DetailView: View {
                 cancelled: Task.isCancelled)
             if Task.isCancelled { return nil }
             var scored: [(Item, Bool, Int)] = []
-            var seenTitles = Set<String>()
             for it in r.items {
-                // 未找到/空结果不占卡；解说预告花絮类非正片过滤；同源同标题去重
-                if it.title.trimmingCharacters(in: .whitespaces).isEmpty
-                    || ["解说","预告","花絮","导演新作","未找到","暂无","幕后","访谈","影评","盘点","混剪"].contains(where: { it.title.contains($0) }) { continue }
-                let dedupeKey = norm(it.title)
-                if seenTitles.contains(dedupeKey) { continue }
-                seenTitles.insert(dedupeKey)
+                // 共用清洗：未找到占位/解说预告等非正片不占卡
+                // （标题/状态/类型/简介全查，目标正名自带词不误杀）
+                guard MatchItemCleaner.isUsable(it, targetTitle: title)
+                else { continue }
                 let nt = norm(it.title)
                 if nt == target {
                     scored.append((it, true, yearRank(it)))
@@ -2248,7 +2372,10 @@ struct DetailView: View {
                 return abs(norm($0.0.title).count - target.count)
                     < abs(norm($1.0.title).count - target.count)
             }
-            return scored.isEmpty ? nil : (m, scored.map { $0.0 }, scored)
+            // 排序后同源去重封顶 3：渲染卡与自动播候选同吃这一份，
+            // 同剧变体不再占满三张卡/连试三次
+            let capped = MatchItemCleaner.dedupeCap(scored) { $0.0 }
+            return capped.isEmpty ? nil : (m, capped.map { $0.0 }, capped)
         } onResult: { _, result in
             guard let result else { return }
             if !matchResults.contains(where: { $0.0.id == result.0.id }) {
@@ -2269,8 +2396,14 @@ struct DetailView: View {
             if $0.3 != $1.3 { return $0.3 < $1.3 }
             return $0.0.name < $1.0.name
         }
+        // 同名源（两份 CN影院）同剧候选只试一份，不连撞同一条
+        var seenCand = Set<String>()
+        let dedupedOrdered = ordered.filter {
+            seenCand.insert($0.0.name + "|"
+                + MatchItemCleaner.dedupeKey($0.1.title)).inserted
+        }
         var exactTried = 0, looseTried = 0
-        for cand in ordered {
+        for cand in dedupedOrdered {
             if Task.isCancelled || didAutoMatchPlay { return }
             if cand.2 { exactTried += 1; if exactTried > 12 { continue } }
             else { looseTried += 1; if looseTried > 6 { continue } }
@@ -2870,14 +3003,19 @@ struct PlayerPage: View {
             // 分离音轨三内核都提示（旧版只挂原生，默认 Aether/FS 无声无提示）
             if resolved?.audio != nil && terminalError == nil {
                 VStack {
-                    // 音轨失败明说（旧版恒绿，音轨 403 也报合流中、无声无提示）
+                    // 音轨三档：失败红、真就绪绿、加载/卡顿橙（旧版
+                    // failure=nil 即绿，加载中/403 前/卡顿全假绿）
                     Text(audioCompanion.failure.map { "分离音轨失败：\($0)" }
-                         ?? "分离音轨合流中")
+                         ?? (audioCompanion.isReady
+                             ? "分离音轨合流中" : "分离音轨加载中…"))
                         .font(.caption.bold()).foregroundStyle(.white)
                         .lineLimit(2).multilineTextAlignment(.center)
                         .padding(.horizontal, 10).padding(.vertical, 5)
-                        .background((audioCompanion.failure == nil
-                                     ? Color.green : Color.red).opacity(0.85),
+                        .background((audioCompanion.failure != nil
+                                     ? Color.red
+                                     : (audioCompanion.isReady
+                                        ? Color.green : Color.orange))
+                                        .opacity(0.85),
                                     in: Capsule())
                     Spacer()
                 }

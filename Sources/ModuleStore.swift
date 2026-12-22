@@ -99,9 +99,10 @@ final class ModuleStore: ObservableObject {
         migrateEnvGrantsAndCredentials()
         installBuiltinDouban()
     }
-    /// 存量授权账迁移（0.3.115）：nil 账按现请求建账但只给 30 天期限，
-    /// 到期未在环境页亲自确认即停注入（不无期限全放行）；已有账补绑
-    /// 来源指纹（往后换源即失效）。移回凭据指向已删订阅的当场清掉，
+    /// 存量授权账迁移（0.3.115/116）：nil 账按现请求建账、非 nil 但无
+    /// 来源指纹的旧账（0.3.113/114 首装自动全授权/点选整账建账，未逐键
+    /// 确认）同给 30 天期限，到期未逐键确认即停注入，不无期限全放行；
+    /// 空账只补绑来源指纹。移回凭据指向已删订阅的当场清掉，
     /// 不让模块永远移不回、也不让同 id 新订阅冒领旧凭据。
     private func migrateEnvGrantsAndCredentials() {
         var changed = false
@@ -114,10 +115,22 @@ final class ModuleStore: ObservableObject {
                     .filter { !denied.contains($0) }
                 modules[i].envGrantsExpireAt = Date().addingTimeInterval(
                     Double(EnvAccess.legacyGrantDays) * 86400)
+                modules[i].envGrantsConfirmed = []
                 modules[i].envGrantOrigin =
                     EnvAccess.originFingerprint(module: modules[i])
                 changed = true
             } else if modules[i].envGrantOrigin == nil {
+                // 非 nil 旧账同样是存量：有键未确认就给期限，不许因
+                // 0.3.113 已建账而无期限；空账无可放行，只绑来源
+                if !(modules[i].envGrants ?? []).isEmpty,
+                   modules[i].envGrantsExpireAt == nil {
+                    modules[i].envGrantsExpireAt = Date()
+                        .addingTimeInterval(
+                            Double(EnvAccess.legacyGrantDays) * 86400)
+                    if modules[i].envGrantsConfirmed == nil {
+                        modules[i].envGrantsConfirmed = []
+                    }
+                }
                 modules[i].envGrantOrigin =
                     EnvAccess.originFingerprint(module: modules[i])
                 changed = true
@@ -256,27 +269,39 @@ final class ModuleStore: ObservableObject {
         modules = kept
         return removed
     }
-    /// 逐模块变量授权开关（环境变量页点选）：用户亲自点选即确认，
-    /// 清存量期限、绑当前来源；来源已变（指纹对不上）先清旧账再记
-    /// 本次点选，不让旧来源 grants 借点选复活。nil 账不整账放行。
+    /// 逐模块变量授权开关（环境变量页点选）：点选只确认这一键，
+    /// 不连带清整账存量期限（其余存量键到期仍停）；来源已变（指纹
+    /// 对不上）先清旧账再记本次点选。nil/未迁移旧账不整账放行。
     func setEnvGrant(moduleId: String, canonical: String, granted: Bool) {
         guard let i = modules.firstIndex(where: { $0.id == moduleId }) else { return }
         let origin = EnvAccess.originFingerprint(module: modules[i])
         if modules[i].envGrants == nil
+            || (modules[i].envGrantOrigin == nil
+                && !(modules[i].envGrants ?? []).isEmpty
+                && modules[i].envGrantsExpireAt == nil)
             || (modules[i].envGrantOrigin != nil
                 && modules[i].envGrantOrigin != origin) {
             modules[i].envGrants = []
+            modules[i].envGrantsConfirmed = []
+            modules[i].envGrantsExpireAt = nil
         }
         var grants = Set(modules[i].envGrants ?? [])
         var denied = Set(modules[i].envDenied ?? [])
+        var confirmed = Set(modules[i].envGrantsConfirmed ?? [])
         if granted {
             grants.insert(canonical); denied.remove(canonical)
+            confirmed.insert(canonical)
         } else {
             grants.remove(canonical); denied.insert(canonical)
+            confirmed.remove(canonical)
         }
         modules[i].envGrants = grants.sorted()
         modules[i].envDenied = denied.sorted()
-        modules[i].envGrantsExpireAt = nil
+        modules[i].envGrantsConfirmed = confirmed.sorted()
+        // 存量键全确认完才清期限；只确认一键时期限保留管其余键
+        if grants.isSubset(of: confirmed) {
+            modules[i].envGrantsExpireAt = nil
+        }
         modules[i].envGrantOrigin = origin
         save()
     }
@@ -792,6 +817,17 @@ final class ModuleStore: ObservableObject {
             next.envGrants = sameOrigin ? grants : []
             next.envGrantsExpireAt = sameOrigin
                 ? existing.envGrantsExpireAt : nil
+            next.envGrantsConfirmed = sameOrigin
+                ? existing.envGrantsConfirmed : []
+            // 未迁移旧账（无来源指纹的非 nil 账）跨重导不许洗成无期限
+            if sameOrigin, existing.envGrantOrigin == nil,
+               !grants.isEmpty, next.envGrantsExpireAt == nil {
+                next.envGrantsExpireAt = Date().addingTimeInterval(
+                    Double(EnvAccess.legacyGrantDays) * 86400)
+                if next.envGrantsConfirmed == nil {
+                    next.envGrantsConfirmed = []
+                }
+            }
         } else if sameOrigin {
             let denied = Set(existing.envDenied ?? [])
             next.envGrants = EnvAccess.requests(module: existing)
@@ -799,9 +835,11 @@ final class ModuleStore: ObservableObject {
                 .filter { !denied.contains($0) }
             next.envGrantsExpireAt = Date().addingTimeInterval(
                 Double(EnvAccess.legacyGrantDays) * 86400)
+            next.envGrantsConfirmed = []
         } else {
             next.envGrants = []
             next.envGrantsExpireAt = nil
+            next.envGrantsConfirmed = []
         }
         next.envDenied = existing.envDenied
         next.envGrantOrigin = nextOrigin
@@ -851,10 +889,16 @@ final class ModuleStore: ObservableObject {
                     var settled = modules[i]
                     carryEnvGrants(next: &settled, existing: existing)
                     if settled.envGrants != modules[i].envGrants
+                        || settled.envGrantsExpireAt
+                            != modules[i].envGrantsExpireAt
+                        || settled.envGrantsConfirmed
+                            != modules[i].envGrantsConfirmed
                         || settled.envGrantOrigin != modules[i].envGrantOrigin {
                         modules[i].envGrants = settled.envGrants
                         modules[i].envGrantsExpireAt =
                             settled.envGrantsExpireAt
+                        modules[i].envGrantsConfirmed =
+                            settled.envGrantsConfirmed
                         modules[i].envGrantOrigin = settled.envGrantOrigin
                         changed = true
                     }
@@ -908,6 +952,9 @@ final class ModuleStore: ObservableObject {
         // 首装不自动全授权：建空账绑来源，环境页逐键放行才注入
         var fresh = m
         if fresh.envGrants == nil { fresh.envGrants = [] }
+        if fresh.envGrantsConfirmed == nil {
+            fresh.envGrantsConfirmed = []
+        }
         fresh.envGrantOrigin = EnvAccess.originFingerprint(module: fresh)
         modules.append(fresh)
         save()
@@ -1033,6 +1080,9 @@ final class ModuleStore: ObservableObject {
             } else {
                 var fresh = m
                 if fresh.envGrants == nil { fresh.envGrants = [] }
+                if fresh.envGrantsConfirmed == nil {
+                    fresh.envGrantsConfirmed = []
+                }
                 fresh.envGrantOrigin =
                     EnvAccess.originFingerprint(module: fresh)
                 modules.append(fresh)
@@ -1414,6 +1464,8 @@ final class ModuleStore: ObservableObject {
                     carryEnvGrants(next: &settled, existing: existing)
                     modules[mi].envGrants = settled.envGrants
                     modules[mi].envGrantsExpireAt = settled.envGrantsExpireAt
+                    modules[mi].envGrantsConfirmed =
+                        settled.envGrantsConfirmed
                     modules[mi].envGrantOrigin = settled.envGrantOrigin
                     save()
                 }

@@ -171,6 +171,9 @@ struct RootView: View {
                     .background(.black.opacity(0.8), in: Capsule())
                     .foregroundStyle(.white)
                     .padding(.top, 60)
+                    // toast 只展示不吃触摸：顶部居中正压发现页胶囊行，
+                    // 不关 hitTesting 时 toast 在场那几秒胶囊点不动
+                    .allowsHitTesting(false)
                     .transition(.move(edge: .top).combined(with: .opacity))
             }
         }
@@ -317,15 +320,67 @@ struct ContinueWatchingView: View {
     }
 }
 
+// MARK: - 发现页数据源（唯一状态源）
+// 旧版胶囊/发现根页/分类网格各一份 @AppStorage("discover.source")，
+// 存值与有效源可脱节：存 tmdb 但 Key 当时为空→有效源回落豆瓣、页面停在
+// 豆瓣面，此时点 TMDB 写回的还是同值 tmdb，AppStorage 同值写入不触发
+// 父页刷新，表现就是真机「豆瓣页 TMDB 胶囊点了没反应」；网格里存 douban
+// 但豆瓣曾被关→有效源 tmdb，同理点豆瓣退不回去。现全 App 只剩这一个
+// ObservableObject：同值写入也强制发变更，各页观察同一对象并现读
+// Key/豆瓣开关重算有效源；同值点按另发逐页重拉令牌，不再靠闭包捕获
+// 父视图 @State（AnyView 快照里的旧闭包同为死按钮来源，一并摘掉）。
+enum DiscoverPageScope: Hashable {
+    case tmdbHome     // 发现页 TMDB 面（海报墙/加载/报错/无 Key 源推荐）
+    case doubanModule // 豆瓣发现页（推荐/分类/筛选/搜索同属 ModuleHomeView）
+    case tmdbGrid     // TMDB 分类网格
+}
+
+final class DiscoverSourceStore: ObservableObject {
+    static let shared = DiscoverSourceStore()
+    private static let defaultsKey = "discover.source"
+    @Published private(set) var source: String
+    // 每次点按选择都递增（含同值）：网格靠它退回豆瓣，不靠 source 变化
+    @Published private(set) var selectionToken = 0
+    @Published private(set) var reselectTokens: [DiscoverPageScope: Int] = [:]
+    private init() {
+        source = UserDefaults.standard.string(forKey: Self.defaultsKey) ?? "douban"
+    }
+    // 有效源唯一口径：豆瓣被关回落 TMDB（有 Key）/源推荐（无 Key），
+    // 无 Key 时存 tmdb 也回落豆瓣/源推荐；高亮与内容共用这一份判定
+    func effectiveSource(tmdbKeyEmpty: Bool, doubanAvailable: Bool) -> String {
+        if source == "douban" {
+            if doubanAvailable { return "douban" }
+            return tmdbKeyEmpty ? "source" : "tmdb"
+        }
+        return tmdbKeyEmpty ? (doubanAvailable ? "douban" : "source") : source
+    }
+    func select(_ value: String) {
+        // 同值也赋值并递增令牌：强制观察页重算有效源，杜绝同值死按钮
+        source = value
+        UserDefaults.standard.set(value, forKey: Self.defaultsKey)
+        selectionToken += 1
+    }
+    func reselect(_ scope: DiscoverPageScope) {
+        reselectTokens[scope, default: 0] += 1
+    }
+    func reselectToken(_ scope: DiscoverPageScope) -> Int {
+        reselectTokens[scope] ?? 0
+    }
+    // Key 填改/豆瓣开关变化不在本对象内：回发现页时 poke 强制重算有效源
+    func poke() { objectWillChange.send() }
+}
+
 struct DiscoverSourcePicker: View {
     @EnvironmentObject var store: ModuleStore
-    @AppStorage("discover.source") private var discoverSource = "douban"
-    // 提示状态归胶囊自己：push 页（网格/分类/搜索）点按时 alert 挂在
-    // 当前页弹，不再绑根页状态（根页 alert 在 push 页上弹不出=死按钮）
-    @State private var showTMDBKeyHint = false
-    @State private var showDoubanDisabledHint = false
-    var onReselectTMDB: (() -> Void)? = nil
-    var onReselectDouban: (() -> Void)? = nil
+    @ObservedObject private var discover = DiscoverSourceStore.shared
+    // 本胶囊所在页：同值点按重拉哪一页、哪一源算「本页源」由此定，
+    // 不只看有效源高亮（有效源与本页面可脱节，见上）
+    let scope: DiscoverPageScope
+    let pageSource: String
+    // 单 alert 状态：旧版同一 HStack 挂两个 .alert，SwiftUI 只认其一，
+    // 另一提示点了等于没反应；现合并成一个 alert 按 hint 换文案
+    private enum Hint { case tmdbKey, doubanDisabled }
+    @State private var hint: Hint?
     private var tmdbKey: String { SecureStore.tmdbKey }
     private var doubanAvailable: Bool {
         guard let m = store.modules.first(where: { $0.id == "lab.douban-discover" })
@@ -333,12 +388,8 @@ struct DiscoverSourcePicker: View {
         return store.isModuleEnabled(m)
     }
     private var effectiveSource: String {
-        if discoverSource == "douban" {
-            if doubanAvailable { return "douban" }
-            return tmdbKey.isEmpty ? "source" : "tmdb"
-        }
-        return tmdbKey.isEmpty ? (doubanAvailable ? "douban" : "source")
-            : discoverSource
+        discover.effectiveSource(tmdbKeyEmpty: tmdbKey.isEmpty,
+                                 doubanAvailable: doubanAvailable)
     }
     var body: some View {
         HStack(spacing: 10) {
@@ -346,32 +397,34 @@ struct DiscoverSourcePicker: View {
             capsule("豆瓣", icon: "star.fill", value: "douban")
         }
         .padding(.horizontal, 16).padding(.vertical, 10)
-        .alert("豆瓣发现已关闭", isPresented: $showDoubanDisabledHint) {
+        // 胶囊行在分类/筛选/列表之上且不被其背景层盖：显式抬层保点按
+        .zIndex(1)
+        .alert(Text(hint == .tmdbKey ? "还没填 TMDB Key" : "豆瓣发现已关闭"),
+               isPresented: Binding(get: { hint != nil },
+                                    set: { if !$0 { hint = nil } })) {
             Button("知道了", role: .cancel) {}
         } message: {
-            Text("到点播源里开启「豆瓣发现」模块（或其所属订阅）后可用。")
-        }
-        .alert("还没填 TMDB Key", isPresented: $showTMDBKeyHint) {
-            Button("知道了", role: .cancel) {}
-        } message: {
-            Text("到「设置 → TMDB」填入 API Key 后，就能切到 TMDB 海报墙；现在先用豆瓣发现。")
+            Text(hint == .tmdbKey
+                 ? "到「设置 → TMDB」填入 API Key 后，就能切到 TMDB 海报墙；现在先用豆瓣发现。"
+                 : "到点播源里开启「豆瓣发现」模块（或其所属订阅）后可用。")
         }
     }
     private func capsule(_ title: String, icon: String, value: String) -> some View {
         let active = effectiveSource == value
         return Button {
-            // 无 Key 点 TMDB 不做死按钮：给提示去设置填 Key
+            // 无 Key 点 TMDB / 豆瓣被关点豆瓣不做死按钮：给提示
             if value == "tmdb", tmdbKey.isEmpty {
-                showTMDBKeyHint = true
+                hint = .tmdbKey
             } else if value == "douban", !doubanAvailable {
-                showDoubanDisabledHint = true
-            } else if active {
-                // 同值重拉：已在该源又点一律重拉当前页（已有内容也重拉、
-                // 空/报错同样），不做没反应；重拉动作由所在页注入
-                if value == "tmdb" { onReselectTMDB?() }
-                else { onReselectDouban?() }
+                hint = .doubanDisabled
+            } else if value == pageSource {
+                // 本页源同值点按一律重拉本页（已有内容/空/报错同路，
+                // 保分类/筛选/搜索态由所在页的重拉实现负责）；
+                // 先 select 强制重算有效源，纠正存值与有效源脱节
+                withAnimation(Theme.Motion.base) { discover.select(value) }
+                discover.reselect(scope)
             } else {
-                withAnimation(Theme.Motion.base) { discoverSource = value }
+                withAnimation(Theme.Motion.base) { discover.select(value) }
             }
         } label: {
             Label(title, systemImage: icon)
@@ -399,7 +452,7 @@ struct DiscoverSourcePicker: View {
 
 struct TMDBHomeView: View {
     @EnvironmentObject var store: ModuleStore
-    @AppStorage("discover.source") private var discoverSource = "douban"
+    @ObservedObject private var discover = DiscoverSourceStore.shared
     private var tmdbKey: String { SecureStore.tmdbKey }
     private var doubanAvailable: Bool {
         guard let m = store.modules.first(where: { $0.id == "lab.douban-discover" })
@@ -407,13 +460,8 @@ struct TMDBHomeView: View {
         return store.isModuleEnabled(m)
     }
     private var effectiveSource: String {
-        // 豆瓣被关时回落 TMDB（有Key）/源推荐（无Key），高亮与内容一致
-        if discoverSource == "douban" {
-            if doubanAvailable { return "douban" }
-            return tmdbKey.isEmpty ? "source" : "tmdb"
-        }
-        return tmdbKey.isEmpty ? (doubanAvailable ? "douban" : "source")
-            : discoverSource
+        discover.effectiveSource(tmdbKeyEmpty: tmdbKey.isEmpty,
+                                 doubanAvailable: doubanAvailable)
     }
     @State private var sections: [(String, [TMDBItem])] = []
     private var orderedSections: [(String, [TMDBItem])] {
@@ -431,21 +479,15 @@ struct TMDBHomeView: View {
     @State private var loadGen = 0
     // 程序化导航：点击先清后设重触发，防手势竞态/identity 残留吞点击（偶发没反应）
     @State private var navItem: TMDBItem?
-    // 豆瓣同值重拉令牌：胶囊在 ModuleHomeView 内，靠令牌变化触发其
-    // refreshCurrent（按当前 home/分类/搜索态重拉，不跳态）
-    @State private var doubanReloadToken = 0
-
-    // 胶囊必须是独立 View 自带 @AppStorage：旧版把 discoverPicker 做成
-    // AnyView 快照塞进豆瓣 ModuleHomeView / TMDB 分类网格，闭包捕获的是
-    // 父视图那一刻的 AppStorage 副本，点按写了值父视图有时不刷新，
-    // 表现就是「TMDB 胶囊有时点没反应」。独立 View 自己观察自己写，
-    // 放在哪一页都必触发切换或提示。
+    // 胶囊状态只认 DiscoverSourceStore.shared：豆瓣页胶囊经 AnyView
+    // topHeader 塞进 ModuleHomeView 也不怕快照过期——点按写的是共享
+    // 对象，本页与胶囊同观察它，必触发分支切换/同值重拉/提示。
+    // 豆瓣面与 TMDB 面各一份 scope：同值点按只重拉所在面那一页。
     private var discoverPicker: some View {
-        DiscoverSourcePicker(onReselectTMDB: {
-                                 // 已有内容也重拉（同值点按=刷新当前页）
-                                 Task { await load() }
-                             },
-                             onReselectDouban: { doubanReloadToken += 1 })
+        DiscoverSourcePicker(scope: .tmdbHome, pageSource: "tmdb")
+    }
+    private var doubanPicker: some View {
+        DiscoverSourcePicker(scope: .doubanModule, pageSource: "douban")
     }
     var body: some View {
         NavigationStack {
@@ -457,8 +499,10 @@ struct TMDBHomeView: View {
                     // 发现页数据源切换：豆瓣无 Key 默认，TMDB 填 Key 开
                     ModuleHomeView(module: m,
                                    header: AnyView(ContinueWatchingView()),
-                                   topHeader: AnyView(discoverPicker),
-                                   reloadToken: doubanReloadToken)
+                                   topHeader: AnyView(doubanPicker),
+                                   // 豆瓣胶囊同值点按令牌：变化即按当前
+                                   // home/分类/搜索态重拉，不跳态
+                                   reloadToken: discover.reselectToken(.doubanModule))
                 } else if tmdbKey.isEmpty {
                     VStack(spacing: 0) { discoverPicker; SourceHomeView() }
                 } else if loading && sections.isEmpty {
@@ -566,6 +610,11 @@ struct TMDBHomeView: View {
                     }
                 }
             }
+            .onChange(of: discover.reselectToken(.tmdbHome)) { _, _ in
+                // TMDB 胶囊同值点按：海报墙/空/报错一律重拉
+                if effectiveSource == "tmdb" { Task { await load() } }
+            }
+            .onAppear { discover.poke() }
             .task(id: tmdbKey) {
                 if tmdbKey.isEmpty { loadGen += 1; loading = false }
                 else { await load() }
@@ -678,7 +727,7 @@ struct TMDBHomeView: View {
 
 struct TMDBGridView: View {
     @Environment(\.dismiss) private var dismissGrid
-    @AppStorage("discover.source") private var discoverSource = "douban"
+    @ObservedObject private var discover = DiscoverSourceStore.shared
     let title: String
     let initial: [TMDBItem]
     let path: String
@@ -696,10 +745,10 @@ struct TMDBGridView: View {
     private var filterable: Bool { path.contains("discover") }
     var body: some View {
         VStack(spacing: 0) {
-            // 分类网格顶部常显双胶囊（放筛选上面），与首页同位；胶囊归
-            // 本页所有：同值点 TMDB 重拉本网格（保筛选），点豆瓣切源退回
-            // 首页豆瓣页，提示 alert 在本页弹——不再借根页快照/状态
-            DiscoverSourcePicker(onReselectTMDB: { Task { await reload() } })
+            // 分类网格顶部常显双胶囊（放筛选上面），与首页同位；状态认
+            // 唯一状态源：同值点 TMDB 重拉本网格（保筛选），点豆瓣切源
+            // 退回首页豆瓣页，提示 alert 在本页弹
+            DiscoverSourcePicker(scope: .tmdbGrid, pageSource: "tmdb")
             if filterable {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
@@ -761,9 +810,15 @@ struct TMDBGridView: View {
         .background(Theme.bg.ignoresSafeArea())
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
-        .onChange(of: discoverSource) { _, source in
-            // 分类网格里点豆瓣胶囊：退回首页豆瓣页，不留在 TMDB 网格
-            if source == "douban" { dismissGrid() }
+        .onChange(of: discover.reselectToken(.tmdbGrid)) { _, _ in
+            // TMDB 胶囊同值点按：重拉本网格，保年份/类型筛选
+            Task { await reload() }
+        }
+        .onChange(of: discover.selectionToken) { _, _ in
+            // 分类网格里点豆瓣胶囊：退回首页豆瓣页，不留在 TMDB 网格。
+            // 靠 selectionToken 不靠 source 变化：存值本就是 douban
+            // （豆瓣曾被关、有效源回落 TMDB）时同值写入也要退得回去
+            if discover.source == "douban" { dismissGrid() }
         }
         .task {
             if items.isEmpty {
@@ -1206,6 +1261,8 @@ struct DetailResourceCard: View {
     // 徽标认字文本：默认线路名+集名（subtitle+detail），标题是模块/服务器名
     // 不参与防误标；猫源卡标题即集名，调用方显式传线路名+集名
     var badgeText: String? = nil
+    var isPlaying: Bool = false
+    var isLoading: Bool = false
     private var formatBadges: [String] {
         QualityBucket.badges(badgeText ?? (subtitle + " " + detail))
     }
@@ -1258,7 +1315,14 @@ struct DetailResourceCard: View {
                     .multilineTextAlignment(.leading)
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
-                Image(systemName: "play.circle.fill").foregroundStyle(Theme.accent)
+                if isLoading {
+                    ProgressView().controlSize(.small)
+                } else if isPlaying {
+                    Label("正在播放", systemImage: "waveform")
+                        .font(.caption.bold()).foregroundStyle(Theme.accent)
+                } else {
+                    Image(systemName: "play.circle.fill").foregroundStyle(Theme.accent)
+                }
             }
             if !formatBadges.isEmpty {
                 HStack(spacing: 4) {
@@ -1291,7 +1355,10 @@ struct DetailResourceCard: View {
         .frame(width: max(120, (UIScreen.main.bounds.width - 50) / 2 - 20),
                alignment: .leading)
         .padding(10)
-        .background(Theme.card, in: RoundedRectangle(cornerRadius: Theme.Radius.l))
+        .background(isPlaying ? Theme.accent.opacity(0.12) : Theme.card,
+                    in: RoundedRectangle(cornerRadius: Theme.Radius.l))
+        .overlay(RoundedRectangle(cornerRadius: Theme.Radius.l).stroke(
+            isPlaying ? Theme.accent : Color.clear, lineWidth: 1.5))
     }
 }
 
@@ -1669,7 +1736,7 @@ struct TMDBDetailView: View {
                     }
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
                         Text("资源").font(.title3.bold())
-                        Text("\(matches.count + embyMatches.count)个")
+                        Text("\(Set(matches.map { $0.0.name }).count + embyMatches.count)个")
                             .font(.caption).foregroundStyle(.secondary)
                         if matching { ProgressView().controlSize(.small) }
                         Spacer()
@@ -1727,7 +1794,7 @@ struct TMDBDetailView: View {
                 if !playerFullscreen {
                     FloatingBackButton(onDark: true) { dismissDetail() } // 黑边常驻不跟控件隐
                         .padding(.leading, 4)
-                        .padding(.top, 36) /*三钮真下移6pt中心58*/
+                        .padding(.top, 39) /*三钮再下移3pt中心61*/
                         .zIndex(20)
                 }
             }
@@ -1741,7 +1808,9 @@ struct TMDBDetailView: View {
         .toolbar(.hidden, for: .navigationBar)
         // 内嵌黑顶带上状态栏强制浅色字（时间/信号/电量全显，防深色字
         // 黑-on-黑只剩电量）；导航栏仍隐藏不盖播放框，全屏照旧隐藏。
-        // 不设toolbarBackground visible：导航栏背景层盖黑顶带拦截返回/弹幕/投屏触摸（真机实锤）
+        // 不设toolbarBackground visible：导航栏背景层盖黑顶带拦截返回/弹幕/投屏触摸（真机实锤）；
+        // 只声明 toolbarColorScheme dark 让黑顶带上状态栏白字（与源详情同口径）
+        .toolbarColorScheme(playerFullscreen ? nil : .dark, for: .navigationBar)
         .statusBarHidden(playerFullscreen)
         .edgeSwipeBack(enabled: !playerFullscreen)
         .task(id: item.id) {
@@ -1969,23 +2038,27 @@ struct TMDBDetailView: View {
                                 inlineModulePlayback = nil
                                 inlineEmbyPlayback = em
                             } label: {
-                                HorizontalResourceCard(bucket: "Emby",
-                                                       title: em.0.name,
-                                                       subtitle: em.1.Name,
-                                                       isPlaying: inlineEmbyPlayback?.item.Id == em.1.Id)
+                                DetailResourceCard(icon: "server.rack",
+                                                   title: em.0.name,
+                                                   subtitle: em.1.Name,
+                                                   detail: "Emby",
+                                                   badgeText: em.1.Name,
+                                                   isPlaying: inlineEmbyPlayback?.item.Id == em.1.Id)
                             }
                             .buttonStyle(PressableButtonStyle())
                         }
-                        // 同源多线路合并一张卡，点开选线路
-                        ForEach(Array(Dictionary(grouping: filteredEntries, by: { $0.module.id }).values)
+                        // 同源多线路合并一张卡（同名不同 id 模块亦合并，
+                        // 不出两张 CN影院），点开选线路；与豆瓣同卡
+                        ForEach(Array(Dictionary(grouping: filteredEntries, by: { $0.module.name }).values)
                             .sorted { ($0.first?.module.name ?? "") < ($1.first?.module.name ?? "") },
-                            id: \.first!.module.id) { entries in
-                            Button { linePickerModuleId = entries[0].module.id } label: {
-                                HorizontalResourceCard(
-                                    bucket: entries[0].bucket,
+                            id: \.first!.module.name) { entries in
+                            Button { linePickerModuleId = entries[0].module.name } label: {
+                                DetailResourceCard(
                                     title: entries[0].module.name,
-                                    subtitle: "\(entries.count) 条线路 · 点开选线路",
-                                    isPlaying: inlineModulePlayback?.module.id == entries[0].module.id)
+                                    subtitle: entries[0].item.title,
+                                    detail: "\(entries.count) 条线路 · 点开选线路",
+                                    badgeText: entries[0].bucket + " " + entries[0].source.name,
+                                    isPlaying: inlineModulePlayback?.module.name == entries[0].module.name)
                             }
                             .buttonStyle(PressableButtonStyle())
                         }
@@ -1997,7 +2070,7 @@ struct TMDBDetailView: View {
                     set: { linePickerModuleId = $0?.id })) { picker in
                     NavigationStack {
                         List {
-                            ForEach(filteredEntries.filter { $0.module.id == picker.id }) { entry in
+                            ForEach(filteredEntries.filter { $0.module.name == picker.id }) { entry in
                                 Button {
                                     inlineEmbyPlayback = nil
                                     inlineModulePlayback = (entry.module, entry.detail,
@@ -2018,7 +2091,7 @@ struct TMDBDetailView: View {
                                 }
                             }
                         }
-                        .navigationTitle(filteredEntries.first { $0.module.id == picker.id }?.module.name ?? "选线路")
+                        .navigationTitle(picker.id)
                         .navigationBarTitleDisplayMode(.inline)
                     }
                     .fullScreenBack()
@@ -2235,9 +2308,10 @@ struct TMDBDetailView: View {
                     cancelled: Task.isCancelled)
                 return nil
             }
-            let cleanItems = r.items.filter { it in
-                !it.title.trimmingCharacters(in: .whitespaces).isEmpty
-                && !["解说","预告","花絮","导演新作","未找到","暂无","幕后","访谈","影评","盘点","混剪"].contains(where: { it.title.contains($0) })
+            // 共用清洗（与豆瓣同一份）：未找到占位/解说预告等
+            // 非正片标题/状态/类型/简介全查，不占卡不试 detail
+            let cleanItems = r.items.filter {
+                MatchItemCleaner.isUsable($0, targetTitle: title)
             }
             let exact = cleanItems.filter { norm($0.title) == normalizeTitle }
             let loose = cleanItems.filter { it in
@@ -2264,8 +2338,12 @@ struct TMDBDetailView: View {
                     < abs(norm($1.title).count - normalizeTitle.count)
             }
             var found: (JSModule, DetailResult, Item)? = nil
-            for hit in Array(exact.sorted(by: { yearRank($0) < yearRank($1) }).prefix(6))
-                + Array(looseSorted.prefix(3)) {
+            // 同源同剧变体去重后再试（exact 在前、loose 在后合并
+            // 去重防年份变体两边各试一次），总封顶 9
+            let trial = MatchItemCleaner.dedupeCap(
+                exact.sorted(by: { yearRank($0) < yearRank($1) })
+                    + looseSorted, cap: 9) { $0 }
+            for hit in trial {
                 if Task.isCancelled { break }
                 var params: [String: Any] = ["itemId": hit.id, "extra": [:]]
                 params["ref"] = hit.ref?.foundation ?? [:]
@@ -2662,7 +2740,9 @@ struct EnvVarsView: View {
                 if !moduleRequests.isEmpty {
                     Section("逐模块授权清单（哪个模块能读哪个变量）") {
                         ForEach(moduleRequests, id: \.module.id) { mr in
-                            DisclosureGroup(mr.module.name) {
+                            DisclosureGroup(mr.module.name
+                                + (store.isModuleEnabled(mr.module)
+                                   ? "" : "（已停用，不注入）")) {
                                 ForEach(mr.requests, id: \.canonical) { r in
                                     Toggle(isOn: grantBinding(mr.module, r)) {
                                         VStack(alignment: .leading, spacing: 2) {
@@ -3935,7 +4015,7 @@ struct EmbyDetailView: View {
                 if !playerFullscreen {
                     FloatingBackButton(onDark: true) { dismissDetail() } // 黑边常驻不跟控件隐
                         .padding(.leading, 4)
-                        .padding(.top, 36) /*三钮真下移6pt中心58*/
+                        .padding(.top, 39) /*三钮再下移3pt中心61*/
                         .zIndex(20)
                 }
             }
@@ -3949,7 +4029,9 @@ struct EmbyDetailView: View {
         .toolbar(.hidden, for: .navigationBar)
         // 内嵌黑顶带上状态栏强制浅色字（时间/信号/电量全显，防深色字
         // 黑-on-黑只剩电量）；导航栏仍隐藏不盖播放框，全屏照旧隐藏。
-        // 不设toolbarBackground visible：导航栏背景层盖黑顶带拦截返回/弹幕/投屏触摸（真机实锤）
+        // 不设toolbarBackground visible：导航栏背景层盖黑顶带拦截返回/弹幕/投屏触摸（真机实锤）；
+        // 只声明 toolbarColorScheme dark 让黑顶带上状态栏白字（与源详情同口径）
+        .toolbarColorScheme(playerFullscreen ? nil : .dark, for: .navigationBar)
         .statusBarHidden(playerFullscreen)
         .edgeSwipeBack(enabled: !playerFullscreen)
         .task { await loadEpisodes() }
@@ -4672,7 +4754,9 @@ struct DirectPlayerPage: View {
         .toolbar(.hidden, for: .tabBar)
         .toolbar(.hidden, for: .navigationBar)
         // 内嵌小窗同详情口径：黑顶带状态栏浅色字全显，内层不覆盖回深色
-        // 不设toolbarBackground visible：导航栏背景层盖黑顶带拦截返回/弹幕/投屏触摸（真机实锤）
+        // 不设toolbarBackground visible：导航栏背景层盖黑顶带拦截返回/弹幕/投屏触摸（真机实锤）；
+        // 只声明 toolbarColorScheme dark（与源详情同口径）
+        .toolbarColorScheme(inlineWindow ? .dark : nil, for: .navigationBar)
         .onChange(of: showFullscreen) { shown in
             onFullscreenChange?(shown)
             OrientationResolver.inlineMode = !shown
@@ -5077,8 +5161,6 @@ struct MerlinPlayerView: View {
     @State private var skipTask: Task<Void, Never>?
     @State private var manualOrientationOverride = false
     @State private var showControls = true
-    // 控件显隐广播来源（本实例唯一，接收方按此隔离）
-    @State private var controlsSource = UUID()
     @State private var videoRotation = 0
     @State private var hideTask: Task<Void, Never>?
     @State private var panel: String?
@@ -5356,9 +5438,6 @@ struct MerlinPlayerView: View {
             }
         }
         .animation(Theme.Motion.base, value: showControls)
-        .onChange(of: showControls) { _, v in
-            PlayerPrefs.postControlsVisible(source: controlsSource, visible: v)
-        }
         .animation(Theme.Motion.drawer, value: panel)
         .sheet(isPresented: $showSettingsSheet, onDismiss: { scheduleHide() }) {
             settingsPanel
@@ -5376,7 +5455,6 @@ struct MerlinPlayerView: View {
             else if !coordinator.isPaused { onPlayingChange?(true) }
         }
         .onAppear {
-            PlayerPrefs.postControlsVisible(source: controlsSource, visible: showControls)
             scheduleHide()
             coordinator.rate = Float({ () -> Double in
                 if let legacy = UserDefaults.standard.object(forKey: "aether.rate") as? Double {
@@ -5505,8 +5583,6 @@ struct MerlinPlayerView: View {
             }
         }
         .onDisappear {
-            // 播放窗卸下后详情悬浮返回恢复常显，不卡在隐藏态
-            PlayerPrefs.postControlsVisible(source: controlsSource, visible: true)
             endLongPress()
             skipTask?.cancel(); skipTask = nil
             hideTask?.cancel(); hideTask = nil

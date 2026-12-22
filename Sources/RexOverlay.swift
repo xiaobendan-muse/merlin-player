@@ -118,7 +118,7 @@ struct RexOverlay: View {
     // 信息胶囊/时钟仅宽≥700 显示，旋转/字幕音轨/信息/PiP 收进更多菜单。
     private var topBar: some View {
         GeometryReader { geo in
-            HStack(spacing: 12) /*右上两钮收窄统一间距防误触*/  {
+            HStack(spacing: 8) /*右上两钮间距12收窄到8，44热区不重叠防误触*/  {
                 // 内嵌详情已有悬浮返回钮常显，这里再放一个会双箭头重叠，只留悬浮那个
                 if !inline {
                     glassButton("chevron.left") { onClose() }
@@ -143,16 +143,14 @@ struct RexOverlay: View {
                         .contentShape(Rectangle())
                 }
                 .accessibilityLabel("弹幕")
-                // 坐标证据（2026-12-21 真机图1290x2796@3x实量）：返回字形
-                // y38-76px中心19.0pt，弹幕/投屏y15-100px中心19.2pt，本已平齐
-                // 但顶边仅5pt顶进状态栏与电量重叠。按令下移6mm≈18pt：
-                // 对齐公式：窗顶48+topInset8+顶栏居中22+offset(-26)=52pt；
-                // 返回 padding.top 38+14=52pt。三钮同高（旧右上54低8pt已校正，
-                // 返回按令下移2mm到52，右上净上移2pt与之平齐）。
-                .offset(y: -20) /*真下移6pt与返回中心58平齐*/
+                // 三钮中心61pt（0.3.115中心58，用户截图再下移约1毫米≈3pt）：
+                // 对齐公式：窗顶48+topInset8+顶栏居中22+offset(-17)=61pt；
+                // 返回 padding.top 39+22=61pt。三钮同高同尺寸44热区，
+                // 右上两钮间距8（12收窄，热区不重叠）。
+                .offset(y: -17) /*再下移3pt与返回中心61平齐*/
                 }
                 if PlayerPrefs.buttonVisible("airplay") {
-                    airPlayButton.offset(y: -20) /*真下移6pt与返回中心58平齐*/
+                    airPlayButton.offset(y: -17) /*再下移3pt与返回中心61平齐*/
                 }
             // 设置只留底栏 … 一个入口，顶栏齿轮已撤（重复）
             }

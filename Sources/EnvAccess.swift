@@ -135,27 +135,68 @@ enum EnvAccess {
         return reqs.sorted { $0.canonical < $1.canonical }
     }
 
-    /// 授权判定：grants=nil（未迁移/备份恢复绕过 load）fail-closed 不注入，
-    /// 存量由 ModuleStore.load 迁移建账+30 天期限；期限到、来源指纹对不上
-    /// 一律停注入回待授权；denied 永不注入。播放不弹窗，环境页点选。
-    static func allowedRequests(module: JSModule) -> [Request] {
-        guard let grants = module.envGrants else { return [] }
-        if let expire = module.envGrantsExpireAt, expire <= Date() {
-            return []
+    /// 禁用口径：模块关、订阅关、订阅记录不存在（孤儿）一律不注入
+    /// 凭据，哪怕模块被封面代理/配置动作/已打开详情调用；授权账本身
+    /// 不清，重新启用即恢复。订阅开关不在模块上，读落盘记录（mtime
+    /// 缓存，开关落盘即失效）。记录读不出时 fail-closed。
+    private static let subLock = NSLock()
+    private static var subCacheStamp = ""
+    private static var subEnabledIds: Set<String> = []
+    static func injectionEnabled(module: JSModule) -> Bool {
+        guard module.isEnabled else { return false }
+        guard let sid = module.subscriptionId, !sid.isEmpty else {
+            return true
         }
+        let url = FileManager.default.urls(
+            for: .documentDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("subscriptions.json")
+        let attrs = try? FileManager.default.attributesOfItem(
+            atPath: url.path)
+        let stamp = "\((attrs?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? -1)|\((attrs?[.size] as? NSNumber)?.intValue ?? -1)"
+        subLock.lock()
+        if stamp != subCacheStamp {
+            subCacheStamp = stamp
+            if let data = try? Data(contentsOf: url),
+               let records = try? JSONDecoder().decode(
+                   [SubscriptionRecord].self, from: data) {
+                subEnabledIds = Set(records.filter { $0.enabled }
+                    .map { $0.id })
+            } else {
+                subEnabledIds = []
+            }
+        }
+        let ok = subEnabledIds.contains(sid)
+        subLock.unlock()
+        return ok
+    }
+
+    /// 授权判定：grants=nil（未迁移/备份恢复绕过 load）fail-closed 不注入，
+    /// 存量由 ModuleStore.load 迁移建账+30 天期限；期限到只剩逐键确认键，
+    /// 来源指纹对不上停注入回待授权；denied 永不注入。forInjection 时
+    /// 再过禁用闸；环境页看授权账本身（禁用期间可预确认、不注入）。
+    static func allowedRequests(module: JSModule,
+                                forInjection: Bool = true) -> [Request] {
+        guard let grants = module.envGrants else { return [] }
+        if forInjection, !injectionEnabled(module: module) { return [] }
         if let origin = module.envGrantOrigin,
            origin != originFingerprint(module: module) {
             return []
         }
+        var granted = Set(grants)
+        if let expire = module.envGrantsExpireAt, expire <= Date() {
+            granted.formIntersection(
+                Set(module.envGrantsConfirmed ?? []))
+        }
         let denied = Set(module.envDenied ?? [])
-        let granted = Set(grants)
         return requests(module: module).filter {
             granted.contains($0.canonical) && !denied.contains($0.canonical)
         }
     }
-    /// 环境页/待授权判定共用：该键当前是否真注入（期限/来源/撤销全算）。
+    /// 环境页/待授权判定：授权账口径（期限/来源/撤销全算，禁用不算
+    /// 未授权——禁用只停注入，账面确认状态照常显示可点选）。
     static func isGranted(module: JSModule, canonical: String) -> Bool {
-        allowedRequests(module: module).contains { $0.canonical == canonical }
+        allowedRequests(module: module, forInjection: false)
+            .contains { $0.canonical == canonical }
     }
 
     static func scan(code: String, kind: Kind) -> [Request] {
@@ -544,7 +585,7 @@ enum EnvAccess {
                     .contains(name) else { continue }
                 let tail = ns.substring(from: m.range.location
                                         + m.range.length)
-                if tail.range(of: #"^\s*=\s*\$env\b"#,
+                if tail.range(of: #"^\s*=\s*(?:(?:globalThis|window)\s*(?:\?\.|\.)\s*)?\$env\b"#,
                               options: .regularExpression) != nil {
                     continue
                 }
@@ -558,7 +599,9 @@ enum EnvAccess {
                             "=:. ".contains($0)
                         }).first.map(String.init) ?? ""
                         if ["cookies", "custom", "ENV", "cfg", "$env"]
-                            .contains(name) {
+                            .contains(name),
+                           param.range(of: #"=\s*(?:(?:globalThis|window)\s*(?:\?\.|\.)\s*)?\$env\b"#,
+                                       options: .regularExpression) == nil {
                             shadowed.insert(name)
                         }
                     }
@@ -567,8 +610,8 @@ enum EnvAccess {
             // $env.cookies.x / $env.custom.x（含 ?.）与裸 cookies.x / custom.x
             // 裸形态须左锚：前面不许是词字符/./$（obj.custom.x、mycustom.x 不算）
             let memberPatterns = [
-                (#"(?<![\w$])\$env\s*(?:\?\.)?\.\s*(cookies|custom)\s*(?:\?\.)?\.\s*([A-Za-z_$][\w$]*)"#, "$env"),
-                (#"(?<![\w$.])(cookies|custom)\s*(?:\?\.)?\.\s*([A-Za-z_$][\w$]*)"#, "bare"),
+                (#"(?<![\w$])\$env\s*(?:\?\.|\.)\s*(cookies|custom)\s*(?:\?\.|\.)\s*([A-Za-z_$][\w$]*)"#, "$env"),
+                (#"(?<![\w$.])(cookies|custom)\s*(?:\?\.|\.)\s*([A-Za-z_$][\w$]*)"#, "bare"),
             ]
             for (pattern, prov) in memberPatterns {
                 guard let re = regex(pattern) else { continue }
@@ -583,7 +626,7 @@ enum EnvAccess {
             }
             // $env["custom"].x / $env['cookies']['x'] 括号槽形态
             if !shadowed.contains("$env") {
-                for m in matches(#"(?<![\w$])\$env\s*(?:\?\.)?\[\s*§(\d+)§\s*\]\s*(?:\?\.)?\.\s*([A-Za-z_$][\w$]*)"#)
+                for m in matches(#"(?<![\w$])\$env\s*(?:\?\.)?\[\s*§(\d+)§\s*\]\s*(?:\?\.|\.)\s*([A-Za-z_$][\w$]*)"#)
                 where !isWrite(m) {
                     guard let slotKind = literal(m.range(at: 1)),
                           ["cookies", "custom"].contains(slotKind)
@@ -607,8 +650,8 @@ enum EnvAccess {
             }
             // $env.cookies["x"] / cookies['x'] 括号字面量形态
             let bracketPatterns = [
-                (#"(?<![\w$])\$env\s*(?:\?\.)?\.\s*(cookies|custom)\s*\[\s*§(\d+)§\s*\]"#, "$env"),
-                (#"(?<![\w$.])(cookies|custom)\s*\[\s*§(\d+)§\s*\]"#, "bare"),
+                (#"(?<![\w$])\$env\s*(?:\?\.|\.)\s*(cookies|custom)\s*(?:\?\.)?\[\s*§(\d+)§\s*\]"#, "$env"),
+                (#"(?<![\w$.])(cookies|custom)\s*(?:\?\.)?\[\s*§(\d+)§\s*\]"#, "bare"),
             ]
             for (pattern, prov) in bracketPatterns {
                 guard let re = regex(pattern) else { continue }
@@ -623,8 +666,8 @@ enum EnvAccess {
             }
             // 括号拼接键 custom["netease"+"_cookie"] / $env.custom[§+§]
             for (pattern, prov) in [
-                (#"(?<![\w$])\$env\s*(?:\?\.)?\.\s*(cookies|custom)\s*\[\s*§(\d+)§\s*\+"#, "$env"),
-                (#"(?<![\w$.])(cookies|custom)\s*\[\s*§(\d+)§\s*\+"#, "bare"),
+                (#"(?<![\w$])\$env\s*(?:\?\.|\.)\s*(cookies|custom)\s*(?:\?\.)?\[\s*§(\d+)§\s*\+"#, "$env"),
+                (#"(?<![\w$.])(cookies|custom)\s*(?:\?\.)?\[\s*§(\d+)§\s*\+"#, "bare"),
             ] {
                 for m in matches(pattern) where !isWrite(m) {
                     let slotKind = ns.substring(with: m.range(at: 1))
@@ -647,7 +690,7 @@ enum EnvAccess {
             // 解构：const {javdb_user, netease: n, x = §0§, ...rest} = $env.custom
             // （...rest 是整对象动态读；默认值不许把键名解析成带 = 的废串）
             if !shadowed.contains("$env") {
-                for m in matches(#"(?:const|let|var)\s*\{([^}]*)\}\s*=\s*\$env\s*(?:\?\.)?\.\s*(cookies|custom)\b"#) {
+                for m in matches(#"(?:const|let|var)\s*\{([^}]*)\}\s*=\s*(?:globalThis\s*(?:\?\.|\.)\s*)?\$env\s*(?:\?\.|\.)\s*(cookies|custom)\b"#) {
                     let slotKind = ns.substring(with: m.range(at: 2))
                     for part in ns.substring(with: m.range(at: 1))
                         .split(separator: ",") {
@@ -681,7 +724,7 @@ enum EnvAccess {
             if !shadowed.contains("$env") {
                 for _ in 0..<3 {
                     // const {custom: c, cookies} = $env
-                    for m in matches(#"(?:const|let|var)\s*\{([^}]*)\}\s*=\s*\$env\s*(?=[;\n,)])"#) {
+                    for m in matches(#"(?:const|let|var)\s*\{([^}]*)\}\s*=\s*(?:globalThis\s*(?:\?\.|\.)\s*)?\$env\s*(?=[;\n,)])"#) {
                         for part in ns.substring(with: m.range(at: 1))
                             .split(separator: ",") {
                             let bits = part.split(separator: ":").map {
@@ -697,14 +740,11 @@ enum EnvAccess {
                         }
                     }
                     // [const] x = $env[.kind] / x = 别名[.kind]
-                    for m in matches(#"(?<![\w$.])(?:(?:const|let|var)\s+)?([A-Za-z_$][\w$]*)\s*=\s*(\$env|[A-Za-z_$][\w$]*)(?:\s*(?:\?\.)?\.\s*(cookies|custom))?\s*(?=[;\n,)])"#) {
+                    for m in matches(#"(?<![\w$.])(?:(?:const|let|var)\s+)?([A-Za-z_$][\w$]*)\s*=\s*(?:globalThis\s*(?:\?\.|\.)\s*)?(\$env|[A-Za-z_$][\w$]*)(?:\s*(?:\?\.|\.)\s*(cookies|custom))?\s*(?=[;\n,)])"#) {
                         let name = ns.substring(with: m.range(at: 1))
                         let rhs = ns.substring(with: m.range(at: 2))
                         let sub = m.range(at: 3).location == NSNotFound
                             ? nil : ns.substring(with: m.range(at: 3))
-                        if ["cookies", "custom", "ENV", "cfg"].contains(name) {
-                            continue
-                        }
                         if rhs == "$env" {
                             if !poisoned.contains(name) {
                                 aliasKind[name] = sub ?? "env"
@@ -727,6 +767,8 @@ enum EnvAccess {
                         let rhs = ns.substring(with: m.range(at: 1))
                             .trimmingCharacters(in: .whitespaces)
                         let isEnvRHS = rhs.hasPrefix("$env")
+                            || rhs.hasPrefix("globalThis.$env")
+                            || rhs.hasPrefix("globalThis?.$env")
                             || aliasKind.keys.contains {
                                 rhs == $0 || rhs.hasPrefix($0 + ".")
                                     || rhs.hasPrefix($0 + "?.")
@@ -738,7 +780,7 @@ enum EnvAccess {
                 for (name, kindOfAlias) in aliasKind {
                     let esc = name.replacingOccurrences(of: "$", with: "\\$")
                     if kindOfAlias == "env" {
-                        for m in matches("(?<![\\w$.])\(esc)\\s*(?:\\?\\.)?\\.\\s*(cookies|custom)\\s*(?:\\?\\.)?\\.\\s*([A-Za-z_$][\\w$]*)")
+                        for m in matches("(?<![\\w$.])\(esc)\\s*(?:\\?\\.|\\.)\\s*(cookies|custom)\\s*(?:\\?\\.|\\.)\\s*([A-Za-z_$][\\w$]*)")
                         where !isWrite(m) {
                             let slotKind = ns.substring(with: m.range(at: 1))
                             let key = ns.substring(with: m.range(at: 2))
@@ -746,7 +788,7 @@ enum EnvAccess {
                                   slot: "\(slotKind).\(key)",
                                   provenance: "alias")
                         }
-                        for m in matches("(?<![\\w$.])\(esc)\\s*(?:\\?\\.)?\\.\\s*(cookies|custom)\\s*\\[\\s*§(\\d+)§")
+                        for m in matches("(?<![\\w$.])\(esc)\\s*(?:\\?\\.|\\.)\\s*(cookies|custom)\\s*(?:\\?\\.)?\\[\\s*§(\\d+)§")
                         where !isWrite(m) {
                             let slotKind = ns.substring(with: m.range(at: 1))
                             guard let first = literal(m.range(at: 2))
@@ -759,11 +801,11 @@ enum EnvAccess {
                                       provenance: "alias")
                             }
                         }
-                        if !matches("(?<![\\w$.])\(esc)\\s*(?:\\?\\.)?\\.\\s*(?:cookies|custom)\\s*\\[\\s*(?!§)[^\\s\\]]").isEmpty {
+                        if !matches("(?<![\\w$.])\(esc)\\s*(?:\\?\\.|\\.)\\s*(?:cookies|custom)\\s*(?:\\?\\.)?\\[\\s*(?!§)[^\\s\\]]").isEmpty {
                             dynamic = true
                         }
                     } else {
-                        for m in matches("(?<![\\w$.])\(esc)\\s*(?:\\?\\.)?\\.\\s*([A-Za-z_$][\\w$]*)")
+                        for m in matches("(?<![\\w$.])\(esc)\\s*(?:\\?\\.|\\.)\\s*([A-Za-z_$][\\w$]*)")
                         where !isWrite(m) {
                             let key = ns.substring(with: m.range(at: 1))
                             merge(&reqs, key: key,
@@ -791,8 +833,8 @@ enum EnvAccess {
             // ENV.get("x") / cfg("x")：明确按名读 env（宿主 shim / drpy 形态）；
             // obj.cfg / mycfg / function cfg 定义不算
             for (pattern, prov) in [
-                (#"(?<![\w$.])(?:globalThis\s*\.\s*)?ENV\s*\.\s*get\s*\(\s*§(\d+)§"#, "ENV.get"),
-                (#"(?<!function )(?<![\w$.])cfg\s*\(\s*§(\d+)§"#, "cfg"),
+                (#"(?<![\w$.])(?:globalThis\s*\.\s*)?ENV\s*(?:\?\.|\.)\s*get\s*(?:\?\.)?\(\s*§(\d+)§"#, "ENV.get"),
+                (#"(?<!function )(?<![\w$.])cfg\s*(?:\?\.)?\(\s*§(\d+)§"#, "cfg"),
             ] {
                 if shadowed.contains(prov == "cfg" ? "cfg" : "ENV") {
                     continue
@@ -811,21 +853,21 @@ enum EnvAccess {
             // custom[k]、$env[k]、整对象外传（Object.values/展开/return）。
             // 别名赋值 RHS 与解构 RHS 不是整对象外传，不误判动态。
             if !shadowed.contains("ENV"),
-               !matches(#"(?<![\w$.])ENV\s*\.\s*get\s*\(\s*(?!§)[^\s)]"#).isEmpty {
+               !matches(#"(?<![\w$.])ENV\s*(?:\?\.|\.)\s*get\s*(?:\?\.)?\(\s*(?!§)[^\s)]"#).isEmpty {
                 dynamic = true
             }
             if !shadowed.contains("cfg"),
-               !matches(#"(?<![\w$.])cfg\s*\(\s*(?!§)[^\s)]"#).isEmpty {
+               !matches(#"(?<![\w$.])cfg\s*(?:\?\.)?\(\s*(?!§)[^\s)]"#).isEmpty {
                 dynamic = true
             }
             if !shadowed.contains("$env") {
-                if !matches(#"\$env\s*(?:\?\.)?\.\s*(?:cookies|custom)\s*\[\s*(?!§)[^\s\]]"#).isEmpty {
+                if !matches(#"\$env\s*(?:\?\.|\.)\s*(?:cookies|custom)\s*(?:\?\.)?\[\s*(?!§)[^\s\]]"#).isEmpty {
                     dynamic = true
                 }
-                if !matches(#"(?<![\w$])\$env\s*\[\s*(?!§)[^\s\]]"#).isEmpty {
+                if !matches(#"(?<![\w$])\$env\s*(?:\?\.)?\[\s*(?!§)[^\s\]]"#).isEmpty {
                     dynamic = true
                 }
-                for m in matches(#"\$env\s*(?:\?\.)?\.\s*(?:cookies|custom)(?!\s*(?:\.|\[|\?\.))"#) {
+                for m in matches(#"\$env\s*(?:\?\.|\.)\s*(?:cookies|custom)(?!\s*(?:\.|\[|\?\.))"#) {
                     let lookBack = ns.substring(
                         with: NSRange(location: max(0, m.range.location - 48),
                                       length: min(48, m.range.location)))
@@ -839,7 +881,7 @@ enum EnvAccess {
             }
             for slotKind in ["cookies", "custom"]
             where !shadowed.contains(slotKind) {
-                if !matches("(?<![\\w$.])\(slotKind)\\s*\\[\\s*(?!§)[^\\s\\]]").isEmpty {
+                if !matches("(?<![\\w$.])\(slotKind)\\s*(?:\\?\\.)?\\[\\s*(?!§)[^\\s\\]]").isEmpty {
                     dynamic = true
                 }
             }

@@ -116,15 +116,23 @@ final class HistoryStore: ObservableObject {
         }
         return nil
     }
-    /// 续播种子只认 progressKey 精确命中，前缀候选秒数不许种子到别的集
+    /// 续播种子只认 progressKey 精确命中（同片同集）：exact 对不上
+    /// （旧 key 形态/剧级 key/无 key）一律回 0，绝不前缀兜底——
+    /// 前缀候选是别的集（取集序最大）甚至别的片的秒数，种子过去
+    /// 就串集。force/resumeKey 定位与起播不依赖秒数，带 0 进详情
+    /// 仍定位原集强制起播，播放器按本集 key 自读落盘进度；
+    /// 关「记住进度」时 exact 命中的秒数仍经 force 通道带入不被吞。
+    /// 首页继续观看与历史记录的猫源/Emby/模块详情共用此一机制。
     func exactProgressSeconds(_ e: HistoryEntry) -> Int {
         guard let k = e.progressKey,
               let dict = UserDefaults.standard.dictionary(forKey: SettingsKey.progress)
-                as? [String: Int] else { return 0 }
-        if let exact = dict[k], exact > 0 { return exact }
-        // exact对不上旧key形态时用前缀兜底秒数，不许带0进详情续播失效
-        return progressSeconds(e) ?? 0
+                as? [String: Int],
+              let exact = dict[k], exact > 0 else { return 0 }
+        return exact
     }
+    /// 仅供继续观看卡显示「看到 mm:ss」/进度条：旧记录剧级 key
+    /// 前缀兜底取集序最大一条。显示可兜底，续播种子不许用它
+    /// （见 exactProgressSeconds），两条路不许再合并。
     func progressSeconds(_ e: HistoryEntry) -> Int? {
         guard let dict = UserDefaults.standard.dictionary(forKey: SettingsKey.progress) as? [String: Int]
         else { return nil }

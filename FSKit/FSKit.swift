@@ -189,8 +189,6 @@ private struct FSPlayerTrialView: View {
     @State private var pos: Double = 0
     @State private var dur: Double = 0
     @State private var showControls = true
-    // 控件显隐广播来源（本实例唯一，接收方按此隔离）
-    @State private var controlsSource = UUID()
     @State private var panel: String? = nil
     // 设置面板：竖屏底部弹屏（sheet 盖详情下半屏，照映匣）、横屏右侧栏
     @State private var showSettingsSheet = false
@@ -315,9 +313,6 @@ private struct FSPlayerTrialView: View {
                 }
             }
             .animation(FSTheme.Motion.base, value: showControls)
-            .onChange(of: showControls) { _, v in
-                PlayerPrefs.postControlsVisible(source: controlsSource, visible: v)
-            }
             .animation(FSTheme.Motion.drawer, value: panel)
             .animation(FSTheme.Motion.fast, value: seekHintText)
             .ignoresSafeArea(edges: inline ? [] : .all)
@@ -408,7 +403,6 @@ private struct FSPlayerTrialView: View {
             }
         }
         .onAppear {
-            PlayerPrefs.postControlsVisible(source: controlsSource, visible: showControls)
             if entryBrightness == nil { entryBrightness = UIScreen.main.brightness }; if didApplyStartMute { PlayerPrefs.touchStartMute(owner: muteOwner) } }
         .onChange(of: inline) { nowInline in
             if nowInline && wantsPlayback && !closedExplicitly {
@@ -416,7 +410,6 @@ private struct FSPlayerTrialView: View {
             }
         }
         .onDisappear {
-            PlayerPrefs.postControlsVisible(source: controlsSource, visible: true)
             if didApplyStartMute, holder.player?.isPictureInPictureActive != true {
                 let muted = isMuted, saved = savedVolume
                 PlayerPrefs.releaseStartMute(owner: muteOwner, muted: muted,
@@ -694,7 +687,7 @@ private struct FSPlayerTrialView: View {
 
     private var topBar: some View {
         GeometryReader { geo in
-            HStack(spacing: 12) /*右上两钮收窄统一间距防误触*/  {
+            HStack(spacing: 8) /*右上两钮间距12收窄到8，44热区不重叠防误触*/  {
                 // 内嵌详情已有悬浮返回常显，这里再放会双钮重叠，只留悬浮那个
                 if !inline {
                     glassButton("chevron.left") { close() }
@@ -717,7 +710,7 @@ private struct FSPlayerTrialView: View {
                         .foregroundStyle(.white).lineLimit(1).fixedSize()
                 }
                 // 全详情页统一（原生/Aether/FS）：弹幕左投屏右、小尺寸、
-                // offset-26 进黑顶带（三钮28视觉44热区中心同52pt，坐标见 RexOverlay）
+                // offset-17 进黑顶带（三钮28视觉44热区中心同61pt，坐标见 RexOverlay）
                 if (onOpenDanmakuPanel != nil || onToggleDanmaku != nil),
                    PlayerPrefs.buttonVisible("danmaku") {
                     Button {
@@ -731,7 +724,7 @@ private struct FSPlayerTrialView: View {
                             .contentShape(Rectangle())
                     }
                     .accessibilityLabel("弹幕")
-                    .offset(y: -20) /*真下移6pt与返回中心58平齐*/
+                    .offset(y: -17) /*再下移3pt与返回中心61平齐*/
                 }
                 if PlayerPrefs.buttonVisible("airplay") {
                 Button {
@@ -748,7 +741,7 @@ private struct FSPlayerTrialView: View {
                         .contentShape(Rectangle())
                 }
                 .accessibilityLabel("AirPlay 投屏（切原生）")
-                .offset(y: -20) /*真下移6pt与返回中心58平齐*/
+                .offset(y: -17) /*再下移3pt与返回中心61平齐*/
                 }
             // 设置只留底栏 … 一个入口，顶栏齿轮已撤（重复）
             }

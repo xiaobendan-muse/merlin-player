@@ -115,13 +115,15 @@ struct JSModule: Codable, Identifiable, Hashable {
     // 落盘的请求槽；envGrants=已授权 canonical 键（nil=存量未建账，load 时
     // 迁移为现请求+30 天期限，不再无期限全放行；迁移前注入 fail-closed）；
     // envDenied=用户明确撤销的键，永不注入。envGrantsExpireAt 只管存量迁移
-    // 账，用户在环境页亲自点选即清期限。envGrantOrigin=授权绑定的来源指纹
+    // 账；envGrantsConfirmed=用户在环境页逐键亲自确认过的键，存量期限到后
+    // 只剩确认键继续注入（点选一键不连带确认整账）。envGrantOrigin=来源指纹
     // （订阅直链|模块直链），换源重导指纹变即 grants 清空待重新点选。
     // 更新扩出的新键不在 grants 内即待授权，环境变量页点选放行，不弹窗。
     var envRequestedPaths: [String]?
     var envGrants: [String]?
     var envDenied: [String]?
     var envGrantsExpireAt: Date?
+    var envGrantsConfirmed: [String]?
     var envGrantOrigin: String?
     // 媒体库移出/移回凭据（0.3.113）：detach 时记原订阅，移回只许回原属；
     // manuallyAttached=无凭据存量手动移入，订阅更新同步删除时只解除归属

@@ -297,22 +297,6 @@ enum PlayerPrefs {
             return scores.indices.max { scores[$0] < scores[$1] } ?? 0
         }
     }
-    // 控件显隐通知来源隔离：三内核各带本实例 UUID 广播，接收方只认
-    // 自己那份来源；无来源的旧式广播一律忽略，防别的播放窗/内核
-    // 显隐串到本页返回钮。本文件编进三 target，通知只带字符串跨 framework。
-    static let controlsVisibleName = Notification.Name("MerlinControlsVisible")
-    static func postControlsVisible(source: UUID, visible: Bool) {
-        NotificationCenter.default.post(
-            name: controlsVisibleName, object: visible,
-            userInfo: ["source": source.uuidString, "visible": visible])
-    }
-    static func controlsVisible(from note: Notification, source: UUID?) -> Bool? {
-        guard let source,
-              let src = note.userInfo?["source"] as? String,
-              src == source.uuidString,
-              let visible = note.userInfo?["visible"] as? Bool else { return nil }
-        return visible
-    }
     // 按钮显隐：藏按钮≠禁用功能，设置面板里仍有入口；默认全显不回归
     static func buttonVisible(_ name: String) -> Bool {
         UserDefaults.standard.object(forKey: "settings.button." + name) as? Bool ?? true
