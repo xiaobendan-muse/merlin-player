@@ -213,6 +213,8 @@ struct AetherTrialView: View {
     var externalSubtitles: [AetherExternalSubtitle] = []
     var isFavorite: Bool? = nil
     var onToggleFavorite: (() -> Void)? = nil
+    // 详情悬浮返回跟控件显隐来源（详情持有下传）：显隐变化广播，nil 不广播
+    var controlsSource: UUID? = nil
     @State private var didStart = false
     @State private var didEnd = false
     @State private var didSkipOutro = false
@@ -634,6 +636,9 @@ struct AetherTrialView: View {
             }
         }
         .animation(AetherTheme.Motion.base, value: showControls)
+        .onChange(of: showControls) { _, v in
+            PlayerPrefs.postControlsVisible(source: controlsSource, visible: v)
+        }
         .animation(AetherTheme.Motion.drawer, value: panel)
         .animation(AetherTheme.Motion.fast, value: seekHintText)
         .ignoresSafeArea(edges: inline ? [] : .all)
@@ -691,6 +696,7 @@ struct AetherTrialView: View {
             Self.lastEpisodeIdentity = episodeIdentity
         }
         .onAppear {
+            PlayerPrefs.postControlsVisible(source: controlsSource, visible: showControls)
             if entryBrightness == nil { entryBrightness = UIScreen.main.brightness }; if didApplyStartMute { PlayerPrefs.touchStartMute(owner: muteOwner) } }
         .onChange(of: inline) { nowInline in
             if nowInline && wantsPlayback && !closedExplicitly {
@@ -698,6 +704,8 @@ struct AetherTrialView: View {
             }
         }
         .onDisappear {
+            // 退场/切核恢复返回常显，详情海报态不许停在藏返回
+            PlayerPrefs.postControlsVisible(source: controlsSource, visible: true)
             // 静音交接：切内核新视图 claim 后旧视图不恢复；真退场延迟恢复，
             // 用户已改音量不覆盖。PiP 活跃不恢复（小窗续播保持静音态）。
             if didApplyStartMute,
@@ -997,7 +1005,7 @@ struct AetherTrialView: View {
     private var topBar: some View {
         GeometryReader { geo in
         HStack(spacing: 8) /*右上两钮间距12收窄到8，44热区不重叠防误触*/  {
-            // 内嵌详情已有悬浮返回常显，这里再放会双钮重叠，只留悬浮那个
+            // 内嵌详情悬浮返回跟控件显隐（controlsSource 广播），这里再放会双钮重叠，只留悬浮那个
             if !inline {
                 glassButton("chevron.left") { close() }
                     .accessibilityLabel("关闭")
@@ -2111,7 +2119,8 @@ public func stopAetherPiPSession() {
                                 externalSubtitles: [AetherExternalSubtitle] = [],
                                 onKernel: ((String) -> Void)? = nil, onAutoFailure: (() -> Void)? = nil, onTime: ((Double) -> Void)? = nil, onPlayingChange: ((Bool) -> Void)? = nil, onVideoSize: ((CGSize) -> Void)? = nil, startAt: Double = 0,
                                 onMarkIntro: ((Double) -> Void)? = nil, onMarkOutro: ((Double) -> Void)? = nil, onResetSkip: (() -> Void)? = nil, skipOutro: Double = 0, failedKernels: [String] = [], inline: Bool = false, closeExitsFullscreenOnly: Bool = false,
-                                isFavorite: Bool? = nil, onToggleFavorite: (() -> Void)? = nil) -> AnyView {
+                                isFavorite: Bool? = nil, onToggleFavorite: (() -> Void)? = nil,
+                                controlsSource: UUID? = nil) -> AnyView {
     var v = AetherTrialView(url: url, headers: headers)
     v.onClose = onClose
     v.onFullscreen = onFullscreen
@@ -2146,6 +2155,7 @@ public func stopAetherPiPSession() {
     v.closeExitsFullscreenOnly = closeExitsFullscreenOnly
     v.isFavorite = isFavorite
     v.onToggleFavorite = onToggleFavorite
+    v.controlsSource = controlsSource
     return AnyView(v)
 }
 

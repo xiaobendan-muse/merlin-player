@@ -52,7 +52,8 @@ public struct FSExternalSubtitle {
     closeExitsFullscreenOnly: Bool = false,
     isFavorite: Bool? = nil,
     onToggleFavorite: (() -> Void)? = nil,
-    decryptKey: String? = nil
+    decryptKey: String? = nil,
+    controlsSource: UUID? = nil
 ) -> AnyView {
     var v = FSPlayerTrialView(url: url, headers: headers, title: title, isLive: isLive,
                               startAt: startAt, onClose: onClose, onKernel: onKernel, onTime: onTime,
@@ -70,6 +71,7 @@ public struct FSExternalSubtitle {
     v.onMarkIntro = onMarkIntro; v.onMarkOutro = onMarkOutro; v.onResetSkip = onResetSkip
     v.skipOutro = skipOutro; v.onFailure = onFailure; v.failedKernels = failedKernels; v.inline = inline; v.closeExitsFullscreenOnly = closeExitsFullscreenOnly
     v.isFavorite = isFavorite; v.onToggleFavorite = onToggleFavorite; v.decryptKey = decryptKey
+    v.controlsSource = controlsSource
     return AnyView(v)
 }
 
@@ -179,6 +181,8 @@ private struct FSPlayerTrialView: View {
     var isFavorite: Bool? = nil
     var onToggleFavorite: (() -> Void)? = nil
     var decryptKey: String? = nil
+    // 详情悬浮返回跟控件显隐来源（详情持有下传）：显隐变化广播，nil 不广播
+    var controlsSource: UUID? = nil
 
     @State private var holder = FSPlayerHolder()
     @State private var playing = true
@@ -313,6 +317,9 @@ private struct FSPlayerTrialView: View {
                 }
             }
             .animation(FSTheme.Motion.base, value: showControls)
+            .onChange(of: showControls) { _, v in
+                PlayerPrefs.postControlsVisible(source: controlsSource, visible: v)
+            }
             .animation(FSTheme.Motion.drawer, value: panel)
             .animation(FSTheme.Motion.fast, value: seekHintText)
             .ignoresSafeArea(edges: inline ? [] : .all)
@@ -403,6 +410,7 @@ private struct FSPlayerTrialView: View {
             }
         }
         .onAppear {
+            PlayerPrefs.postControlsVisible(source: controlsSource, visible: showControls)
             if entryBrightness == nil { entryBrightness = UIScreen.main.brightness }; if didApplyStartMute { PlayerPrefs.touchStartMute(owner: muteOwner) } }
         .onChange(of: inline) { nowInline in
             if nowInline && wantsPlayback && !closedExplicitly {
@@ -410,6 +418,8 @@ private struct FSPlayerTrialView: View {
             }
         }
         .onDisappear {
+            // 退场/切核恢复返回常显，详情海报态不许停在藏返回
+            PlayerPrefs.postControlsVisible(source: controlsSource, visible: true)
             if didApplyStartMute, holder.player?.isPictureInPictureActive != true {
                 let muted = isMuted, saved = savedVolume
                 PlayerPrefs.releaseStartMute(owner: muteOwner, muted: muted,
@@ -684,7 +694,7 @@ private struct FSPlayerTrialView: View {
     private var topBar: some View {
         GeometryReader { geo in
             HStack(spacing: 8) /*右上两钮间距12收窄到8，44热区不重叠防误触*/  {
-                // 内嵌详情已有悬浮返回常显，这里再放会双钮重叠，只留悬浮那个
+                // 内嵌详情悬浮返回跟控件显隐（controlsSource 广播），这里再放会双钮重叠，只留悬浮那个
                 if !inline {
                     glassButton("chevron.left") { close() }
                         .accessibilityLabel("关闭")

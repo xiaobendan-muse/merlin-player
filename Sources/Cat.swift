@@ -979,6 +979,8 @@ struct CatDetailView: View {
     @State private var detailLoadedId: String? = nil
     @State private var manualEpisodePick = false
     @State private var playerFullscreen = false
+    // 本页控件显隐来源：下传内嵌播放器三核，悬浮返回只认这份广播
+    @State private var controlsSource = UUID()
     private var effSite: CatSite { activeSite ?? site }
     private var effItemId: String { activeItemId ?? item.vod_id }
     // 详情图优先、空则回列表图：folder 型 detail 合成条目 vod_pic=nil、
@@ -1051,12 +1053,15 @@ struct CatDetailView: View {
         .allowsHitTesting(!playerFullscreen)
                 }
                 catWindow(width: geo.size.width, height: playerHeight, safeTop: safeTop)
-                if !playerFullscreen {
-                    FloatingBackButton(onDark: true) { dismissDetail() } // 黑边常驻不跟控件隐
-                        .padding(.leading, 4)
-                        .padding(.top, 39) /*三钮再下移3pt中心61*/
-                        .zIndex(20)
-                }
+                // 结构常驻保显隐态：全屏只透明不吃触摸（全屏 chrome
+                // 返回是唯一返回），退回小窗不重建、不闪常显
+                FloatingBackButton(onDark: true, followsControls: true,
+                                   controlsSource: controlsSource) { dismissDetail() }
+                    .padding(.leading, 4)
+                    .padding(.top, 39) /*三钮再下移3pt中心61*/
+                    .zIndex(20)
+                    .opacity(playerFullscreen ? 0 : 1)
+                    .allowsHitTesting(!playerFullscreen)
             }
         }
         .background(Theme.bg.ignoresSafeArea())
@@ -1116,7 +1121,8 @@ struct CatDetailView: View {
                                                                   subtitles: [], danmakuURL: .some(nil))
                                      },
                                      inlineEmbedded: true,
-                                     onFullscreenChange: { playerFullscreen = $0 })
+                                     onFullscreenChange: { playerFullscreen = $0 },
+                                     controlsSource: controlsSource)
                     .id("\(ctx.gen)|\(ctx.flag)|\(ctx.ep.2)|" + playURL)
                 } else if resolvingTitle != nil {
                     PlayerLoadingView(stage: "解析地址…", timeout: 10,

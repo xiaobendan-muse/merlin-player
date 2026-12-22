@@ -372,8 +372,14 @@ final class AudioCompanion: ObservableObject {
 // 旧版一律白箭头 ultraThinMaterial，浅色页（订阅详情等）几乎看不见。
 struct FloatingBackButton: View {
     var onDark = false
-    // 黑边常驻定版：不跟播放控件显隐，详情内始终可点返回
+    // 返回跟控件显隐（用户定版不用常驻）：详情内嵌播放时 followsControls
+    // 打开、只认本页 controlsSource 的广播，控件藏返回藏、显返回显；
+    // 非播放页/骨架页不跟随常显。藏时 opacity 0 且不吃触摸，点按穿透
+    // 到播放器唤控件；显时真 44 热区可点（见下 frame）。
+    var followsControls = false
+    var controlsSource: UUID? = nil
     let action: () -> Void
+    @State private var visible = true
     var body: some View {
         Button(action: action) {
             Image(systemName: "chevron.left").font(.system(size: 20, weight: .bold))
@@ -391,6 +397,19 @@ struct FloatingBackButton: View {
         }
         .buttonStyle(PressableButtonStyle())
         .accessibilityLabel("返回")
+        .opacity(followsControls && !visible ? 0 : 1)
+        .allowsHitTesting(!followsControls || visible)
+        .animation(Theme.Motion.base, value: visible)
+        .onChange(of: followsControls) { _, follows in
+            if !follows { visible = true }
+        }
+        .onReceive(NotificationCenter.default.publisher(
+            for: PlayerPrefs.controlsVisibleName)) { note in
+            guard followsControls,
+                  let v = PlayerPrefs.controlsVisible(from: note, source: controlsSource)
+            else { return }
+            visible = v
+        }
     }
 }
 
@@ -1641,6 +1660,8 @@ struct DetailView: View {
     @State private var detailGen = 0
     // 内嵌播放器全屏态：宿主只扩外框，播放器同一实例不重建（进出全屏不重连不归0）
     @State private var playerFullscreen = false
+    // 本页控件显隐来源：下传内嵌播放器三核，悬浮返回只认这份广播
+    @State private var controlsSource = UUID()
     // 无播放源详情（豆瓣发现）：自动匹配其他源同名条目，点开即播
     @State private var matchResults: [(JSModule, [Item])] = []
     @State private var matchLoading = false
@@ -1743,12 +1764,15 @@ struct DetailView: View {
                                           ? max(safeTop - 11, 44) + playerHeight : 0)
                     }
                     .overlay(alignment: .topLeading) {
-                        if !playerFullscreen {
-                            FloatingBackButton(onDark: true) { dismissDetail() } // 黑边常驻不跟控件隐
-                                .padding(.leading, 4)
-                                .padding(.top, 39) /*三钮再下移3pt中心61*/
-                                .zIndex(20)
-                        }
+                        // 结构常驻保显隐态：全屏只透明不吃触摸（全屏 chrome
+                        // 返回是唯一返回），退回小窗不重建、不闪常显
+                        FloatingBackButton(onDark: true, followsControls: true,
+                                           controlsSource: controlsSource) { dismissDetail() }
+                            .padding(.leading, 4)
+                            .padding(.top, 39) /*三钮再下移3pt中心61*/
+                            .zIndex(20)
+                            .opacity(playerFullscreen ? 0 : 1)
+                            .allowsHitTesting(!playerFullscreen)
                     }
                 }
                 .ignoresSafeArea()
@@ -1853,6 +1877,7 @@ struct DetailView: View {
                 PlayerPage(module: matched.module, detail: matched.detail,
                            source: source, episode: episode,
                            sourceItem: matched.item, inlineEmbedded: true,
+                           controlsSource: controlsSource,
                            onFullscreenChange: { playerFullscreen = $0 })
                     .id("matched|" + matched.module.id + "|" + matched.detail.id)
                     .frame(width: containerSize.width,
@@ -1869,6 +1894,7 @@ struct DetailView: View {
                            source: d.sources[sourceIndex],
                            episode: d.sources[sourceIndex].episodes[episodeIndex],
                            sourceItem: item, inlineEmbedded: true,
+                           controlsSource: controlsSource,
                            forceResumeSeconds: (resumeSelection?.0 == sourceIndex
                                && resumeSelection?.1 == episodeIndex) ? resumeSeconds : 0,
                            onFullscreenChange: { playerFullscreen = $0 })
@@ -2653,10 +2679,13 @@ struct PlayerPage: View {
     var sourceItem: Item? = nil
     // 全屏态上报宿主（详情页）：同一播放器原地扩满，宿主只改外框高度不重建
     var onFullscreenChange: ((Bool) -> Void)? = nil
+    // 详情悬浮返回跟控件显隐的来源：详情持有、下传三核广播；独立页 nil 不广播
+    var controlsSource: UUID? = nil
     // 继续观看强制续播秒数：不受「记住进度」门控，只对带入集生效
     var forceResumeSeconds: Int = 0
     init(module: JSModule, detail: DetailResult, source: DetailResult.Source,
          episode: DetailResult.Episode, sourceItem: Item? = nil, inlineEmbedded: Bool = false,
+         controlsSource: UUID? = nil,
          forceResumeSeconds: Int = 0,
          onFullscreenChange: ((Bool) -> Void)? = nil) {
         self.module = module; self.detail = detail
@@ -2664,6 +2693,7 @@ struct PlayerPage: View {
         _source = State(initialValue: source)
         _episode = State(initialValue: episode)
         self.sourceItem = sourceItem; self.inlineEmbedded = inlineEmbedded
+        self.controlsSource = controlsSource
         self.forceResumeSeconds = forceResumeSeconds
         self.onFullscreenChange = onFullscreenChange
     }
@@ -3243,7 +3273,8 @@ struct PlayerPage: View {
                             }, inline: inline,
                             closeExitsFullscreenOnly: inlineEmbedded && showFullscreen,
                             isFavorite: isFavorite, onToggleFavorite: { toggleFavorite() },
-                            decryptKey: resolved?.decryptKey)
+                            decryptKey: resolved?.decryptKey,
+                            controlsSource: controlsSource)
                             .ignoresSafeArea(edges: inline ? [] : .all)
                             .id("fsplayer" + url.absoluteString + episode.id)
                             .onAppear { NativePiPSession.shared.takeover(except: nil) }
@@ -3324,7 +3355,8 @@ struct PlayerPage: View {
                                             skipOutro: isLiveStream ? 0 : Double(UserDefaults.standard.integer(forKey: "skipOutro." + detail.title)),
                                             failedKernels: failedKernelList, inline: inline,
                                             closeExitsFullscreenOnly: inlineEmbedded && showFullscreen,
-                                            isFavorite: isFavorite, onToggleFavorite: { toggleFavorite() })
+                                            isFavorite: isFavorite, onToggleFavorite: { toggleFavorite() },
+                                            controlsSource: controlsSource)
                             .ignoresSafeArea(edges: inline ? [] : .all)
                             .id("aether" + url.absoluteString + kernel + episode.id)
                             // Aether 页接管：停旧 Native 小窗，防跨内核双播
@@ -3389,6 +3421,7 @@ struct PlayerPage: View {
                                       onFullscreenTap: { togglePlayerFullscreen() }, inline: inline,
                                       closeExitsFullscreenOnly: inlineEmbedded && showFullscreen,
                                       onCloseTap: { closePlayerPage() },
+                                      controlsSource: controlsSource,
                                       isFavorite: isFavorite, onToggleFavorite: { toggleFavorite() })
                         .ignoresSafeArea(edges: inline ? [] : .all)
                         .id("fs" + url.absoluteString + kernel + episode.id)

@@ -1553,6 +1553,8 @@ struct TMDBDetailView: View {
         source: DetailResult.Source, episode: DetailResult.Episode, item: Item)? = nil
     @State private var inlineEmbyPlayback: (server: EmbyServer, item: EmbyItem)? = nil
     @State private var playerFullscreen = false
+    // 本页控件显隐来源：下传内嵌播放器三核，悬浮返回只认这份广播
+    @State private var controlsSource = UUID()
     @State private var didAutoPlay = false
     // Emby 匹配单独记完成态：自动播等模块+Emby 两路都完成/选定，
     // 不在首个匹配到时抢跑（后面可能有更高画质/Emby 直达）
@@ -1791,12 +1793,15 @@ struct TMDBDetailView: View {
                 Color.black.frame(height: playerFullscreen ? 0 : max(safeTop - 11, 44) + playerHeight)
             }
             .overlay(alignment: .topLeading) {
-                if !playerFullscreen {
-                    FloatingBackButton(onDark: true) { dismissDetail() } // 黑边常驻不跟控件隐
-                        .padding(.leading, 4)
-                        .padding(.top, 39) /*三钮再下移3pt中心61*/
-                        .zIndex(20)
-                }
+                // 结构常驻保显隐态：全屏只透明不吃触摸（全屏 chrome
+                // 返回是唯一返回），退回小窗不重建、不闪常显
+                FloatingBackButton(onDark: true, followsControls: true,
+                                   controlsSource: controlsSource) { dismissDetail() }
+                    .padding(.leading, 4)
+                    .padding(.top, 39) /*三钮再下移3pt中心61*/
+                    .zIndex(20)
+                    .opacity(playerFullscreen ? 0 : 1)
+                    .allowsHitTesting(!playerFullscreen)
             }
         }
         .background(Theme.bg.ignoresSafeArea())
@@ -1834,6 +1839,7 @@ struct TMDBDetailView: View {
         if let play = inlineModulePlayback {
             PlayerPage(module: play.module, detail: play.detail, source: play.source,
                        episode: play.episode, sourceItem: play.item, inlineEmbedded: true,
+                       controlsSource: controlsSource,
                        onFullscreenChange: { playerFullscreen = $0 })
                 .id("tmdb|" + play.module.id + "|" + play.detail.id + "|" + play.source.id + "|" + play.episode.id)
                 // 不 clipped：顶栏投屏/弹幕 offset 进黑顶带与返回平齐，裁了看不见点不到
@@ -1843,6 +1849,7 @@ struct TMDBDetailView: View {
                                focusSeason: selectedSeason,
                                focusEpisode: selectedEpisode?.episode_number,
                                inlineEmbedded: true,
+                               controlsSource: controlsSource,
                                onFullscreenChange: { playerFullscreen = $0 })
                 .id("tmdb-emby|" + em.server.id + "|" + em.item.Id + "|\(selectedSeason)|\(selectedEpisode?.episode_number ?? 0)")
                 // 不 clipped：顶栏投屏/弹幕 offset 进黑顶带与返回平齐，裁了看不见点不到
@@ -3692,6 +3699,7 @@ struct EmbyDirectPlayView: View {
     var focusSeason: Int? = nil
     var focusEpisode: Int? = nil
     var inlineEmbedded = false
+    var controlsSource: UUID? = nil
     var onFullscreenChange: ((Bool) -> Void)? = nil
     @State private var episodes: [EmbyItem] = []
     @State private var loaded = false
@@ -3731,6 +3739,7 @@ struct EmbyDirectPlayView: View {
                                  } : nil,
                                                                   inlineEmbedded: inlineEmbedded,
                                  onFullscreenChange: onFullscreenChange,
+                                 controlsSource: controlsSource,
 resolveInitialURL: { try await client.playbackURL(itemId: ep.Id) })
             } else {
                 ZStack {
@@ -3781,6 +3790,8 @@ struct EmbyDetailView: View {
     @State private var favoriteOverride: Bool? = nil
     @State private var inlinePlay = false
     @State private var playerFullscreen = false
+    // 本页控件显隐来源：下传内嵌播放器三核，悬浮返回只认这份广播
+    @State private var controlsSource = UUID()
     @State private var selectedVariantId: String? = nil
     @ObservedObject private var watchlist = WatchlistStore.shared
     private var client: EmbyClient { EmbyClient(server: server) }
@@ -4012,12 +4023,15 @@ struct EmbyDetailView: View {
                 Color.black.frame(height: playerFullscreen ? 0 : max(safeTop - 11, 44) + playerHeight)
             }
             .overlay(alignment: .topLeading) {
-                if !playerFullscreen {
-                    FloatingBackButton(onDark: true) { dismissDetail() } // 黑边常驻不跟控件隐
-                        .padding(.leading, 4)
-                        .padding(.top, 39) /*三钮再下移3pt中心61*/
-                        .zIndex(20)
-                }
+                // 结构常驻保显隐态：全屏只透明不吃触摸（全屏 chrome
+                // 返回是唯一返回），退回小窗不重建、不闪常显
+                FloatingBackButton(onDark: true, followsControls: true,
+                                   controlsSource: controlsSource) { dismissDetail() }
+                    .padding(.leading, 4)
+                    .padding(.top, 39) /*三钮再下移3pt中心61*/
+                    .zIndex(20)
+                    .opacity(playerFullscreen ? 0 : 1)
+                    .allowsHitTesting(!playerFullscreen)
             }
         }
         .background(Theme.bg.ignoresSafeArea())
@@ -4141,6 +4155,7 @@ struct EmbyDetailView: View {
                              },
                                                           inlineEmbedded: true,
                              onFullscreenChange: { playerFullscreen = $0 },
+                             controlsSource: controlsSource,
 resolveInitialURL: { try await client.playbackURL(itemId: ep.Id, mediaSourceId: mediaSourceId) })
         } else {
             DirectPlayerPage(title: item.Name, urlString: client.streamURL(itemId: item.Id), headers: client.playbackHeaders, startKernel: "fsplayer", progressKey: "emby|\(server.id)|\(item.Id)",
@@ -4150,6 +4165,7 @@ resolveInitialURL: { try await client.playbackURL(itemId: ep.Id, mediaSourceId: 
                              historyItemId: item.Id, historyItemRef: .string(item.type ?? "Movie"),
                                                           inlineEmbedded: true,
                              onFullscreenChange: { playerFullscreen = $0 },
+                             controlsSource: controlsSource,
 resolveInitialURL: { try await client.playbackURL(itemId: item.Id, mediaSourceId: mediaSourceId) })
         }
     }
@@ -4264,6 +4280,8 @@ struct DirectPlayerPage: View {
     // 全屏原地扩满不跳页）；独立播放页常显返回钮，不靠控制层显隐
     var inlineEmbedded = false
     var onFullscreenChange: ((Bool) -> Void)? = nil
+    // 详情悬浮返回跟控件显隐来源（详情持有下传三核）；独立页 nil 不广播
+    var controlsSource: UUID? = nil
     @State private var showFullscreen = false
     @State private var didStartFullscreen = false
     private var inlineWindow: Bool { inlineEmbedded && !showFullscreen }
@@ -4544,7 +4562,8 @@ struct DirectPlayerPage: View {
                                 advanceDirectAfterFailure()
                             } else { kernel = "avplayer" }
                         }, inline: inlineWindow, closeExitsFullscreenOnly: inlineEmbedded && showFullscreen,
-                        isFavorite: isFavorite, onToggleFavorite: { toggleFavorite() })
+                        isFavorite: isFavorite, onToggleFavorite: { toggleFavorite() },
+                        controlsSource: controlsSource)
                         .id(activeURL + "|fsplayer|\(curEp)")
                         .onAppear { NativePiPSession.shared.takeover(except: nil) }
                         .ignoresSafeArea(edges: inlineWindow ? [] : .all)
@@ -4605,7 +4624,8 @@ struct DirectPlayerPage: View {
                             UserDefaults.standard.removeObject(forKey: "skipOutro." + show)
                         }, skipOutro: isLive ? 0 : Double(UserDefaults.standard.integer(forKey: "skipOutro." + showName)),
                         failedKernels: failedKernelList, inline: inlineWindow, closeExitsFullscreenOnly: inlineEmbedded && showFullscreen,
-                        isFavorite: isFavorite, onToggleFavorite: { toggleFavorite() })
+                        isFavorite: isFavorite, onToggleFavorite: { toggleFavorite() },
+                        controlsSource: controlsSource)
                         .id(activeURL + "|aether|" + (kernel ?? effectiveStartKernel) + "|\(curEp)")
                         // Aether 页接管：停旧 Native 小窗，防跨内核双播
                         .onAppear { NativePiPSession.shared.takeover(except: nil) }
@@ -4655,6 +4675,7 @@ struct DirectPlayerPage: View {
                                  onFullscreenTap: { toggleDirectFullscreen() }, inline: inlineWindow,
                                  closeExitsFullscreenOnly: inlineEmbedded && showFullscreen,
                                  onCloseTap: { closeDirectPlayer() },
+                                 controlsSource: controlsSource,
                                  isFavorite: isFavorite, onToggleFavorite: { toggleFavorite() })
                     .id(activeURL + (kernel ?? effectiveStartKernel) + "|\(curEp)")
                     .ignoresSafeArea(edges: inlineWindow ? [] : .all)
@@ -5141,6 +5162,8 @@ struct MerlinPlayerView: View {
     // 全屏返回箭头专用回调（回详情），与切屏 onFullscreenTap 分开，
     // 旧版共用导致 Direct 原生点箭头只旋转不回详情
     var onCloseTap: (() -> Void)? = nil
+    // 详情悬浮返回跟控件显隐来源（详情持有下传）：显隐变化广播，nil 不广播
+    var controlsSource: UUID? = nil
     // 全屏喜欢钮：宿主下传收藏态+切换（同步详情收藏），无身份传 nil 不显钮
     var isFavorite: Bool? = nil
     var onToggleFavorite: (() -> Void)? = nil
@@ -5438,6 +5461,9 @@ struct MerlinPlayerView: View {
             }
         }
         .animation(Theme.Motion.base, value: showControls)
+        .onChange(of: showControls) { _, v in
+            PlayerPrefs.postControlsVisible(source: controlsSource, visible: v)
+        }
         .animation(Theme.Motion.drawer, value: panel)
         .sheet(isPresented: $showSettingsSheet, onDismiss: { scheduleHide() }) {
             settingsPanel
@@ -5455,6 +5481,7 @@ struct MerlinPlayerView: View {
             else if !coordinator.isPaused { onPlayingChange?(true) }
         }
         .onAppear {
+            PlayerPrefs.postControlsVisible(source: controlsSource, visible: showControls)
             scheduleHide()
             coordinator.rate = Float({ () -> Double in
                 if let legacy = UserDefaults.standard.object(forKey: "aether.rate") as? Double {
@@ -5583,6 +5610,8 @@ struct MerlinPlayerView: View {
             }
         }
         .onDisappear {
+            // 退场/切核恢复返回常显，详情海报态不许停在藏返回
+            PlayerPrefs.postControlsVisible(source: controlsSource, visible: true)
             endLongPress()
             skipTask?.cancel(); skipTask = nil
             hideTask?.cancel(); hideTask = nil

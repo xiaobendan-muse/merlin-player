@@ -119,7 +119,7 @@ struct RexOverlay: View {
     private var topBar: some View {
         GeometryReader { geo in
             HStack(spacing: 8) /*右上两钮间距12收窄到8，44热区不重叠防误触*/  {
-                // 内嵌详情已有悬浮返回钮常显，这里再放一个会双箭头重叠，只留悬浮那个
+                // 内嵌详情悬浮返回跟控件显隐（controlsSource 广播），这里再放一个会双箭头重叠，只留悬浮那个
                 if !inline {
                     glassButton("chevron.left") { onClose() }
                         .accessibilityLabel("关闭")
