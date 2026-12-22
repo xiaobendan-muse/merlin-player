@@ -603,6 +603,15 @@ struct LibraryView: View {
 
     private var validIds: [String] { return entries.map { $0.id } }
 
+    // 豆瓣发现并入资料库瓷砖，不在「模块」网格平铺（2026-12-22 定）：
+    // 首页胶囊仍是主入口，点播源里只留资料库瓷砖一份，不藏功能。
+    private var doubanEntry: LibraryEntry? {
+        entries.first { $0.module?.id == "lab.douban-discover" }
+    }
+    private var visibleLooseCount: Int {
+        store.looseModules.filter { $0.id != "lab.douban-discover" }.count
+    }
+
     private var searchQuery: String {
         return searchText.trimmingCharacters(in: .whitespacesAndNewlines)
     }
@@ -889,7 +898,7 @@ struct LibraryView: View {
                 sectionHeader("猫源", count: catEntries.count)
                 entryList(catEntries, emptyText: "")
             }
-            sectionHeader("模块", count: store.looseModules.count)
+            sectionHeader("模块", count: visibleLooseCount)
             if entries.isEmpty {
                 Text("暂无点播源，点右上角 + 添加订阅")
                     .font(.subheadline).foregroundStyle(.secondary)
@@ -903,7 +912,7 @@ struct LibraryView: View {
                     .font(.subheadline).foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity).padding(.top, 40)
             } else {
-                subscriptionCards(store.subscriptions.filter { $0.enabled })
+                subscriptionCards(store.subscriptions.filter { $0.enabled }, browse: true)
             }
         case .cat:
             entryList(entries.filter { if case .cat = $0.payload { return true }; return false },
@@ -913,13 +922,15 @@ struct LibraryView: View {
                       emptyText: "暂无 Emby 服务器，点右上角 + 添加 Emby")
         case .disabled:
             let offSubs = store.subscriptions.filter { !$0.enabled }
-            let offModules = store.looseModules.filter { !$0.isEnabled }
+            let offModules = store.looseModules.filter {
+                !$0.isEnabled && $0.id != "lab.douban-discover"
+            }
             if offSubs.isEmpty && offModules.isEmpty {
                 Text("没有已关闭的订阅或模块")
                     .font(.subheadline).foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity).padding(.top, 40)
             } else {
-                subscriptionCards(offSubs)
+                subscriptionCards(offSubs, browse: true)
                 entryList(offModules.map { LibraryEntry(payload: .module($0)) }, emptyText: "")
             }
         }
@@ -935,7 +946,10 @@ struct LibraryView: View {
 
     // 映匣式订阅分区：分区头「订阅 N」+ 右侧全部更新/添加/选择，逐条成卡。
     // 全部更新跳过已关闭（ModuleStore.updateAllSubscriptions 已按 enabled 过滤）。
-    private func subscriptionCards(_ records: [SubscriptionRecord]) -> some View {
+    // browse=true（点「浏览/全部」进来）：照映匣订阅浏览，逐条竖排全卡；
+    // 全部页货架仍横排小卡。选择态两边都竖排带勾选。
+    private func subscriptionCards(_ records: [SubscriptionRecord],
+                                   browse: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 14) {
                 Text("订阅")
@@ -996,7 +1010,7 @@ struct LibraryView: View {
                 }
                 .font(.subheadline)
             }
-            if selectingSubs {
+            if selectingSubs || browse {
             ForEach(records) { record in
                 HStack(spacing: 10) {
                     if selectingSubs {
@@ -1155,6 +1169,21 @@ struct LibraryView: View {
                     }
                     .buttonStyle(PressableButtonStyle())
                 }
+                if let doubanEntry {
+                    Button { navEntry = doubanEntry } label: {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Image(systemName: "star.fill").font(.title2)
+                                .foregroundStyle(Theme.accent)
+                            Text("豆瓣发现").font(.headline).foregroundStyle(.primary)
+                            Text(doubanEntry.module.map { "v\($0.version)" } ?? "")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(14)
+                        .background(Theme.card, in: RoundedRectangle(cornerRadius: 16))
+                    }
+                    .buttonStyle(PressableButtonStyle())
+                }
             }
         }
     }
@@ -1204,8 +1233,10 @@ struct LibraryView: View {
     }
 
     private var visibleTokens: [String] {
-        if editing { return layout.order }
         return layout.order.filter { token in
+            // 豆瓣发现并资料库瓷砖，模块网格（含整理态）不平铺
+            if token == "hamo:lab.douban-discover" { return false }
+            if editing { return true }
             guard let entry = entriesById[token] else { return true }
             // Emby/猫源在全部页有各自分区，不再混进模块网格
             if case .emby = entry.payload { return false }
@@ -1244,8 +1275,9 @@ struct LibraryView: View {
             $0.name.localizedCaseInsensitiveContains(query)
         }
         let matchedEntries = entries.filter {
-            $0.title.localizedCaseInsensitiveContains(query) ||
-                $0.subtitle.localizedCaseInsensitiveContains(query)
+            $0.module?.id != "lab.douban-discover" &&
+            ($0.title.localizedCaseInsensitiveContains(query) ||
+                $0.subtitle.localizedCaseInsensitiveContains(query))
         }
         if matchedFolders.isEmpty && matchedEntries.isEmpty {
             Text("没有找到「\(query)」")

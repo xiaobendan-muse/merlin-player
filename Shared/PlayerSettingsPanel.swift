@@ -541,9 +541,7 @@ struct PlayerSettingsPanel<Subpage: View>: View {
                     actions.toggleInfo()
                     onClose()
                 }
-                tile(icon: "rotate.right", tint: .mint,
-                     label: state.rotation == 0 ? "旋转画面" : "旋转 \(state.rotation)°",
-                     selected: state.rotation != 0) { actions.rotate() }
+                // 旋转画面已撤出设置面板（2026-12-22 定）：全屏左上保留
             }
             VStack(spacing: 0) {
                 row(icon: "photo.fill", tint: .blue, title: "画面",
@@ -1156,8 +1154,9 @@ struct FullscreenPlayerChrome<AirPlay: View, Progress: View>: View {
                 VStack(spacing: 0) {
                     topRow
                     Spacer().allowsHitTesting(false)
-                    lowerRow
-                    if !isLive { progress() }
+                    // 进度条上面按钮与进度条都下移1毫米≈3pt看效果，底排不动
+                    lowerRow.offset(y: 3)
+                    if !isLive { progress().offset(y: 3) }
                     bottomRow
                 }
             }
@@ -1172,14 +1171,14 @@ struct FullscreenPlayerChrome<AirPlay: View, Progress: View>: View {
                 .lineLimit(1).truncationMode(.middle)
                 .shadow(color: .black.opacity(0.8), radius: 2, y: 1)
                 .frame(maxWidth: max(40, geo.size.width - 32))
-                .offset(y: 30)
+                .offset(y: 33) // 标题随顶栏下移1毫米
             HStack(spacing: PlayerChromeLayout.fullscreenRowSpacing) {
                 iconButton(closeAsBack ? "chevron.left" : "xmark", label: closeAsBack ? "返回" : "关闭", action: onClose)
                 if PlayerPrefs.buttonVisible("airplay") {
                     airPlay().frame(width: 28, height: 28)
                 }
                 if PlayerPrefs.buttonVisible("rotate") {
-                    iconButton("rotate.right",
+                    iconButton("rectangle",
                                label: UIScreen.main.bounds.width > UIScreen.main.bounds.height
                                    ? "切竖屏" : "切横屏",
                                action: onRotate)
@@ -1205,7 +1204,7 @@ struct FullscreenPlayerChrome<AirPlay: View, Progress: View>: View {
                     }
                 }
             }
-            .offset(y: 0) // 全屏上排下移2mm约6pt统一
+            .offset(y: 3) // 全屏顶栏再下移1毫米≈3pt看效果（2026-12-22）
         }
         }
         .frame(height: 72)
