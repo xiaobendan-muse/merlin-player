@@ -46,6 +46,14 @@ enum PictureMode {
     // 渲染缩放：宿主画面层先铺满容器，再按 cover 盒/容器比放大裁切。
     // 只给画面层设超大 frame 在部分内核表面（Metal/FS）会被内部布局钳回，
     // 选 16:9 看着没生效；scaleEffect 是真变换，三内核同口径必生效。
+    // 旋转画面（三核统一）：90/270 时画面层宽高互换再 rotationEffect，
+    // 旋转后包围盒恰回容器尺寸不裁切；填充/比例缩放按互换后的盒算。
+    // 只转画面层，控件/弹幕/手势层不转。引擎无旋转 API 也能真生效，
+    // 因为三核画面层都是宿主 SwiftUI 视图（AVPlayerLayer/Metal/FS view）。
+    static func surfaceSize(container: CGSize, rotation: Int) -> CGSize {
+        rotation % 180 == 0 ? container
+            : CGSize(width: container.height, height: container.width)
+    }
     static func coverScale(container: CGSize, fill: Int, aspect: Int) -> CGSize {
         guard container.width > 0, container.height > 0 else { return CGSize(width: 1, height: 1) }
         let b = box(container: container, fill: fill, aspect: aspect)
@@ -402,9 +410,7 @@ struct PlayerSettingsState {
     var episodeText: String
     var currentEpisodeIndex: Int? = nil // 选集面板打开滚到当前集
     var speedText: String = "1×"    // 倍速行状态：当前倍速
-    var hasNext: Bool
-    var hasPiP: Bool
-    var hasRotate: Bool
+    var rotation: Int = 0           // 旋转画面当前角度 0/90/180/270（三核都有）
     var infoOn: Bool = false  // 视频信息只作用当前屏（会话态，不落盘）
 }
 
@@ -414,10 +420,9 @@ struct PlayerSettingsActions {
     var setTimer: (Int) -> Void     // 0 关 / -1 播完本集 / >0 分钟
     // 宿主弹幕面板入口；nil 时弹幕行进本面板 danmaku 子页（开关）
     var openDanmaku: (() -> Void)? = nil
-    var next: (() -> Void)? = nil
-    var pip: (() -> Void)? = nil
-    var rotate: (() -> Void)? = nil
-    var toggleInfo: (() -> Void)? = nil
+    // 旋转/视频信息瓷砖无条件显示，回调必填：漏接编译期就报错，不留假开关
+    var rotate: () -> Void
+    var toggleInfo: () -> Void
 }
 
 struct PlayerSettingsPanel<Subpage: View>: View {
@@ -533,13 +538,12 @@ struct PlayerSettingsPanel<Subpage: View>: View {
                      selected: state.timerMode != 0) { go("timer") }
                 tile(icon: "info.circle.fill", tint: .blue, label: "视频信息",
                      selected: state.infoOn) {
-                    actions.toggleInfo?()
+                    actions.toggleInfo()
                     onClose()
                 }
-                if state.hasRotate {
-                    tile(icon: "rotate.right", tint: .mint, label: "旋转画面",
-                         selected: false) { actions.rotate?() }
-                }
+                tile(icon: "rotate.right", tint: .mint,
+                     label: state.rotation == 0 ? "旋转画面" : "旋转 \(state.rotation)°",
+                     selected: state.rotation != 0) { actions.rotate() }
             }
             VStack(spacing: 0) {
                 row(icon: "photo.fill", tint: .blue, title: "画面",

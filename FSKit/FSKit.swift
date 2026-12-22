@@ -212,6 +212,7 @@ private struct FSPlayerTrialView: View {
     @State private var rate: Float = 1
     @State private var fillMode = 0
     @State private var aspectMode = 0
+    @State private var videoRotation = 0  // 旋转画面角度，与原生/Aether 同口径
     @State private var failed = false
     @State private var failMsg = ""
     @State private var sawPlaying = false
@@ -479,12 +480,17 @@ private struct FSPlayerTrialView: View {
     }
 
     private func surfaceLayer(width: CGFloat, height: CGFloat) -> some View {
-        FSPlayerSurface(holder: holder, url: url, headers: headers, isLive: isLive, startAt: startAt,
-                        size: CGSize(width: width, height: height), decryptKey: decryptKey)
+        // 旋转画面：90/270 宽高互换再转（同原生/Aether），缩放按互换盒算；
+        // size prop 传互换尺寸，触发 updateUIView 重排重绘防黑屏。
+        let surface = PictureMode.surfaceSize(
+            container: CGSize(width: width, height: height), rotation: videoRotation)
+        return FSPlayerSurface(holder: holder, url: url, headers: headers, isLive: isLive, startAt: startAt,
+                        size: surface, decryptKey: decryptKey)
             .id("\(reloadTick)-\(inline)")
-            .frame(width: width, height: height)
-            .scaleEffect(x: PictureMode.coverScale(container: CGSize(width: width, height: height), fill: fillMode, aspect: aspectMode).width,
-                         y: PictureMode.coverScale(container: CGSize(width: width, height: height), fill: fillMode, aspect: aspectMode).height)
+            .frame(width: surface.width, height: surface.height)
+            .scaleEffect(x: PictureMode.coverScale(container: surface, fill: fillMode, aspect: aspectMode).width,
+                         y: PictureMode.coverScale(container: surface, fill: fillMode, aspect: aspectMode).height)
+            .rotationEffect(.degrees(Double(videoRotation)))
             .position(x: width / 2, y: height / 2)
             .frame(width: width, height: height)
             .clipped()
@@ -1520,9 +1526,7 @@ private struct FSPlayerTrialView: View {
                 episodeText: episodeNames.isEmpty ? "" : "\(currentEpisode + 1) / \(episodeNames.count)",
                 currentEpisodeIndex: episodeNames.isEmpty ? nil : currentEpisode,
                 speedText: String(format: "%g×", rate),
-                hasNext: onNext != nil && !isLive,
-                hasPiP: pipSupported,
-                hasRotate: false, infoOn: infoOverlayOn),
+                rotation: videoRotation, infoOn: infoOverlayOn),
             actions: PlayerSettingsActions(
                 setFillMode: { mode in
                     fillMode = mode
@@ -1538,8 +1542,7 @@ private struct FSPlayerTrialView: View {
                 openDanmaku: onOpenDanmakuPanel.map { open in
                     { showSettingsSheet = false; panel = nil; open() }
                 },
-                next: onNext.map { next in { closePanel(); next() } },
-                pip: { closePanel(); startPiP() },
+                rotate: { videoRotation = (videoRotation + 90) % 360 },
                 toggleInfo: { infoOverlayOn.toggle() }),
             page: $settingsPage,
             onClose: { closePanel() }

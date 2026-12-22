@@ -224,6 +224,7 @@ struct AetherTrialView: View {
     // 软件渲染路无 gravity API，画面盒定形＋缩放变换真生效（见 pictureScale）。
     @State private var fillMode = 0
     @State private var aspectMode = 0
+    @State private var videoRotation = 0  // 旋转画面角度，与原生/FS 同口径
     @State private var engine: AetherEngine?
     @State private var failed = false
     @State private var failMsg = ""
@@ -342,19 +343,24 @@ struct AetherTrialView: View {
     }
     var body: some View {
         GeometryReader { geo in
+        // 旋转画面：90/270 宽高互换再转（同原生/FS），缩放按互换盒算；
+        // 引擎无旋转 API，但画面层是宿主 SwiftUI 视图，变换真生效。
+        let surface = PictureMode.surfaceSize(container: geo.size,
+                                              rotation: videoRotation)
         ZStack {
             Color.black
             if let engine {
                 AetherPlayerSurface(engine: engine)
                     // 退全屏画面全黑修复：旋转改尺寸后 Metal 层可能失效黑屏
-                    // （进度照走、控件照显）。方向翻转只重建画面层视图、
-                    // 引擎与进度不动，画面层重新挂载恢复出图。
-                    .id((geo.size.width > geo.size.height ? "aether-land" : "aether-port") + (inline ? "-inline" : "-full"))
-                    .frame(width: geo.size.width, height: geo.size.height)
-                    .scaleEffect(x: pictureScale(container: geo.size, engine: engine).x
-                                    * PictureMode.coverScale(container: geo.size, fill: fillMode, aspect: aspectMode).width,
-                                 y: pictureScale(container: geo.size, engine: engine).y
-                                    * PictureMode.coverScale(container: geo.size, fill: fillMode, aspect: aspectMode).height)
+                    // （进度照走、控件照显）。方向/旋转奇偶翻转只重建画面层
+                    // 视图、引擎与进度不动，画面层重新挂载恢复出图。
+                    .id((geo.size.width > geo.size.height ? "aether-land" : "aether-port") + (inline ? "-inline" : "-full") + "-rot\(videoRotation % 180)")
+                    .frame(width: surface.width, height: surface.height)
+                    .scaleEffect(x: pictureScale(container: surface, engine: engine).x
+                                    * PictureMode.coverScale(container: surface, fill: fillMode, aspect: aspectMode).width,
+                                 y: pictureScale(container: surface, engine: engine).y
+                                    * PictureMode.coverScale(container: surface, fill: fillMode, aspect: aspectMode).height)
+                    .rotationEffect(.degrees(Double(videoRotation)))
                     .position(x: geo.size.width / 2, y: geo.size.height / 2)
                     .frame(width: geo.size.width, height: geo.size.height)
                     .clipped()
@@ -1022,7 +1028,7 @@ struct AetherTrialView: View {
     // 顶栏：叉44+标题+LIVE(直播，只此一处)+弹44+更多44；第二行菜单已取消，
     // 选集/清晰度/内核/跳过/倍速/下一集/PiP/填充全部进底栏或更多，与 Native 同位同序。
     // FEAT-06/07：AetherEngine 7.83.1 有 audioTracks/subtitleTracks/select*/clearSubtitle
-    // 公开 API（源码实锤），字幕/音轨进更多菜单 tracks 面板；旋转画面仍无 API 不加假按钮。
+    // 公开 API（源码实锤），字幕/音轨进更多菜单 tracks 面板；旋转画面走宿主画面层变换（宽高互换+rotationEffect），不靠引擎 API。
     private var topBar: some View {
         GeometryReader { geo in
         HStack(spacing: 8) /*右上两钮间距12收窄到8，44热区不重叠防误触*/  {
@@ -1317,9 +1323,7 @@ struct AetherTrialView: View {
                 episodeText: episodeNames.isEmpty ? "" : "\(currentEpisode + 1) / \(episodeNames.count)",
                 currentEpisodeIndex: episodeNames.isEmpty ? nil : currentEpisode,
                 speedText: String(format: "%g×", rate),
-                hasNext: onNext != nil && !isLive,
-                hasPiP: pipReady,
-                hasRotate: false, infoOn: infoOverlayOn),
+                rotation: videoRotation, infoOn: infoOverlayOn),
             actions: PlayerSettingsActions(
                 setFillMode: { mode in
                     fillMode = mode
@@ -1335,8 +1339,7 @@ struct AetherTrialView: View {
                 openDanmaku: onOpenDanmakuPanel.map { open in
                     { showSettingsSheet = false; panel = nil; open() }
                 },
-                next: onNext.map { next in { closePanel(); next() } },
-                pip: { closePanel(); AetherPiPSession.shared.controller?.startPictureInPicture() },
+                rotate: { videoRotation = (videoRotation + 90) % 360 },
                 toggleInfo: { infoOverlayOn.toggle() }),
             page: $settingsPage,
             onClose: { closePanel() }

@@ -5327,24 +5327,21 @@ struct MerlinPlayerView: View {
             }
     }
 
-    // 画面盒（照映匣 PicturePresentation.frame）：旋转时容器宽高互换再算
-    private func pictureBox(_ size: CGSize) -> CGSize {
-        let container = videoRotation % 180 == 0 ? size
-            : CGSize(width: size.height, height: size.width)
-        return PictureMode.box(container: container,
-                               fill: coordinator.fillMode, aspect: coordinator.aspectMode)
-    }
-
     private var playerContent: some View {
         ZStack {
             GeometryReader { geo in
+                // 旋转画面：90/270 宽高互换再转，包围盒回容器不裁切
+                // （旧版只 rotationEffect 不互换，画面被 clipped 裁掉大半）
+                let surface = PictureMode.surfaceSize(container: geo.size,
+                                                      rotation: videoRotation)
                 NativePlayerLayerView(coordinator: coordinator)
                     .id(url.absoluteString + (inline ? "-inline" : "-full"))
-                    .frame(width: geo.size.width, height: geo.size.height)
-                    .scaleEffect(x: PictureMode.coverScale(container: geo.size, fill: coordinator.fillMode, aspect: coordinator.aspectMode).width,
-                                 y: PictureMode.coverScale(container: geo.size, fill: coordinator.fillMode, aspect: coordinator.aspectMode).height)
+                    .frame(width: surface.width, height: surface.height)
+                    .scaleEffect(x: PictureMode.coverScale(container: surface, fill: coordinator.fillMode, aspect: coordinator.aspectMode).width,
+                                 y: PictureMode.coverScale(container: surface, fill: coordinator.fillMode, aspect: coordinator.aspectMode).height)
                     .rotationEffect(.degrees(Double(videoRotation)))
                     .position(x: geo.size.width / 2, y: geo.size.height / 2)
+                    .frame(width: geo.size.width, height: geo.size.height)
             }
             .clipped()
             // 手势只挂画面层（与 Aether 页同口径）：旧版挂整个 ZStack，
@@ -5805,9 +5802,7 @@ struct MerlinPlayerView: View {
                 episodeText: episodeNames.isEmpty ? "" : "\(currentEpisode + 1) / \(episodeNames.count)",
                 currentEpisodeIndex: episodeNames.isEmpty ? nil : currentEpisode,
                 speedText: String(format: "%g×", coordinator.rate),
-                hasNext: onNext != nil && !isLive,
-                hasPiP: coordinator.pipSupported,
-                hasRotate: true, infoOn: infoOverlayOn),
+                rotation: videoRotation, infoOn: infoOverlayOn),
             actions: PlayerSettingsActions(
                 setFillMode: { mode in
                     coordinator.fillMode = mode
@@ -5821,8 +5816,6 @@ struct MerlinPlayerView: View {
                 openDanmaku: onOpenDanmakuPanel.map { open in
                     { showSettingsSheet = false; panel = nil; open() }
                 },
-                next: onNext.map { next in { closePanel(); next() } },
-                pip: { closePanel(); coordinator.startPictureInPicture() },
                 rotate: { videoRotation = (videoRotation + 90) % 360 },
                 toggleInfo: { infoOverlayOn.toggle() }),
             page: $settingsPage,
