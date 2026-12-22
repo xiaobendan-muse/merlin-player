@@ -692,13 +692,25 @@ struct SubscriptionDetailView: View {
                     group.addTask { (m.id, await ModuleHealthStore.probe(m)) }
                 }
                 for _ in 0..<min(4, modules.count) { addNext() }
+                var pending: [(String, ModuleHealthProbe)] = []
                 while running > 0 {
                     guard let (id, result) = await group.next() else { break }
                     running -= 1
                     if Task.isCancelled { group.cancelAll(); break }
-                    moduleHealth[id] = result
-                    saveHealth()
+                    // 批量刷 UI+落盘（0.3.120 卡死修）：147 源逐个结果
+                    // 改 @State 全表重渲染+UserDefaults 全量编码写，
+                    // 主线程被刷爆。攒 8 个或跑完才刷一次。
+                    pending.append((id, result))
+                    if pending.count >= 8 || running == 0 {
+                        for (pid, presult) in pending { moduleHealth[pid] = presult }
+                        pending = []
+                        saveHealth()
+                    }
                     addNext()
+                }
+                if !pending.isEmpty {
+                    for (pid, presult) in pending { moduleHealth[pid] = presult }
+                    saveHealth()
                 }
             }
             detecting = false
@@ -1018,7 +1030,7 @@ struct SubscriptionBrowseView: View {
     }
 
     private var serverList: some View {
-        VStack(spacing: 0) {
+        LazyVStack(spacing: 0) {
             ForEach(Array(serverEntries.enumerated()), id: \.element.id) { pair in
                 NavigationLink {
                     libraryEntryDestination(pair.element)
@@ -1243,7 +1255,10 @@ struct SubscriptionBrowseView: View {
                 .font(.subheadline).foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity).padding(.top, 24)
         } else {
-            VStack(spacing: 0) {
+            // LazyVStack（0.3.120 卡死修）：147 源 VStack 全量建行
+            // （NavigationLink+contextMenu 每行一份）打开即卡，
+            // 懒加载只建可见行。
+            LazyVStack(spacing: 0) {
                 ForEach(Array(modules.enumerated()), id: \.element.id) { pair in
                     sourceRow(record, module: pair.element)
                     if pair.offset < modules.count - 1 {
@@ -1403,14 +1418,21 @@ struct SubscriptionBrowseView: View {
                 }
                 // 并发上限 4，111 个源也不一拥而上（与订阅详情同口径）
                 for _ in 0..<min(4, modules.count) { addNext() }
+                var pending: [(String, ModuleHealthProbe)] = []
                 while running > 0 {
                     guard let (id, result) = await group.next() else { break }
                     running -= 1
                     if Task.isCancelled { group.cancelAll(); break }
-                    healthByRecord[record.id]?[id] = result
-                    checkedAtByRecord[record.id] = ModuleHealthStore.save(
-                        recordId: record.id,
-                        health: healthByRecord[record.id] ?? [:])
+                    pending.append((id, result))
+                    if pending.count >= 8 || running == 0 {
+                        for (pid, presult) in pending {
+                            healthByRecord[record.id]?[pid] = presult
+                        }
+                        pending = []
+                        checkedAtByRecord[record.id] = ModuleHealthStore.save(
+                            recordId: record.id,
+                            health: healthByRecord[record.id] ?? [:])
+                    }
                     addNext()
                 }
             }

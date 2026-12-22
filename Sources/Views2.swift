@@ -2741,11 +2741,12 @@ struct EnvVarsView: View {
         var module: JSModule
         var requests: [EnvAccess.Request]
     }
-    private var moduleRequests: [ModuleRequests] {
-        store.modules.map {
-            ModuleRequests(module: $0, requests: EnvAccess.requests(module: $0))
-        }.filter { !$0.requests.isEmpty }
-    }
+    // 快照一次算完（0.3.120 卡死修）：旧版计算属性 body 每求值一遍
+    // 就对全部模块重扫代码（pending/plain/account/清单各算一遍），
+    // 200+ 模块点变量卡死打不开。现后台算一次存 @State，body 只读
+    // 快照；EnvAccess 另有扫描缓存，二次打开直接命中。
+    @State private var moduleRequests: [ModuleRequests] = []
+    @State private var requestsLoaded = false
     /// 待授权：未真注入且未被拒绝的请求（更新新键/存量期限到/
     /// 换源账清空/nil 未建账全算），不注入等点选
     private var pending: [(module: JSModule, request: EnvAccess.Request)] {
@@ -2801,6 +2802,14 @@ struct EnvVarsView: View {
     }
     private var formContent: some View {
             Form {
+                if !requestsLoaded {
+                    Section {
+                        HStack(spacing: 10) {
+                            ProgressView().controlSize(.small)
+                            Text("正在扫描模块变量请求…").foregroundStyle(.secondary)
+                        }
+                    }
+                }
                 if !pending.isEmpty {
                     Section("待授权（新增请求/存量授权到期/换源，未放行不注入）") {
                         ForEach(Array(pending.enumerated()), id: \.offset) { _, item in
@@ -2906,6 +2915,18 @@ struct EnvVarsView: View {
                 Button("添加") { addCustom() }
             } message: {
                 Text("键名只用字母、数字、下划线；值可留空稍后填")
+            }
+            .task {
+                guard !requestsLoaded else { return }
+                let modules = store.modules
+                let snapshot = await Task.detached(priority: .userInitiated) {
+                    modules.map {
+                        ModuleRequests(module: $0,
+                                       requests: EnvAccess.requests(module: $0))
+                    }.filter { !$0.requests.isEmpty }
+                }.value
+                moduleRequests = snapshot
+                requestsLoaded = true
             }
     }
     private func addCustom() {

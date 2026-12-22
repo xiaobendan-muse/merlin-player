@@ -122,7 +122,20 @@ enum EnvAccess {
     private static let cacheLock = NSLock()
     private static var cache: [String: [Request]] = [:]
 
+    // 请求扫描缓存（0.3.120 卡死修）：scan 对模块全代码跑多条正则，
+    // 变量页 body 每求值一遍就对全部模块重扫（pending/plain/account
+    // 各算一遍 moduleRequests），147+111 源打开即卡死。按
+    // id+version+code 长度+envPaths 缓存，代码变了长度/版本必变其一
+    // （同长同版换代码的极端情形下次更新版本必升，兜底可接受）。
+    private static let reqLock = NSLock()
+    private static var reqCache: [String: [Request]] = [:]
     static func requests(module: JSModule) -> [Request] {
+        let cacheKey = module.id + "|" + module.version + "|"
+            + String(module.code.count) + "|"
+            + (module.envPaths ?? []).joined(separator: ",")
+        reqLock.lock()
+        if let hit = reqCache[cacheKey] { reqLock.unlock(); return hit }
+        reqLock.unlock()
         let kind: Kind = module.kind == "python" ? .python : .js
         var reqs = scan(code: module.code, kind: kind)
         // 声明算请求（provenance=declared）：模块可能经解构/动态形态读，
@@ -132,7 +145,9 @@ enum EnvAccess {
             guard parts.count == 2, ["cookies", "custom"].contains(parts[0]) else { continue }
             merge(&reqs, key: parts[1], slot: p, provenance: "declared")
         }
-        return reqs.sorted { $0.canonical < $1.canonical }
+        let sorted = reqs.sorted { $0.canonical < $1.canonical }
+        reqLock.lock(); reqCache[cacheKey] = sorted; reqLock.unlock()
+        return sorted
     }
 
     /// 禁用口径：模块关、订阅关、订阅记录不存在（孤儿）一律不注入
