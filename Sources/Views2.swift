@@ -6446,7 +6446,7 @@ struct GlobalSearchView: View {
     }
     private var scopedModules: [JSModule] {
         // 搜索顺序（管理页拖动，search.moduleOrder）：靠前先搜、结果靠前
-        let rank = Dictionary(uniqueKeysWithValues:
+        let rank: [String: Int] = Dictionary(uniqueKeysWithValues:
             SearchOrderStore.order.enumerated().map { ($0.element, $0.offset) })
         // 协议 1.2.0：supportSearch=false 聚合搜索跳过；脚本加载后以 capabilities 为准
         return store.enabledModules.filter {
@@ -6685,7 +6685,7 @@ struct GlobalSearchView: View {
                 if !pendingResults.isEmpty {
                     results.append(contentsOf: pendingResults)
                     pendingResults = []
-                    let rank = Dictionary(uniqueKeysWithValues:
+                    let rank: [String: Int] = Dictionary(uniqueKeysWithValues:
                         SearchOrderStore.order.enumerated().map { ($0.element, $0.offset) })
                     if !rank.isEmpty {
                         results.sort { (rank[$0.0.id] ?? 9999) < (rank[$1.0.id] ?? 9999) }
@@ -6697,7 +6697,7 @@ struct GlobalSearchView: View {
             searched += pendingSearched; searchFailed += pendingFailed
             if !pendingResults.isEmpty {
                 results.append(contentsOf: pendingResults)
-                let rank = Dictionary(uniqueKeysWithValues:
+                let rank: [String: Int] = Dictionary(uniqueKeysWithValues:
                     SearchOrderStore.order.enumerated().map { ($0.element, $0.offset) })
                 if !rank.isEmpty {
                     results.sort { (rank[$0.0.id] ?? 9999) < (rank[$1.0.id] ?? 9999) }
