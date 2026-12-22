@@ -885,20 +885,45 @@ final class JSModuleHost {
         }
     }
     private static let tlsDelegate = ModuleTLSDelegate()
-    private static func chineseNetError(_ err: Error) -> String {
+    /// 网络错误中文映射 + 带 host 与错误码：真机截图只剩一句报错时
+    /// 能定位是哪家站、哪类错（大师兄 ATS 报错案，2026-12-22）。
+    /// Info.plist NSAllowsArbitraryLoads 已开（IPA 实核），ATS 错多半
+    /// 是 http 站跳 https 后 TLS/CF 拦截，http() 对这类错自动升 https 重试。
+    private static func chineseNetError(_ err: Error, host: String? = nil) -> String {
         let e = err as NSError
+        let base: String
         switch e.code {
+        case NSURLErrorAppTransportSecurityRequiresSecureConnection:
+            base = "安全连接被拦（ATS）"
         case NSURLErrorServerCertificateUntrusted, NSURLErrorServerCertificateHasBadDate,
              NSURLErrorServerCertificateHasUnknownRoot, NSURLErrorServerCertificateNotYetValid,
              NSURLErrorSecureConnectionFailed:
-            return "站方证书异常（已放行仍连不上）"
-        case NSURLErrorTimedOut: return "请求超时"
-        case NSURLErrorCannotFindHost, NSURLErrorDNSLookupFailed: return "域名解析失败"
-        case NSURLErrorCannotConnectToHost: return "连不上站方服务器"
-        case NSURLErrorNetworkConnectionLost: return "连接中断"
-        case NSURLErrorNotConnectedToInternet: return "无网络连接"
-        default: return err.localizedDescription
+            base = "站方证书异常（已放行仍连不上）"
+        case NSURLErrorTimedOut: base = "请求超时"
+        case NSURLErrorCannotFindHost, NSURLErrorDNSLookupFailed: base = "域名解析失败"
+        case NSURLErrorCannotConnectToHost: base = "连不上站方服务器"
+        case NSURLErrorNetworkConnectionLost: base = "连接中断"
+        case NSURLErrorNotConnectedToInternet: base = "无网络连接"
+        default: base = err.localizedDescription
         }
+        if let host, !host.isEmpty {
+            return "\(base)（\(host)，错误 \(e.code)）"
+        }
+        return "\(base)（错误 \(e.code)）"
+    }
+
+    /// http 安全连接类错误可升 https 重试：ATS/TLS/证书类才升，
+    /// 超时/DNS/断网升了也白升，不重试免得拖慢竞速探活。
+    private static func isSecureConnectionError(_ err: Error) -> Bool {
+        let code = (err as NSError).code
+        return [
+            NSURLErrorAppTransportSecurityRequiresSecureConnection,
+            NSURLErrorSecureConnectionFailed,
+            NSURLErrorServerCertificateUntrusted,
+            NSURLErrorServerCertificateHasBadDate,
+            NSURLErrorServerCertificateHasUnknownRoot,
+            NSURLErrorServerCertificateNotYetValid,
+        ].contains(code)
     }
 
     private static let sharedHTTPSession: URLSession = {
@@ -923,7 +948,31 @@ final class JSModuleHost {
         let session = Self.sharedHTTPSession
         session.dataTask(with: req) { data, resp, err in
             if let err {
-                completion(Self.chineseNetError(err), nil); return
+                // http 站安全连接被拦：升 https 同地址重试一次
+                // （大师兄影视 http 主机真机报 ATS，模块内还把 https 改回 http，
+                // 宿主层升协议是唯一能绕开的路；只重试一次，不循环）
+                if Self.isSecureConnectionError(err),
+                   var comps = req.url.flatMap({ URLComponents(url: $0, resolvingAgainstBaseURL: false) }),
+                   comps.scheme?.lowercased() == "http" {
+                    comps.scheme = "https"
+                    if let httpsURL = comps.url {
+                        var retry = req
+                        retry.url = httpsURL
+                        session.dataTask(with: retry) { data2, resp2, err2 in
+                            if let err2 {
+                                completion(Self.chineseNetError(
+                                    err2, host: httpsURL.host), nil)
+                                return
+                            }
+                            Self.finishHTTP(o: o, urlStr: httpsURL.absoluteString,
+                                            data: data2, resp: resp2,
+                                            completion: completion)
+                        }.resume()
+                        return
+                    }
+                }
+                completion(Self.chineseNetError(err, host: req.url?.host), nil)
+                return
             }
             Self.finishHTTP(o: o, urlStr: urlStr, data: data, resp: resp,
                             completion: completion)
@@ -1009,7 +1058,7 @@ final class JSModuleHost {
             defer { session.finishTasksAndInvalidate() }
             if let err {
                 if let tmpURL { try? FileManager.default.removeItem(at: tmpURL) }
-                completion(Self.chineseNetError(err), nil); return
+                completion(Self.chineseNetError(err, host: host), nil); return
             }
             let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
             guard status == 200, let tmpURL else {
