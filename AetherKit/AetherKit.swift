@@ -1026,11 +1026,8 @@ struct AetherTrialView: View {
     private var topBar: some View {
         GeometryReader { geo in
         HStack(spacing: 8) /*右上两钮间距12收窄到8，44热区不重叠防误触*/  {
-            // 内嵌详情悬浮返回跟控件显隐（controlsSource 广播），这里再放会双钮重叠，只留悬浮那个
-            if !inline {
-                glassButton("chevron.left") { close() }
-                    .accessibilityLabel("关闭")
-            }
+            // 顶栏不放返回：内嵌详情小返回/全屏 chrome 返回二选一，
+            // 内核旧返回份已删净，不与小返回重叠成双箭头
                 Spacer()
             if isLive {
                 Text("LIVE").font(.caption.bold()).foregroundStyle(.white).lineLimit(1).fixedSize()

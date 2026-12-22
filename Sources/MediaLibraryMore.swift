@@ -288,7 +288,7 @@ struct MediaLibraryView: View {
                     .accessibilityLabel("订阅显隐")
                 }
             }
-            .fullScreenCover(isPresented: $showAddEmby) { AddEmbyView().fullScreenBack(floating: false) }
+            .fullScreenCover(isPresented: $showAddEmby) { AddEmbyView() }
             .fullScreenCover(isPresented: $showFolderSettings) {
                 NavigationStack {
                     Form {

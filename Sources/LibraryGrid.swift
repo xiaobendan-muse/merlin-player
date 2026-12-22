@@ -686,20 +686,20 @@ struct LibraryView: View {
                 libraryEntryDestination(entry)
             }
             .fullScreenCover(isPresented: $showImport) { ImportView() }  // 只留页内取消/完成，不叠悬浮返回
-            .fullScreenCover(isPresented: $showManage) { manageSheet.fullScreenBack(floating: false) }
-            .fullScreenCover(isPresented: $showEnvVars) { EnvVarsView().fullScreenBack(floating: false) }
-            .fullScreenCover(isPresented: $showAddEmby) { AddEmbyView().fullScreenBack(floating: false) }
-            .fullScreenCover(isPresented: $showAddCat) { AddCatView().fullScreenBack(floating: false) }
-            .fullScreenCover(isPresented: $showGlobalSearch) { GlobalSearchView().fullScreenBack(floating: false) }
-            .fullScreenCover(item: $configModule) { m in ModuleConfigView(module: m).fullScreenBack(floating: false) }
+            .fullScreenCover(isPresented: $showManage) { manageSheet }
+            .fullScreenCover(isPresented: $showEnvVars) { EnvVarsView() }
+            .fullScreenCover(isPresented: $showAddEmby) { AddEmbyView() }
+            .fullScreenCover(isPresented: $showAddCat) { AddCatView() }
+            .fullScreenCover(isPresented: $showGlobalSearch) { GlobalSearchView() }
+            .fullScreenCover(item: $configModule) { m in ModuleConfigView(module: m) }
             .fullScreenCover(isPresented: Binding(get: { openFolderId != nil },
                                          set: { if !$0 { openFolderId = nil } })) {
                 if let folderId = openFolderId {
-                    folderSheet(folderId: folderId).fullScreenBack(floating: false)
+                    folderSheet(folderId: folderId)
                         .presentationDetents([.medium, .large])
                 }
             }
-            .fullScreenCover(isPresented: $showCreateFolder) { createFolderSheet.fullScreenBack(floating: false) }
+            .fullScreenCover(isPresented: $showCreateFolder) { createFolderSheet }
             .fullScreenCover(isPresented: Binding(get: { openSubscriptionId != nil },
                                          set: { if !$0 { openSubscriptionId = nil } })) {
                 if let subId = openSubscriptionId {
@@ -1653,7 +1653,7 @@ struct LibraryView: View {
                     libraryEntryDestination(entry)
                 }
             }
-            .fullScreenCover(item: $folderConfigModule) { m in ModuleConfigView(module: m).fullScreenBack(floating: false) }
+            .fullScreenCover(item: $folderConfigModule) { m in ModuleConfigView(module: m) }
             .alert("文件夹名称", isPresented: $showFolderRename) {
                 TextField("名称", text: $folderRenameText)
                 Button("保存") {

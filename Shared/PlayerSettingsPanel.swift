@@ -478,10 +478,10 @@ struct PlayerSettingsPanel<Subpage: View>: View {
                 Button {
                     withAnimation(.easeInOut(duration: 0.2)) { page = nil }
                 } label: {
+                    // 小返回无圆底，与全页小返回同形
                     Image(systemName: "chevron.left")
-                        .font(.subheadline.bold()).foregroundStyle(.white)
-                        .frame(width: 32, height: 32)
-                        .background(Color.white.opacity(0.14), in: Circle())
+                        .font(.system(size: 20, weight: .bold)).foregroundStyle(.white)
+                        .frame(width: 36, height: 36)
                         .contentShape(Rectangle())
                 }
                 .accessibilityLabel("返回设置")
@@ -491,8 +491,7 @@ struct PlayerSettingsPanel<Subpage: View>: View {
             Button { onClose() } label: {
                 Image(systemName: "xmark")
                     .font(.subheadline.bold()).foregroundStyle(.white)
-                    .frame(width: 32, height: 32)
-                    .background(Color.white.opacity(0.14), in: Circle())
+                    .frame(width: 36, height: 36)
                     .contentShape(Rectangle())
             }
             .accessibilityLabel("关闭设置")

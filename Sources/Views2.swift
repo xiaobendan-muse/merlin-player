@@ -2150,8 +2150,8 @@ struct TMDBDetailView: View {
                         }
                         .navigationTitle(picker.id)
                         .navigationBarTitleDisplayMode(.inline)
-                        // 悬浮返回只挂根 List，不穿透推入页双箭头
-                        .fullScreenBack()
+                        // 根页返回进工具栏，不穿透推入页双箭头
+                        .coverRootBack()
                     }
                     .presentationDetents([.medium, .large])
                 }
@@ -4365,11 +4365,14 @@ struct DirectPlayerPage: View {
     var episodeIds: [String] = []
     var resolveEpisodeURL: ((Int) async -> EpisodeResolution?)? = nil
     // 统一详情播放窗：内嵌时与源详情 PlayerPage 同形态（顶部 16:9 窗，
-    // 全屏原地扩满不跳页）；独立播放页常显返回钮，不靠控制层显隐
+    // 全屏原地扩满不跳页）；独立播放页唯一小返回跟控件显隐
     var inlineEmbedded = false
     var onFullscreenChange: ((Bool) -> Void)? = nil
-    // 详情悬浮返回跟控件显隐来源（详情持有下传三核）；独立页 nil 不广播
+    // 详情悬浮返回跟控件显隐来源（详情持有下传三核）；
+    // 独立页用自有来源，页内小返回照样跟控件显隐
     var controlsSource: UUID? = nil
+    @State private var ownControlsSource = UUID()
+    private var effectiveControlsSource: UUID { controlsSource ?? ownControlsSource }
     @State private var showFullscreen = false
     @State private var didStartFullscreen = false
     private var inlineWindow: Bool { inlineEmbedded && !showFullscreen }
@@ -4586,11 +4589,12 @@ struct DirectPlayerPage: View {
             } else if resolveInitialURL != nil && !initialResolved {
                 PlayerLoadingView(stage: initialDiag.isEmpty ? "向服务器取流…" : initialDiag,
                                   timeout: 15, onCancel: { closeDirectPlayer() },
-                                  hideClose: inlineWindow)
+                                  hideClose: !showFullscreen)  // 小窗/独立页已有小返回，只全屏加载自带
             } else if let url = validURL {
                 if probePending {
                     PlayerLoadingView(stage: "探测流形态…", timeout: 8,
                                       onCancel: { closeDirectPlayer() },
+                                      hideClose: !showFullscreen,
                                       extraActionLabel: "跳过探测直接播",
                                       onExtraAction: { probeDoneURL = activeURL })
                 } else if useFS {
@@ -4655,7 +4659,7 @@ struct DirectPlayerPage: View {
                             } else { kernel = "avplayer" }
                         }, inline: inlineWindow, closeExitsFullscreenOnly: inlineEmbedded && showFullscreen,
                         isFavorite: isFavorite, onToggleFavorite: { toggleFavorite() },
-                        controlsSource: controlsSource)
+                        controlsSource: effectiveControlsSource)
                         .id(activeURL + "|fsplayer|\(curEp)")
                         .onAppear { NativePiPSession.shared.takeover(except: nil) }
                         .ignoresSafeArea(edges: inlineWindow ? [] : .all)
@@ -4718,7 +4722,7 @@ struct DirectPlayerPage: View {
                         }, skipOutro: isLive ? 0 : Double(UserDefaults.standard.integer(forKey: "skipOutro." + showName)),
                         failedKernels: failedKernelList, inline: inlineWindow, closeExitsFullscreenOnly: inlineEmbedded && showFullscreen,
                         isFavorite: isFavorite, onToggleFavorite: { toggleFavorite() },
-                        controlsSource: controlsSource)
+                        controlsSource: effectiveControlsSource)
                         .id(activeURL + "|aether|" + (kernel ?? effectiveStartKernel) + "|\(curEp)")
                         // Aether 页接管：停旧 Native 小窗，防跨内核双播
                         .onAppear { NativePiPSession.shared.takeover(except: nil) }
@@ -4768,7 +4772,7 @@ struct DirectPlayerPage: View {
                                  onFullscreenTap: { toggleDirectFullscreen() }, inline: inlineWindow,
                                  closeExitsFullscreenOnly: inlineEmbedded && showFullscreen,
                                  onCloseTap: { closeDirectPlayer() },
-                                 controlsSource: controlsSource,
+                                 controlsSource: effectiveControlsSource,
                                  isFavorite: isFavorite, onToggleFavorite: { toggleFavorite() })
                     .id(activeURL + (kernel ?? effectiveStartKernel) + "|\(curEp)")
                     .ignoresSafeArea(edges: inlineWindow ? [] : .all)
@@ -4850,10 +4854,13 @@ struct DirectPlayerPage: View {
             }
         }
         .overlay(alignment: .topLeading) {
-            // Emby/直连播放常显返回：控制层隐藏、加载、报错时都在；
-            // 内嵌小窗由详情悬浮返回负责只留一个，全屏时本钮退回小窗
+            // 独立直连播放唯一小返回跟控件显隐；内嵌小窗由详情
+            // 小返回负责只留一个，全屏由全屏 chrome 返回负责
             if !inlineWindow && !showFullscreen {
-                FloatingBackButton(onDark: true) { closeDirectPlayer() }
+                FloatingBackButton(onDark: true, followsControls: true,
+                                   controlsSource: effectiveControlsSource) {
+                    closeDirectPlayer()
+                }
                     .padding(.leading, 4)
                     .padding(.top, 46)
                     .zIndex(50)
@@ -4865,6 +4872,9 @@ struct DirectPlayerPage: View {
         .animation(Theme.Motion.drawer, value: showDanmakuPanel)
         .navigationTitle(activeTitle)
         .navigationBarTitleDisplayMode(.inline)
+        // 系统返回一律藏：详情小返回/全屏 chrome/独立小返回三选一，
+        // 不许系统玻璃圆底再叠一份（Emby/猫详情重叠旧口）
+        .navigationBarBackButtonHidden(true)
         .toolbar(.hidden, for: .tabBar)
         .toolbar(.hidden, for: .navigationBar)
         // 内嵌小窗同详情口径：黑顶带状态栏浅色字全显，内层不覆盖回深色
@@ -6416,7 +6426,6 @@ struct AddCatView: View {
                             }
                         }
                 }
-                .fullScreenBack(floating: false)
             }
         }
     }
@@ -6632,7 +6641,7 @@ struct GlobalSearchView: View {
                     }
                 }
             }
-            .fullScreenCover(isPresented: $showSearchScope) { SearchScopeView().fullScreenBack(floating: false) }
+            .fullScreenCover(isPresented: $showSearchScope) { SearchScopeView() }
         }
     }
     /// 新搜索先取消旧滑窗（旧版只挡回填，旧搜索继续占源记沉底）

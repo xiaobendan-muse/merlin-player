@@ -368,8 +368,9 @@ final class AudioCompanion: ObservableObject {
     }
 }
 
-// 悬浮返回钮：深色/海报页白箭头深玻璃底；浅色页深箭头白底+描边阴影。
-// 旧版一律白箭头 ultraThinMaterial，浅色页（订阅详情等）几乎看不见。
+// 小返回钮（全页唯一形态）：只留小箭头、无圆底无描边，深色页白箭头、
+// 浅色页深箭头，靠阴影在画面上可辨。旧白圆底份已删净，不与系统
+// 玻璃圆底/全屏 chrome 返回重叠成双箭头。
 struct FloatingBackButton: View {
     var onDark = false
     // 返回跟控件显隐（用户定版不用常驻）：详情内嵌播放时 followsControls
@@ -385,11 +386,7 @@ struct FloatingBackButton: View {
             Image(systemName: "chevron.left").font(.system(size: 20, weight: .bold))
                 .foregroundStyle(onDark ? Color.white : Color.primary)
                 .frame(width: 28, height: 28)
-                .background(onDark ? Color.clear
-                                   : Color.white.opacity(0.94), in: Circle())
-                .overlay(Circle().stroke(Color.black.opacity(onDark ? 0 : 0.12),
-                                         lineWidth: 1))
-                .shadow(color: .black.opacity(onDark ? 0.8 : 0.18), radius: 3, y: 1)
+                .shadow(color: .black.opacity(onDark ? 0.8 : 0.25), radius: 3, y: 1)
                 // 真44 frame热区（contentShape负inset在overlay里扩不出父框，
                 // 真机按了没反应）；字形20居中，视觉仍28
                 .frame(width: 44, height: 44)
@@ -540,41 +537,39 @@ enum MatchItemCleaner {
     }
 }
 
-// 全屏页统一返回：fullScreenCover 无系统返回/下滑关闭，左上悬浮返回钮
-struct FullScreenBackModifier: ViewModifier {
-    // 页内已有取消/关闭/完成工具栏时 floating=false，只留那一个；
-    // 无自带出口的页才叠悬浮返回。系统返回一律藏，防双钮重叠。
-    // 铁律：只能挂在 NavigationStack 的根页内容上，绝不挂栈本身——
-    // 挂栈外层 overlay 会穿透到推入页（源页/详情页）与系统返回/
-    // 页内悬浮返回重叠成双箭头（夜社短剧源页真机实锤）；挂根页
-    // 推入后根页被换下、悬浮钮随之消失，推入页只剩它自己的返回。
-    var floating = true
+// Cover 根页唯一返回：放根页导航栏工具栏左位，不用 overlay 悬浮钮——
+// overlay 挂栈/根页都可能穿透到推入的源页/详情页，与系统返回叠成
+// 双箭头（夜社源页真机实锤）；工具栏随页面走，推入后根页工具栏被
+// 推入页的系统返回/小返回整份替换，结构上不可能同屏两份。
+// 页内已有取消/关闭/完成工具栏的 cover 不挂本件，只留那一个出口；
+// 旧 FullScreenBackModifier（overlay+藏系统返回）已删净：floating=false
+// 时它只剩藏推入页系统返回一个副作用，floating=true 时是双箭头源头。
+struct CoverRootBackModifier: ViewModifier {
     @Environment(\.dismiss) private var dismiss
     func body(content: Content) -> some View {
-        content.navigationBarBackButtonHidden(true)
-        .overlay(alignment: .topLeading) {
-            if floating {
-            // 安全区已让出状态栏，top 只留 8 与导航行对齐；旧版再加 54
-            // 把钮压到卡片上被遮。zIndex 保钮恒在内容之上可点。
-            FloatingBackButton { dismiss() }
-                .padding(.leading, 4).padding(.top, 0)
-                .zIndex(10)
+        content.toolbar {
+            ToolbarItem(placement: .topBarLeading) {
+                Button { dismiss() } label: {
+                    Image(systemName: "chevron.left")
+                        .font(.system(size: 20, weight: .bold))
+                }
+                .accessibilityLabel("返回")
             }
         }
     }
 }
 extension View {
-    func fullScreenBack(floating: Bool = true) -> some View { modifier(FullScreenBackModifier(floating: floating)) }
+    func coverRootBack() -> some View { modifier(CoverRootBackModifier()) }
 }
 
-// 播放页阶段加载：黑底+顶栏叉立即显可点+中央菊花+阶段文案（不显标题）；
+// 播放页阶段加载：黑底+顶栏小返回立即显可点+中央菊花+阶段文案（不显标题）；
 // 超时（默认解析 10 秒）显诊断与重试/取消出口，不干等
 struct PlayerLoadingView: View {
     let stage: String
     var timeout: Double = 10
     var onCancel: (() -> Void)? = nil
     var onRetry: (() -> Void)? = nil
-    var hideClose = false   // 内嵌详情已有悬浮返回，解析阶段藏自带叉防双钮重叠
+    var hideClose = false   // 内嵌详情已有小返回，解析阶段藏自带返回防双钮重叠
     var extraActionLabel: String? = nil
     var onExtraAction: (() -> Void)? = nil
     @State private var started = Date()
@@ -585,14 +580,18 @@ struct PlayerLoadingView: View {
             VStack(spacing: 0) {
                 HStack(spacing: 12) {
                     if let onCancel, !hideClose {
+                        // 加载阶段唯一返回：小箭头无圆底，与详情/全屏同形，
+                        // 不再留圆底叉旧份与小返回重叠
                         Button { onCancel() } label: {
-                            Image(systemName: "xmark").font(.headline)
+                            Image(systemName: "chevron.left")
+                                .font(.system(size: 20, weight: .bold))
                                 .frame(width: 44, height: 44)
-                                .background(.ultraThinMaterial, in: Circle())
                                 .foregroundStyle(.white)
+                                .shadow(color: .black.opacity(0.8), radius: 3, y: 1)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(PressableButtonStyle())
-                        .accessibilityLabel("关闭")
+                        .accessibilityLabel("返回")
                     }
                     Spacer(minLength: 0)
                 }
@@ -1790,6 +1789,12 @@ struct DetailView: View {
                         .multilineTextAlignment(.center).padding(.horizontal)
                     Button("重试") { Task { await load() } }
                 }
+                // 错误态也只留一个小返回（旧版此分支无可见返回，
+                // 系统返回又被藏，只剩边缘右滑）
+                .overlay(alignment: .topLeading) {
+                    FloatingBackButton { dismissDetail() }
+                        .padding(.leading, 4).padding(.top, 0).zIndex(20)
+                }
             }
         }
         .navigationTitle("")
@@ -2025,8 +2030,8 @@ struct DetailView: View {
                 }
                 .navigationTitle("换源")
                 .navigationBarTitleDisplayMode(.inline)
-                // 悬浮返回只挂根 List：推入源页后只剩系统返回，不双箭头
-                .fullScreenBack()
+                // 根页返回进工具栏：推入源页后只剩源页系统返回，不双箭头
+                .coverRootBack()
             }
             .presentationDetents([.medium, .large])
         }
@@ -2775,8 +2780,11 @@ struct PlayerPage: View {
     var sourceItem: Item? = nil
     // 全屏态上报宿主（详情页）：同一播放器原地扩满，宿主只改外框高度不重建
     var onFullscreenChange: ((Bool) -> Void)? = nil
-    // 详情悬浮返回跟控件显隐的来源：详情持有、下传三核广播；独立页 nil 不广播
+    // 详情悬浮返回跟控件显隐的来源：详情持有、下传三核广播；
+    // 独立页（无详情宿主）用自有来源，页内小返回照样跟控件显隐
     var controlsSource: UUID? = nil
+    @State private var ownControlsSource = UUID()
+    private var effectiveControlsSource: UUID { controlsSource ?? ownControlsSource }
     // 继续观看强制续播秒数：不受「记住进度」门控，只对带入集生效
     var forceResumeSeconds: Int = 0
     // 来源详情身份（豆瓣/TMDB 匹配播放）：历史带 origin，点卡回原详情
@@ -3034,9 +3042,20 @@ struct PlayerPage: View {
                 .background(Theme.bg)
             }
             // 内嵌小窗高度锁 16:9，不再被 GeometryReader 撑满详情页上半截留白；
-            // 加载/报错时只留加载页自带叉钮，外层不再叠一个返回钮重复
+            // 加载/报错时只留加载页自带小返回，外层不再叠一个返回钮重复
             .frame(height: inlineEmbedded && !showFullscreen && !isLandscape
                        ? geo.size.width * 9 / 16 : nil)
+        }
+        .overlay(alignment: .topLeading) {
+            // 独立播放页唯一小返回跟控件显隐；内嵌详情时详情那份负责，
+            // 全屏时全屏 chrome 那份负责，此处不叠第二份
+            if !inlineEmbedded && !showFullscreen {
+                FloatingBackButton(onDark: true, followsControls: true,
+                                   controlsSource: effectiveControlsSource) {
+                    closePlayerPage()
+                }
+                .padding(.leading, 4).padding(.top, 39).zIndex(20)
+            }
         }
         .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
@@ -3386,7 +3405,7 @@ struct PlayerPage: View {
                             closeExitsFullscreenOnly: inlineEmbedded && showFullscreen,
                             isFavorite: isFavorite, onToggleFavorite: { toggleFavorite() },
                             decryptKey: resolved?.decryptKey,
-                            controlsSource: controlsSource)
+                            controlsSource: effectiveControlsSource)
                             .ignoresSafeArea(edges: inline ? [] : .all)
                             .id("fsplayer" + url.absoluteString + episode.id)
                             .onAppear { NativePiPSession.shared.takeover(except: nil) }
@@ -3469,7 +3488,7 @@ struct PlayerPage: View {
                                             failedKernels: failedKernelList, inline: inline,
                                             closeExitsFullscreenOnly: inlineEmbedded && showFullscreen,
                                             isFavorite: isFavorite, onToggleFavorite: { toggleFavorite() },
-                                            controlsSource: controlsSource)
+                                            controlsSource: effectiveControlsSource)
                             .ignoresSafeArea(edges: inline ? [] : .all)
                             .id("aether" + url.absoluteString + kernel + episode.id)
                             // Aether 页接管：停旧 Native 小窗，防跨内核双播
@@ -3534,7 +3553,7 @@ struct PlayerPage: View {
                                       onFullscreenTap: { togglePlayerFullscreen() }, inline: inline,
                                       closeExitsFullscreenOnly: inlineEmbedded && showFullscreen,
                                       onCloseTap: { closePlayerPage() },
-                                      controlsSource: controlsSource,
+                                      controlsSource: effectiveControlsSource,
                                       isFavorite: isFavorite, onToggleFavorite: { toggleFavorite() })
                         .ignoresSafeArea(edges: inline ? [] : .all)
                         .id("fs" + url.absoluteString + kernel + episode.id)
@@ -3560,7 +3579,7 @@ struct PlayerPage: View {
                     PlayerLoadingView(stage: "解析地址…", timeout: 10,
                                       onCancel: { closePlayerPage() },
                                       onRetry: { Task { await resolve() } },
-                                      hideClose: inlineEmbedded && !showFullscreen)
+                                      hideClose: !showFullscreen)  // 小窗/独立页已有小返回，只全屏加载自带
                 }
     }
 

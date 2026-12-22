@@ -278,10 +278,11 @@ struct SubscriptionCardView: View {
 /// 记录被删后（或 id 不存在）显示已删除提示，不崩、不留空页。
 struct SubscriptionDetailView: View {
     let recordId: String
-    // 全屏 cover 呈现时才要悬浮返回（无系统返回/下滑关闭）；
-    // 从媒体库推入时系统返回已在，不叠悬浮钮防双箭头。
-    // 悬浮钮挂栈根页内容（见 body overlay），推入源页后随根页
-    // 换下而消失，源页只剩系统返回（夜社短剧双箭头根因）。
+    // 全屏 cover 呈现时才要根页返回（无系统返回/下滑关闭）；
+    // 从媒体库推入时系统返回已在，不叠第二份防双箭头。
+    // 返回进根页工具栏左位（见 body toolbar），推入源页后工具栏
+    // 整份换成源页系统返回，结构上不穿透（夜社源页双箭头根因：
+    // 旧 overlay 悬浮钮穿透推入页与系统返回同屏）。
     var showsFloatingBack = false
 
     @EnvironmentObject private var store: ModuleStore
@@ -358,11 +359,15 @@ struct SubscriptionDetailView: View {
             .onAppear { loadHealth() }
             .navigationTitle(record?.name ?? "订阅")
             .navigationBarTitleDisplayMode(.inline)
-            .overlay(alignment: .topLeading) {
+            .toolbar {
                 if showsFloatingBack {
-                    FloatingBackButton { dismiss() }
-                        .padding(.leading, 4).padding(.top, 0)
-                        .zIndex(10)
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button { dismiss() } label: {
+                            Image(systemName: "chevron.left")
+                                .font(.system(size: 20, weight: .bold))
+                        }
+                        .accessibilityLabel("返回")
+                    }
                 }
             }
         }
@@ -450,7 +455,7 @@ struct SubscriptionDetailView: View {
         .task { await store.probeSubscription(record) }
         .onDisappear { detectTask?.cancel() }
         .fullScreenCover(item: $configModule) { module in
-            ModuleConfigView(module: module).fullScreenBack(floating: false)
+            ModuleConfigView(module: module)
         }
         .confirmationDialog(
             "删除订阅「\(record.name)」？",
