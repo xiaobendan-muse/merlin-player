@@ -296,7 +296,7 @@ private struct FSPlayerTrialView: View {
                 surfaceLayer(width: geo.size.width, height: geo.size.height)
                 if failed { errorLayer }
                 else if !sawPlaying { loadingLayer }
-                if let seekHintText { seekHintLayer(seekHintText, width: geo.size.width) }
+                if let seekHintText { seekHintLayer(seekHintText, width: geo.size.width, height: geo.size.height) }
                 if infoOverlayOn && !showControls {
                     PlaybackInfoOverlay(lines: infoOverlayLines)
                         .padding(.leading, 12).padding(.top, 10)
@@ -617,15 +617,15 @@ private struct FSPlayerTrialView: View {
         .transition(.opacity)
     }
 
-    private func seekHintLayer(_ text: String, width: CGFloat) -> some View {
+    private func seekHintLayer(_ text: String, width: CGFloat, height: CGFloat) -> some View {
         HStack(spacing: 8) {
-            Image(systemName: "forward.fill")
-            Text(text).font(.headline.monospacedDigit())
+            Image(systemName: text.hasPrefix("亮度") ? "sun.max.fill" : text.hasPrefix("音量") ? "speaker.wave.2.fill" : "forward.fill")
+            Text(text).font(.subheadline.monospacedDigit())
         }
-        .padding(.horizontal, 18).padding(.vertical, 10)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: FSTheme.Radius.l))
+        .padding(.horizontal, 12).padding(.vertical, 6)
+        .background(.black.opacity(0.45), in: Capsule())
         .foregroundStyle(.white)
-        .offset(x: (hintOnRight ? 1 : -1) * min(110, max(0, width / 2 - 100)), y: -110)
+        .offset(x: (hintOnRight ? 1 : -1) * min(110, max(0, width / 2 - 100)), y: -max(0, height / 2 - 34))
         .allowsHitTesting(false)
         .transition(.opacity)
     }

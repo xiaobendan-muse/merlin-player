@@ -5553,20 +5553,20 @@ struct MerlinPlayerView: View {
                     HStack(spacing: 8) {
                         Image(systemName: seekHint.hasPrefix("亮度") ? "sun.max.fill"
                               : seekHint.hasPrefix("音量") ? "speaker.wave.2.fill" : "forward.fill")
-                        Text(seekHint).font(.headline.monospacedDigit())
+                        Text(seekHint).font(.subheadline.monospacedDigit())
                     }
                     if let pct = hintPercent(seekHint) {
                         Capsule().fill(.white.opacity(0.3))
-                            .frame(width: 120, height: 4)
+                            .frame(width: 72, height: 3)
                             .overlay(alignment: .leading) {
-                                Capsule().fill(.white).frame(width: 120 * pct, height: 4)
+                                Capsule().fill(.white).frame(width: 72 * pct, height: 3)
                             }
                     }
                 }
-                .padding(.horizontal, 18).padding(.vertical, 10)
-                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: Theme.Radius.l))
+                .padding(.horizontal, 12).padding(.vertical, 6)
+                .background(.black.opacity(0.45), in: Capsule())
                 .foregroundStyle(.white)
-                .offset(y: -110)
+                .offset(y: -max(0, gestureHeight / 2 - 34)) // 贴顶小胶囊不盖画面中心
                 .allowsHitTesting(false)
                 .transition(.opacity)
             }

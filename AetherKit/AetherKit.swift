@@ -527,13 +527,13 @@ struct AetherTrialView: View {
             }
             if let seekHintText {
                 HStack(spacing: 8) {
-                    Image(systemName: "forward.fill")
-                    Text(seekHintText).font(.headline.monospacedDigit())
+                    Image(systemName: seekHintText.hasPrefix("亮度") ? "sun.max.fill" : seekHintText.hasPrefix("音量") ? "speaker.wave.2.fill" : "forward.fill")
+                    Text(seekHintText).font(.subheadline.monospacedDigit())
                 }
-                .padding(.horizontal, 18).padding(.vertical, 10)
-                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: AetherTheme.Radius.l))
+                .padding(.horizontal, 12).padding(.vertical, 6)
+                .background(.black.opacity(0.45), in: Capsule())
                 .foregroundStyle(.white)
-                .offset(x: (hintOnRight ? 1 : -1) * min(110, max(0, geo.size.width / 2 - 100)), y: -110)
+                .offset(x: (hintOnRight ? 1 : -1) * min(110, max(0, geo.size.width / 2 - 100)), y: -max(0, geo.size.height / 2 - 34))
                 .allowsHitTesting(false)
                 .transition(.opacity)
             }
