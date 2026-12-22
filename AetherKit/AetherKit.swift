@@ -648,6 +648,11 @@ struct AetherTrialView: View {
         }
         .animation(AetherTheme.Motion.drawer, value: panel)
         .animation(AetherTheme.Motion.fast, value: seekHintText)
+            .task(id: seekHintText) {
+                guard seekHintText != nil else { return }
+                try? await Task.sleep(nanoseconds: 800_000_000)
+                if !Task.isCancelled { seekHintText = nil }
+            }
         .ignoresSafeArea(edges: inline ? [] : .all)
         }
         .sheet(isPresented: $showSettingsSheet, onDismiss: { scheduleHide() }) {

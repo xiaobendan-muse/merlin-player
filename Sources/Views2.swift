@@ -5406,7 +5406,7 @@ struct MerlinPlayerView: View {
                     }
                     .onEnded { value in
                         if value.startLocation.y > gestureHeight - 150 {
-                            dragStartTime = nil
+                            dragStartTime = nil; seekHint = nil
                             return
                         }
                         if abs(value.translation.width) > abs(value.translation.height),
@@ -5585,6 +5585,11 @@ struct MerlinPlayerView: View {
                 .environment(\.colorScheme, .dark)
         }
         .animation(Theme.Motion.fast, value: seekHint)
+        .task(id: seekHint) { // 提示自动消失兜底：手势取消/onEnded 不触发也不停留
+            guard seekHint != nil else { return }
+            try? await Task.sleep(nanoseconds: 800_000_000)
+            if !Task.isCancelled { seekHint = nil }
+        }
         .onChange(of: coordinator.currentTime) { t in
             // 续播定位未落地 currentTime 是种子/真实 0 交替，不报宿主
             if !coordinator.resumePending { onTime?(Double(t)) }
