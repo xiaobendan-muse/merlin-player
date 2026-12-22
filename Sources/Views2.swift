@@ -170,6 +170,7 @@ struct RootView: View {
         }
         .tint(Theme.accent)
         .overlay(alignment: .top) {
+            Group {
             if let toast {
                 Text(toast).font(.subheadline.bold())
                     .padding(.horizontal, 18).padding(.vertical, 10)
@@ -181,6 +182,10 @@ struct RootView: View {
                     .allowsHitTesting(false)
                     .transition(.move(edge: .top).combined(with: .opacity))
             }
+            }
+            // 整层不吃触摸（0.3.121）：toast 居中压发现页胶囊行，
+            // 只关 Text 时容器帧仍可能挡点按，Group 整层关掉
+            .allowsHitTesting(false)
         }
         .animation(Theme.Motion.base, value: toast)
         .onReceive(NotificationCenter.default.publisher(for: Notification.Name("MerlinToast"))) { note in
@@ -492,9 +497,36 @@ struct TMDBHomeView: View {
         .background(Theme.card, in: RoundedRectangle(cornerRadius: Theme.Radius.m))
         .padding(.horizontal, 16).padding(.top, 4)
     }
+    @Environment(\.scenePhase) private var scenePhase
     var body: some View {
         NavigationStack {
-            ZStack {
+            VStack(spacing: 0) {
+                // 自绘头（0.3.121）：藏导航栏，标题/待看/胶囊全在正常流。
+                // 0.3.120 胶囊挂 safeAreaInset 顶层、导航栏在上，真机首帧
+                // 点不了、切其它 App 回来又可以——iOS 26 导航栏 scroll-edge
+                // 玻璃层盖 inset 区吃触摸，切后台重排才放行。映匣首页同法：
+                // toolbar hidden + title 空，按钮浮页面（HomeView:24/94）。
+                HStack {
+                    NavigationLink {
+                        WatchlistView()
+                    } label: {
+                        Image(systemName: "bookmark.fill")
+                            .font(.headline)
+                            .frame(width: 44, height: 44)
+                            .background(Theme.card, in: Circle())
+                            .overlay(Circle().stroke(Theme.separator, lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("待看")
+                    Spacer()
+                    Text(effectiveSource == "douban" ? "豆瓣发现" : "Fengplayer")
+                        .font(.headline)
+                    Spacer()
+                    Color.clear.frame(width: 44, height: 44)
+                }
+                .padding(.horizontal, 16)
+                discoverPicker
+                ZStack {
                 Theme.bg.ignoresSafeArea()
                 VStack(spacing: 0) {
                 if effectiveSource == "douban",
@@ -503,7 +535,8 @@ struct TMDBHomeView: View {
                     // 豆瓣面：分类/筛选/搜索态胶囊常显（根层单实例）
                     ModuleHomeView(module: m,
                                    header: AnyView(ContinueWatchingView()),
-                                   reloadToken: discover.reselectToken(.doubanModule))
+                                   reloadToken: discover.reselectToken(.doubanModule),
+                                   embeddedDiscover: true)
                 } else if tmdbKey.isEmpty {
                     // TMDB 无 Key 面 / 豆瓣被关源推荐面：横幅+源推荐
                     VStack(spacing: 0) {
@@ -610,22 +643,14 @@ struct TMDBHomeView: View {
                     }
                 }
                 }
-            }
-            // 胶囊提 safeAreaInset 顶层（0.3.120）：旧版在 VStack 流内，
-            // 下面 ModuleHomeView 的 ZStack 背景 ignoresSafeArea 向上
-            // 扩张盖住胶囊区、Color 吃触摸，zIndex 只在 VStack 内排序
-            // 挡不住跨层扩张——真机豆瓣页点 TMDB 没反应。inset 层在
-            // 内容之上且内容自动让位，投递不经下面任何一层。
-            .safeAreaInset(edge: .top, spacing: 0) { discoverPicker }
-            .navigationTitle("Fengplayer")
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    NavigationLink {
-                        WatchlistView()
-                    } label: {
-                        Label("待看", systemImage: "bookmark.fill")
-                    }
                 }
+            }
+            .background(Theme.bg.ignoresSafeArea())
+            .toolbar(.hidden, for: .navigationBar)
+            .onChange(of: scenePhase) { _, phase in
+                // 回前台强制重算有效源+重排（用户实证切 App 回来胶囊恢复，
+                // 本版结构已摘导航栏层，此为残留状态兜底）
+                if phase == .active { discover.poke() }
             }
             .onChange(of: discover.reselectToken(.tmdbHome)) { _, _ in
                 // TMDB 胶囊同值点按：海报墙/空/报错一律重拉
@@ -762,6 +787,22 @@ struct TMDBGridView: View {
     private var filterable: Bool { path.contains("discover") }
     var body: some View {
         VStack(spacing: 0) {
+            // 自绘头同发现页（0.3.121）：藏导航栏免 scroll-edge 层盖胶囊
+            HStack {
+                Button { dismissGrid() } label: {
+                    Image(systemName: "chevron.left").font(.headline.bold())
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("返回")
+                Spacer()
+                Text(title).font(.headline).lineLimit(1)
+                Spacer()
+                Color.clear.frame(width: 44, height: 44)
+            }
+            .padding(.horizontal, 8)
+            DiscoverSourcePicker(scope: .tmdbGrid, pageSource: "tmdb")
             // 分类网格顶部常显双胶囊（放筛选上面），与首页同位；状态认
             // 唯一状态源：同值点 TMDB 重拉本网格（保筛选），点豆瓣切源
             // 退回首页豆瓣页，提示 alert 在本页弹
@@ -824,12 +865,7 @@ struct TMDBGridView: View {
             }
         }
         .background(Theme.bg.ignoresSafeArea())
-        // 网格胶囊同提 inset 顶层，免 ScrollView 背景扩张盖点按（0.3.120）
-        .safeAreaInset(edge: .top, spacing: 0) {
-            DiscoverSourcePicker(scope: .tmdbGrid, pageSource: "tmdb")
-        }
-        .navigationTitle(title)
-        .navigationBarTitleDisplayMode(.inline)
+        .toolbar(.hidden, for: .navigationBar)
         .onChange(of: discover.reselectToken(.tmdbGrid)) { _, _ in
             // TMDB 胶囊同值点按：重拉本网格，保年份/类型筛选
             Task { await reload() }

@@ -1193,6 +1193,10 @@ struct ModuleHomeView: View {
     // 根层单实例，不再经 AnyView 塞本页（0.3.117）
     // 外部重拉令牌（发现页豆瓣胶囊同值点按）：变化即按当前态重拉
     var reloadToken: Int = 0
+    // 发现页内嵌面（0.3.121）：根页已藏导航栏自绘头，本页不许再挂
+    // navigationTitle/toolbar/searchable——内层修饰会把导航栏层带回来
+    // 盖住根层胶囊（首帧点不了、切后台回来恢复）。搜索改页内搜索行。
+    var embeddedDiscover: Bool = false
     @State private var categories: [Category] = []
     @State private var selected: Category?
     @State private var selectedChild: Category?
@@ -1238,10 +1242,51 @@ struct ModuleHomeView: View {
         filters = seeded
     }
 
+    private func submitKeyword() {
+        if keyword.isEmpty {
+            searching = false
+            submittedKeyword = ""
+            Task { await loadHome() }
+        } else {
+            searching = true
+            submittedKeyword = keyword
+            Task { await loadSearch(reset: true) }
+        }
+    }
+
     var body: some View {
         ZStack {
             Theme.bg.ignoresSafeArea()
             VStack(spacing: 0) {
+                if embeddedDiscover,
+                   module.capabilities == nil
+                    || module.capabilities?.contains("search") == true {
+                    HStack(spacing: 8) {
+                        Image(systemName: "magnifyingglass")
+                            .foregroundStyle(.secondary)
+                        TextField("搜索", text: $keyword)
+                            .submitLabel(.search)
+                            .onSubmit { submitKeyword() }
+                        if !keyword.isEmpty {
+                            Button {
+                                keyword = ""
+                                if searching {
+                                    searching = false
+                                    Task { await loadHome() }
+                                }
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .foregroundStyle(.secondary)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("清空搜索")
+                        }
+                    }
+                    .padding(.horizontal, 12).frame(height: 40)
+                    .background(Theme.card, in: Capsule())
+                    .overlay(Capsule().stroke(Theme.separator, lineWidth: 1))
+                    .padding(.horizontal, 16).padding(.bottom, 8)
+                }
                 if (!categories.isEmpty || !effectiveFilters.isEmpty) && !searching {
                     if !categories.isEmpty {
                     ScrollView(.horizontal, showsIndicators: false) {
@@ -1448,7 +1493,7 @@ struct ModuleHomeView: View {
         .onChange(of: items.map(\.id)) { _ in
             PosterImage.prefetch(items.map { $0.poster }, moduleId: module.id)
         }
-        .navigationTitle(module.name)
+        .navigationTitle(embeddedDiscover ? "" : module.name)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             // 源内换源：同订阅同组其他源，顶部直接切换
@@ -1457,7 +1502,7 @@ struct ModuleHomeView: View {
                     && module.subscriptionId != nil
                     && $0.subscriptionId == module.subscriptionId
             }
-            if !siblings.isEmpty {
+            if !embeddedDiscover, !siblings.isEmpty {
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
                         ForEach(siblings) { other in
@@ -1472,8 +1517,9 @@ struct ModuleHomeView: View {
         .navigationDestination(item: $switchModule) { other in
             ModuleHomeView(module: other)
         }
-        .modifier(SearchableGate(enabled: module.capabilities == nil
-                                || module.capabilities?.contains("search") == true,
+        .modifier(SearchableGate(enabled: !embeddedDiscover
+                                && (module.capabilities == nil
+                                || module.capabilities?.contains("search") == true),
                                 keyword: $keyword))
         .onChange(of: keyword) { newValue in
             if newValue.isEmpty && searching {
@@ -1481,17 +1527,7 @@ struct ModuleHomeView: View {
                 Task { await loadHome() }
             }
         }
-        .onSubmit(of: .search) {
-            if keyword.isEmpty {
-                searching = false
-                submittedKeyword = ""
-                Task { await loadHome() }
-            } else {
-                searching = true
-                submittedKeyword = keyword
-                Task { await loadSearch(reset: true) }
-            }
-        }
+        .onSubmit(of: .search) { submitKeyword() }
                 .task {
             if !initialKeyword.isEmpty && items.isEmpty {
                 keyword = initialKeyword
