@@ -156,14 +156,14 @@ final class ModuleStore: ObservableObject {
         // 内置件随 App 升级覆盖旧版（旧版只首装不覆盖，分类/详情修复到不了存量）
         if let i = modules.firstIndex(where: { $0.id == "lab.douban-discover" }) {
             guard modules[i].sourceURL == nil,
-                  Self.compareVersions(modules[i].version, "1.1.0") < 0 else { return }
+                  Self.compareVersions(modules[i].version, "1.1.1") < 0 else { return }
             modules[i].code = code
-            modules[i].version = "1.1.0"
+            modules[i].version = "1.1.1"
             save()
             return
         }
         modules.append(JSModule(
-            id: "lab.douban-discover", name: "豆瓣发现", version: "1.1.0",
+            id: "lab.douban-discover", name: "豆瓣发现", version: "1.1.1",
             icon: nil, code: code, sourceURL: nil,
             capabilities: ["home", "category", "detail"],
             supportSections: true, supportSearch: false,

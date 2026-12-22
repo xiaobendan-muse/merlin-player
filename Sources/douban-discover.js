@@ -83,12 +83,33 @@ async function featured(item) {
 async function home(params = {}) {
   const result = { categories: groups, items: [] };
   if (params.scene !== "home") return result;
+  // 栏目全显：国产/美/韩/日/英/港/动画/综艺/纪录片一个不少。
+  // 旧版只写 cn/us/kr，韩剧以下整段截断（2026-12-22 真机）。
   result.sections = [
     { id: "movies", title: "热门电影", layout: "poster", categoryId: "movie" },
     { id: "tv", title: "热播剧集 TOP 10", layout: "ranking", categoryId: "recommended", limit: 10 },
-    ...groups.filter(g => ["cn", "us", "kr"].includes(g.id)).map(g => ({ id: g.id, title: g.name, layout: "poster", categoryId: g.id }))
+    ...groups
+      .filter(g => g.id !== "recommended" && g.id !== "movie")
+      .map(g => ({ id: g.id, title: g.name, layout: "poster", categoryId: g.id }))
   ];
   result.categories = groups.map(g => g.id === "recommended" ? { ...g, layout: "ranking" } : g);
+  // 栏目条目在本函数内限并发预填：旧版靠客户端逐个串行补 category，
+  // 栏目补齐后串行 10 次请求会把首页拖到几十秒。单栏目失败留空，
+  // 客户端仍会按 categoryId 补拉那一栏，不整页陪葬。
+  const shelves = result.sections.filter(section => section.id !== "movies");
+  let nextShelf = 0;
+  async function fillShelf() {
+    while (nextShelf < shelves.length) {
+      const section = shelves[nextShelf++];
+      try {
+        const list = await category({ categoryId: section.categoryId });
+        section.items = list.items.slice(0, section.limit || 20);
+      } catch {
+        // 留空交客户端补拉，见上。
+      }
+    }
+  }
+  const filling = Promise.all([fillShelf(), fillShelf(), fillShelf(), fillShelf()]);
   try {
     const movies = await category({ categoryId: "movie" });
     result.sections.find(section => section.id === "movies").items = movies.items.slice(0, 12);
@@ -97,6 +118,7 @@ async function home(params = {}) {
   } catch {
     // Leaving the movie shelf unpopulated lets the client load and retry it independently.
   }
+  await filling;
   return result;
 }
 
@@ -138,7 +160,7 @@ async function detail({ itemId, ref }) {
 
 globalThis.hawk = {
   apiVersion: 3, type: "source",
-  meta: { id: "lab.douban-discover", name: "豆瓣发现", category: "video", version: "1.1.0",
+  meta: { id: "lab.douban-discover", name: "豆瓣发现", category: "video", version: "1.1.1",
     author: "Lab", homepage: base, supportSections: true, description: "热门电影预告片、热播剧集与分类浏览" },
   capabilities: ["home", "category", "detail"],
   cache: { home: { ttl: 0 } },

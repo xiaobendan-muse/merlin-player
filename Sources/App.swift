@@ -1472,7 +1472,8 @@ struct ModuleHomeView: View {
             guard gen == generation else { return }
             categories = r.categories
             homeSections = r.sections ?? []
-            // sections 未带 items 的栏目按 categoryId 补第一页（豆瓣热播/国产/美剧/韩剧）
+            // sections 未带 items 的栏目按 categoryId 补第一页（豆瓣栏目已在
+            // JS 内并行预填，这里只补预填失败的单栏，如日/英/港/动画等）
             for i in homeSections.indices
             where (homeSections[i].items ?? []).isEmpty {
                 guard let cid = homeSections[i].categoryId else { continue }
