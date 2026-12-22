@@ -2150,8 +2150,9 @@ struct TMDBDetailView: View {
                         }
                         .navigationTitle(picker.id)
                         .navigationBarTitleDisplayMode(.inline)
+                        // 悬浮返回只挂根 List，不穿透推入页双箭头
+                        .fullScreenBack()
                     }
-                    .fullScreenBack()
                     .presentationDetents([.medium, .large])
                 }
             }

@@ -278,6 +278,11 @@ struct SubscriptionCardView: View {
 /// 记录被删后（或 id 不存在）显示已删除提示，不崩、不留空页。
 struct SubscriptionDetailView: View {
     let recordId: String
+    // 全屏 cover 呈现时才要悬浮返回（无系统返回/下滑关闭）；
+    // 从媒体库推入时系统返回已在，不叠悬浮钮防双箭头。
+    // 悬浮钮挂栈根页内容（见 body overlay），推入源页后随根页
+    // 换下而消失，源页只剩系统返回（夜社短剧双箭头根因）。
+    var showsFloatingBack = false
 
     @EnvironmentObject private var store: ModuleStore
     @Environment(\.dismiss) private var dismiss
@@ -353,6 +358,13 @@ struct SubscriptionDetailView: View {
             .onAppear { loadHealth() }
             .navigationTitle(record?.name ?? "订阅")
             .navigationBarTitleDisplayMode(.inline)
+            .overlay(alignment: .topLeading) {
+                if showsFloatingBack {
+                    FloatingBackButton { dismiss() }
+                        .padding(.leading, 4).padding(.top, 0)
+                        .zIndex(10)
+                }
+            }
         }
     }
 

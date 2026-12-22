@@ -544,6 +544,10 @@ enum MatchItemCleaner {
 struct FullScreenBackModifier: ViewModifier {
     // 页内已有取消/关闭/完成工具栏时 floating=false，只留那一个；
     // 无自带出口的页才叠悬浮返回。系统返回一律藏，防双钮重叠。
+    // 铁律：只能挂在 NavigationStack 的根页内容上，绝不挂栈本身——
+    // 挂栈外层 overlay 会穿透到推入页（源页/详情页）与系统返回/
+    // 页内悬浮返回重叠成双箭头（夜社短剧源页真机实锤）；挂根页
+    // 推入后根页被换下、悬浮钮随之消失，推入页只剩它自己的返回。
     var floating = true
     @Environment(\.dismiss) private var dismiss
     func body(content: Content) -> some View {
@@ -2021,8 +2025,9 @@ struct DetailView: View {
                 }
                 .navigationTitle("换源")
                 .navigationBarTitleDisplayMode(.inline)
+                // 悬浮返回只挂根 List：推入源页后只剩系统返回，不双箭头
+                .fullScreenBack()
             }
-            .fullScreenBack()
             .presentationDetents([.medium, .large])
         }
     }

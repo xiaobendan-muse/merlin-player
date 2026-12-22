@@ -703,7 +703,7 @@ struct LibraryView: View {
             .fullScreenCover(isPresented: Binding(get: { openSubscriptionId != nil },
                                          set: { if !$0 { openSubscriptionId = nil } })) {
                 if let subId = openSubscriptionId {
-                    SubscriptionDetailView(recordId: subId).fullScreenBack()
+                    SubscriptionDetailView(recordId: subId, showsFloatingBack: true)
                 }
             }
     ) }
