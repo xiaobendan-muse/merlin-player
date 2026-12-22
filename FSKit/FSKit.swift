@@ -699,7 +699,7 @@ private struct FSPlayerTrialView: View {
 
     private var topBar: some View {
         GeometryReader { geo in
-            HStack(spacing: 8) /*右上两钮间距12收窄到8，44热区不重叠防误触*/  {
+            HStack(spacing: -12) /*0.3.117右上再收窄：图标20在44热区居中，spacing8时图标边距32仍太宽(真机)；-12使图标边距12、中心距32*/  {
             // 顶栏不放返回：内嵌详情小返回/全屏 chrome 返回二选一，
             // 内核旧返回份已删净，不与小返回重叠成双箭头
                 Spacer()

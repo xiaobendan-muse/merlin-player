@@ -101,7 +101,7 @@ struct RexOverlay: View {
     // 信息胶囊/时钟仅宽≥700 显示，旋转/字幕音轨/信息/PiP 收进更多菜单。
     private var topBar: some View {
         GeometryReader { geo in
-            HStack(spacing: 8) /*右上两钮间距12收窄到8，44热区不重叠防误触*/  {
+            HStack(spacing: -12) /*0.3.117右上再收窄：图标20在44热区居中，spacing8时图标边距32仍太宽(真机)；-12使图标边距12、中心距32*/  {
             // 顶栏不放返回：内嵌详情小返回/全屏 chrome 返回二选一，
             // 内核旧返回份已删净，不与小返回重叠成双箭头
                 Spacer()
@@ -128,7 +128,7 @@ struct RexOverlay: View {
                 // 三钮中心61pt（0.3.115中心58，用户截图再下移约1毫米≈3pt）：
                 // 对齐公式：窗顶48+topInset8+顶栏居中22+offset(-17)=61pt；
                 // 返回 padding.top 39+22=61pt。三钮同高同尺寸44热区，
-                // 右上两钮间距8（12收窄，热区不重叠）。
+                // 右上两钮 spacing-12，图标边距12（0.3.117真机仍太宽再收窄）。
                 .offset(y: -17) /*再下移3pt与返回中心61平齐*/
                 }
                 if PlayerPrefs.buttonVisible("airplay") {
