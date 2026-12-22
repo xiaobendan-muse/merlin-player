@@ -124,16 +124,18 @@ struct SubscriptionCardView: View {
             .contentShape(RoundedRectangle(cornerRadius: Theme.Radius.xl))
         }
         .buttonStyle(PressableButtonStyle())
-        // 开关 tint 不许白色（0.3.121）：渐变底上白 tint 开/关都是一颗
-        // 白色空胶囊，用户问「这是什么」。accent 填充+深底衬，开/关可辨
-        Toggle("", isOn: Binding(get: { record.enabled },
-                                  set: { onToggle($0) }))
-            .labelsHidden().tint(Theme.accent).scaleEffect(0.75)
-            .padding(.horizontal, 8).padding(.vertical, 4)
-            .background(Color.black.opacity(0.25), in: Capsule())
-            .padding(6)
-            .accessibilityLabel("\(record.name) 订阅开关")
-            .accessibilityValue(record.enabled ? "已开启" : "已关闭")
+        // 右上空胶囊改更新按钮（0.3.121 用户令）：原开关白 tint 成
+        // 白色空胶囊，位置给「更新」；开关移长按菜单关闭源/启用源
+        Button { onUpdate() } label: {
+            Label("更新", systemImage: "arrow.clockwise")
+                .font(.caption.bold()).foregroundStyle(.white)
+                .padding(.horizontal, 10).padding(.vertical, 6)
+                .background(Color.black.opacity(0.25), in: Capsule())
+                .contentShape(Capsule())
+        }
+        .buttonStyle(PressableButtonStyle())
+        .padding(6)
+        .accessibilityLabel("更新\(record.name)订阅")
         }
         .contextMenu {
             Button { onUpdate() } label: {
@@ -148,9 +150,19 @@ struct SubscriptionCardView: View {
                         object: "订阅链接已复制")
                 }
             } label: {
-                Label("复制链接", systemImage: "doc.on.doc")
+                Label("复制订阅链接", systemImage: "doc.on.doc")
             }
             .disabled(record.url?.isEmpty ?? true)
+            // 关闭源/启用源常驻两项（0.3.121 用户令）：不按状态隐藏，
+            // 当前态那项禁用，另一项可点
+            Button { onToggle(false) } label: {
+                Label("关闭源", systemImage: "pause.circle")
+            }
+            .disabled(!record.enabled)
+            Button { onToggle(true) } label: {
+                Label("启用源", systemImage: "play.circle")
+            }
+            .disabled(record.enabled)
             Divider()
             Button(role: .destructive) { onDelete() } label: {
                 Label("删除订阅", systemImage: "trash")
@@ -264,9 +276,19 @@ struct SubscriptionCardView: View {
                         object: "订阅链接已复制")
                 }
             } label: {
-                Label("复制链接", systemImage: "doc.on.doc")
+                Label("复制订阅链接", systemImage: "doc.on.doc")
             }
             .disabled(record.url?.isEmpty ?? true)
+            // 关闭源/启用源常驻两项（0.3.121 用户令）：不按状态隐藏，
+            // 当前态那项禁用，另一项可点
+            Button { onToggle(false) } label: {
+                Label("关闭源", systemImage: "pause.circle")
+            }
+            .disabled(!record.enabled)
+            Button { onToggle(true) } label: {
+                Label("启用源", systemImage: "play.circle")
+            }
+            .disabled(record.enabled)
             Divider()
             Button(role: .destructive) {
                 onDelete()
@@ -546,7 +568,7 @@ struct SubscriptionDetailView: View {
                     }
                     if let url = record.url, !url.isEmpty {
                         Button { UIPasteboard.general.string = url } label: {
-                            Label("复制链接", systemImage: "doc.on.doc")
+                            Label("复制订阅链接", systemImage: "doc.on.doc")
                         }
                     }
                     if let updatedAt = record.updatedAt {
@@ -1249,7 +1271,7 @@ struct SubscriptionBrowseView: View {
             }
             if let url = record.url, !url.isEmpty {
                 Button { UIPasteboard.general.string = url } label: {
-                    Label("复制链接", systemImage: "doc.on.doc")
+                    Label("复制订阅链接", systemImage: "doc.on.doc")
                 }
             }
             Divider()
