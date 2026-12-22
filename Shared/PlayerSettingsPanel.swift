@@ -1020,6 +1020,17 @@ enum InfoStreamProbe {
     }
 }
 
+// MARK: - 顶栏间距唯一定义（三核内嵌 + 全屏共用一份，不许各核再抄字面量）
+// 内嵌右上弹幕D/投屏：图标 20 居中于 44 热区，spacing 8 时图标边距
+// 8+(44-20)=32、中心距 52，真机仍太宽（0.3.116 杯雪截图）；-12 使
+// 图标边距 12、中心距 32，热区重叠 12 由后置投屏钮吃重叠带，
+// 两钮中心点按互不串。全屏行钮 28 布局图标 20，spacing 14 时图标
+// 边距 22、中心距 42 同样偏宽；6 使边距 14、中心距 34。
+enum PlayerChromeLayout {
+    static let inlineTopBarSpacing: CGFloat = -12
+    static let fullscreenRowSpacing: CGFloat = 6
+}
+
 // MARK: - 播放钮/时间唯一定义（三核内嵌 + 全屏共用一份，不许各核再抄）
 // 图标 20 无底、视觉框 28、contentShape 外扩 8 = 热区 44；
 // 倍速非 1 倍附小字只作状态（不是文字胶囊钮）；时间纯文字无底、只加阴影。
@@ -1155,7 +1166,7 @@ struct FullscreenPlayerChrome<AirPlay: View, Progress: View>: View {
                 .shadow(color: .black.opacity(0.8), radius: 2, y: 1)
                 .frame(maxWidth: max(40, geo.size.width - 32))
                 .offset(y: 30)
-            HStack(spacing: 14) {
+            HStack(spacing: PlayerChromeLayout.fullscreenRowSpacing) {
                 iconButton(closeAsBack ? "chevron.left" : "xmark", label: closeAsBack ? "返回" : "关闭", action: onClose)
                 if PlayerPrefs.buttonVisible("airplay") {
                     airPlay().frame(width: 28, height: 28)
@@ -1194,7 +1205,7 @@ struct FullscreenPlayerChrome<AirPlay: View, Progress: View>: View {
     }
 
     private var lowerRow: some View {
-        HStack(spacing: 14) {
+        HStack(spacing: PlayerChromeLayout.fullscreenRowSpacing) {
             if let infoLine, !infoLine.isEmpty {
                 Text(infoLine)
                     .font(.footnote.monospacedDigit()).foregroundStyle(.white)

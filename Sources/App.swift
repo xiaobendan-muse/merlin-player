@@ -368,6 +368,93 @@ final class AudioCompanion: ObservableObject {
     }
 }
 
+// 详情黑顶带状态栏白字（0.3.117 真修）：旧写法导航栏 .hidden +
+// toolbarColorScheme(.dark) 时 SwiftUI 忽略 colorScheme（背景不可见
+// 即不生效），浅色外观下黑字黑底、时间/信号/电量全不见（真机截图）。
+// 正法：导航栏不隐藏、背景透明且 .visible、colorScheme .dark——
+// bar 可见时 barStyle=.black 决定状态栏白字；同时 representable 把
+// 空导航栏（无标题无钮）触摸关掉，透明背景层不拦截三钮触摸
+// （0.3.115 黑背景 visible 拦截真机实锤，本版不恢复那层）。
+// 离页/进全屏恢复 barStyle 与触摸，不污染其他页。子 VC 的
+// preferredStatusBarStyle 导航栈不咨询，只作 hosting 转发时兜底，
+// 主机制是 barStyle，不靠它。
+struct DetailLightStatusBar: UIViewControllerRepresentable {
+    var active: Bool
+    func makeUIViewController(context: Context) -> Controller { Controller() }
+    func updateUIViewController(_ vc: Controller, context: Context) {
+        vc.active = active
+        vc.refresh()
+    }
+    static func dismantleUIViewController(_ vc: Controller, coordinator: ()) {
+        vc.active = false
+        vc.refresh()
+    }
+    final class Controller: UIViewController {
+        var active = false
+        private static var activeControllers =
+            NSHashTable<Controller>.weakObjects()
+        override var preferredStatusBarStyle: UIStatusBarStyle { .lightContent }
+        override func viewDidLoad() {
+            super.viewDidLoad()
+            view.isHidden = true
+            view.isUserInteractionEnabled = false
+            view.backgroundColor = .clear
+        }
+        override func viewWillAppear(_ animated: Bool) {
+            super.viewWillAppear(animated)
+            refresh()
+        }
+        override func viewWillDisappear(_ animated: Bool) {
+            // 推入下页/切 tab/全屏 cover 时先撤，免空 bar 触摸关闭
+            // 污染下页导航栏；同栈详情叠详情靠 activeControllers
+            // 计数，顶页撤时底页已 appear 计数不归零不误恢复
+            Self.activeControllers.remove(self)
+            restoreIfIdle()
+            super.viewWillDisappear(animated)
+        }
+        func refresh() {
+            if active {
+                Self.activeControllers.add(self)
+                apply()
+            } else {
+                Self.activeControllers.remove(self)
+                restoreIfIdle()
+            }
+        }
+        private func apply() {
+            guard let bar = navigationController?.navigationBar else { return }
+            bar.barStyle = .black
+            bar.isUserInteractionEnabled = false
+            navigationController?.setNeedsStatusBarAppearanceUpdate()
+            // SwiftUI 本轮更新可能在 representable 之后重写 bar 外观，
+            // 下一 runloop 再钉一次；已离页/active 关则不钉
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.active,
+                      Self.activeControllers.contains(self),
+                      let bar = self.navigationController?.navigationBar
+                else { return }
+                bar.barStyle = .black
+                bar.isUserInteractionEnabled = false
+                self.navigationController?.setNeedsStatusBarAppearanceUpdate()
+            }
+        }
+        private func restoreIfIdle() {
+            guard Self.activeControllers.count == 0,
+                  let bar = navigationController?.navigationBar else { return }
+            bar.barStyle = .default
+            bar.isUserInteractionEnabled = true
+            navigationController?.setNeedsStatusBarAppearanceUpdate()
+        }
+    }
+}
+extension View {
+    // active=内嵌小窗（黑顶带在场）；全屏 active=false 状态栏隐藏
+    func detailLightStatusBar(active: Bool) -> some View {
+        background(DetailLightStatusBar(active: active)
+            .frame(width: 0, height: 0))
+    }
+}
+
 // 小返回钮（全页唯一形态）：只留小箭头、无圆底无描边，深色页白箭头、
 // 浅色页深箭头，靠阴影在画面上可辨。旧白圆底份已删净，不与系统
 // 玻璃圆底/全屏 chrome 返回重叠成双箭头。
@@ -1801,13 +1888,15 @@ struct DetailView: View {
         .navigationBarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden(true)
         .toolbar(.hidden, for: .tabBar)
-        .toolbar(.hidden, for: .navigationBar)
-        // 内嵌黑顶带上状态栏强制浅色字：浅色外观下默认深色字黑-on-黑，
-        // 时间/信号看不见只剩电量。只声明 toolbarColorScheme dark，
-        // 导航栏本身仍隐藏不占位、不盖播放框；全屏状态栏照旧隐藏。
-        // 不设toolbarBackground visible：导航栏背景层盖黑顶带拦截返回/弹幕/投屏触摸（真机实锤）
-        .toolbarColorScheme(detail != nil && !playerFullscreen ? .dark : nil,
-                            for: .navigationBar)
+        // 黑顶带状态栏白字真修（0.3.117）：导航栏不隐藏+透明背景
+        // visible+dark scheme，barStyle=.black 定白字；空 bar 触摸
+        // 由 detailLightStatusBar 关掉，不拦截三钮（见 App.swift 定义）。
+        // 全屏/非内嵌 bar 隐藏、状态栏随全屏隐藏。
+        .toolbar((!playerFullscreen && (loading || detail != nil)) ? .visible : .hidden, for: .navigationBar)
+        .toolbarBackground(Color.clear, for: .navigationBar)
+        .toolbarBackground((!playerFullscreen && (loading || detail != nil)) ? .visible : .hidden, for: .navigationBar)
+        .toolbarColorScheme((!playerFullscreen && (loading || detail != nil)) ? .dark : nil, for: .navigationBar)
+        .detailLightStatusBar(active: (!playerFullscreen && (loading || detail != nil)))
         .statusBarHidden(playerFullscreen)
         .edgeSwipeBack(enabled: !playerFullscreen)
         .task { if detail == nil { await load() } }
@@ -3061,12 +3150,15 @@ struct PlayerPage: View {
         .navigationBarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden(true)
         .toolbar(.hidden, for: .tabBar)
-        .toolbar(.hidden, for: .navigationBar)
-        // 内嵌小窗同详情口径：黑顶带状态栏浅色字全显（时间/信号/电量），
-        // 内层偏好不许把详情层浅色字覆盖回深色；非内嵌/全屏不声明。
-        // 不设toolbarBackground visible：导航栏背景层盖黑顶带拦截返回/弹幕/投屏触摸（真机实锤）
-        .toolbarColorScheme(inlineEmbedded && !showFullscreen ? .dark : nil,
-                            for: .navigationBar)
+        // 黑顶带状态栏白字真修（0.3.117）：导航栏不隐藏+透明背景
+        // visible+dark scheme，barStyle=.black 定白字；空 bar 触摸
+        // 由 detailLightStatusBar 关掉，不拦截三钮（见 App.swift 定义）。
+        // 全屏/非内嵌 bar 隐藏、状态栏随全屏隐藏。
+        .toolbar((inlineEmbedded && !showFullscreen) ? .visible : .hidden, for: .navigationBar)
+        .toolbarBackground(Color.clear, for: .navigationBar)
+        .toolbarBackground((inlineEmbedded && !showFullscreen) ? .visible : .hidden, for: .navigationBar)
+        .toolbarColorScheme((inlineEmbedded && !showFullscreen) ? .dark : nil, for: .navigationBar)
+        .detailLightStatusBar(active: (inlineEmbedded && !showFullscreen))
         .task {
             if let poster = (detail.poster?.isEmpty == false ? detail.poster : sourceItem?.poster) {
                 UserDefaults.standard.set(poster, forKey: "nowPlaying.artworkURL")

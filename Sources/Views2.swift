@@ -1784,12 +1784,15 @@ struct TMDBDetailView: View {
         .navigationBarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden(true)
         .toolbar(.hidden, for: .tabBar)
-        .toolbar(.hidden, for: .navigationBar)
-        // 内嵌黑顶带上状态栏强制浅色字（时间/信号/电量全显，防深色字
-        // 黑-on-黑只剩电量）；导航栏仍隐藏不盖播放框，全屏照旧隐藏。
-        // 不设toolbarBackground visible：导航栏背景层盖黑顶带拦截返回/弹幕/投屏触摸（真机实锤）；
-        // 只声明 toolbarColorScheme dark 让黑顶带上状态栏白字（与源详情同口径）
-        .toolbarColorScheme(playerFullscreen ? nil : .dark, for: .navigationBar)
+        // 黑顶带状态栏白字真修（0.3.117）：导航栏不隐藏+透明背景
+        // visible+dark scheme，barStyle=.black 定白字；空 bar 触摸
+        // 由 detailLightStatusBar 关掉，不拦截三钮（见 App.swift 定义）。
+        // 全屏/非内嵌 bar 隐藏、状态栏随全屏隐藏。
+        .toolbar(!playerFullscreen ? .visible : .hidden, for: .navigationBar)
+        .toolbarBackground(Color.clear, for: .navigationBar)
+        .toolbarBackground(!playerFullscreen ? .visible : .hidden, for: .navigationBar)
+        .toolbarColorScheme(!playerFullscreen ? .dark : nil, for: .navigationBar)
+        .detailLightStatusBar(active: !playerFullscreen)
         .statusBarHidden(playerFullscreen)
         .edgeSwipeBack(enabled: !playerFullscreen)
         .task(id: item.id) {
@@ -4113,12 +4116,15 @@ struct EmbyDetailView: View {
         .navigationBarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden(true)
         .toolbar(.hidden, for: .tabBar)
-        .toolbar(.hidden, for: .navigationBar)
-        // 内嵌黑顶带上状态栏强制浅色字（时间/信号/电量全显，防深色字
-        // 黑-on-黑只剩电量）；导航栏仍隐藏不盖播放框，全屏照旧隐藏。
-        // 不设toolbarBackground visible：导航栏背景层盖黑顶带拦截返回/弹幕/投屏触摸（真机实锤）；
-        // 只声明 toolbarColorScheme dark 让黑顶带上状态栏白字（与源详情同口径）
-        .toolbarColorScheme(playerFullscreen ? nil : .dark, for: .navigationBar)
+        // 黑顶带状态栏白字真修（0.3.117）：导航栏不隐藏+透明背景
+        // visible+dark scheme，barStyle=.black 定白字；空 bar 触摸
+        // 由 detailLightStatusBar 关掉，不拦截三钮（见 App.swift 定义）。
+        // 全屏/非内嵌 bar 隐藏、状态栏随全屏隐藏。
+        .toolbar(!playerFullscreen ? .visible : .hidden, for: .navigationBar)
+        .toolbarBackground(Color.clear, for: .navigationBar)
+        .toolbarBackground(!playerFullscreen ? .visible : .hidden, for: .navigationBar)
+        .toolbarColorScheme(!playerFullscreen ? .dark : nil, for: .navigationBar)
+        .detailLightStatusBar(active: !playerFullscreen)
         .statusBarHidden(playerFullscreen)
         .edgeSwipeBack(enabled: !playerFullscreen)
         .task { await loadEpisodes() }
@@ -4885,17 +4891,22 @@ struct DirectPlayerPage: View {
                maxHeight: inlineWindow ? UIScreen.main.bounds.width * 9 / 16 : .infinity)
         // 不 clipped：同上，顶栏按钮 offset 出窗外不许被裁
         .animation(Theme.Motion.drawer, value: showDanmakuPanel)
-        .navigationTitle(activeTitle)
+        // 内嵌时导航栏为状态栏白字而可见，标题须空免片名露黑顶带中央
+        .navigationTitle(inlineWindow ? "" : activeTitle)
         .navigationBarTitleDisplayMode(.inline)
         // 系统返回一律藏：详情小返回/全屏 chrome/独立小返回三选一，
         // 不许系统玻璃圆底再叠一份（Emby/猫详情重叠旧口）
         .navigationBarBackButtonHidden(true)
         .toolbar(.hidden, for: .tabBar)
-        .toolbar(.hidden, for: .navigationBar)
-        // 内嵌小窗同详情口径：黑顶带状态栏浅色字全显，内层不覆盖回深色
-        // 不设toolbarBackground visible：导航栏背景层盖黑顶带拦截返回/弹幕/投屏触摸（真机实锤）；
-        // 只声明 toolbarColorScheme dark（与源详情同口径）
+        // 黑顶带状态栏白字真修（0.3.117）：导航栏不隐藏+透明背景
+        // visible+dark scheme，barStyle=.black 定白字；空 bar 触摸
+        // 由 detailLightStatusBar 关掉，不拦截三钮（见 App.swift 定义）。
+        // 全屏/非内嵌 bar 隐藏、状态栏随全屏隐藏。
+        .toolbar(inlineWindow ? .visible : .hidden, for: .navigationBar)
+        .toolbarBackground(Color.clear, for: .navigationBar)
+        .toolbarBackground(inlineWindow ? .visible : .hidden, for: .navigationBar)
         .toolbarColorScheme(inlineWindow ? .dark : nil, for: .navigationBar)
+        .detailLightStatusBar(active: inlineWindow)
         .onChange(of: showFullscreen) { shown in
             onFullscreenChange?(shown)
             OrientationResolver.inlineMode = !shown

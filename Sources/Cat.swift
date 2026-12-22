@@ -1072,10 +1072,15 @@ struct CatDetailView: View {
         .navigationBarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden(true)
         .toolbar(.hidden, for: .tabBar)
-        .toolbar(.hidden, for: .navigationBar)
-        // 黑顶带状态栏白字（与源/TMDB/Emby 详情同口径）；不设
-        // toolbarBackground visible，背景层会盖顶带拦截三钮触摸
-        .toolbarColorScheme(playerFullscreen ? nil : .dark, for: .navigationBar)
+        // 黑顶带状态栏白字真修（0.3.117）：导航栏不隐藏+透明背景
+        // visible+dark scheme，barStyle=.black 定白字；空 bar 触摸
+        // 由 detailLightStatusBar 关掉，不拦截三钮（见 App.swift 定义）。
+        // 全屏/非内嵌 bar 隐藏、状态栏随全屏隐藏。
+        .toolbar(!playerFullscreen ? .visible : .hidden, for: .navigationBar)
+        .toolbarBackground(Color.clear, for: .navigationBar)
+        .toolbarBackground(!playerFullscreen ? .visible : .hidden, for: .navigationBar)
+        .toolbarColorScheme(!playerFullscreen ? .dark : nil, for: .navigationBar)
+        .detailLightStatusBar(active: !playerFullscreen)
         .edgeSwipeBack(enabled: !playerFullscreen)
         .task { if detail == nil { await loadDetail() } }
         .onDisappear {
