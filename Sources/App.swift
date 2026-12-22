@@ -1973,10 +1973,19 @@ struct DetailView: View {
                         .multilineTextAlignment(.center).padding(.horizontal)
                     Button("重试") { Task { await load() } }
                 }
+                .padding(.top, 80)
+                // 错误态补黑顶带与骨架/详情同口径（0.3.120 修 4 号复核漏态：
+                // 旧版 active 只认 loading/detail，报错终态关白字回深色字，
+                // 与猫/TMDB/Emby 无条件不一致）；黑带在场白字才成立，
+                // 不只改条件免白字落浅底看不见
+                .background(alignment: .top) {
+                    Color.black.frame(height: 110)
+                        .ignoresSafeArea(edges: .top)
+                }
                 // 错误态也只留一个小返回（旧版此分支无可见返回，
                 // 系统返回又被藏，只剩边缘右滑）
                 .overlay(alignment: .topLeading) {
-                    FloatingBackButton { dismissDetail() }
+                    FloatingBackButton(onDark: true) { dismissDetail() }
                         .padding(.leading, 4).padding(.top, 39) /*三钮再下移3pt中心61*/.zIndex(20)
                 }
             }
@@ -1989,11 +1998,11 @@ struct DetailView: View {
         // visible+dark scheme，barStyle=.black 定白字；空 bar 触摸
         // 由 detailLightStatusBar 关掉，不拦截三钮（见 App.swift 定义）。
         // 全屏/非内嵌 bar 隐藏、状态栏随全屏隐藏。
-        .toolbar((!playerFullscreen && (loading || detail != nil)) ? .visible : .hidden, for: .navigationBar)
+        .toolbar((!playerFullscreen) ? .visible : .hidden, for: .navigationBar)
         .toolbarBackground(Color.clear, for: .navigationBar)
-        .toolbarBackground((!playerFullscreen && (loading || detail != nil)) ? .visible : .hidden, for: .navigationBar)
-        .toolbarColorScheme((!playerFullscreen && (loading || detail != nil)) ? .dark : nil, for: .navigationBar)
-        .detailLightStatusBar(active: (!playerFullscreen && (loading || detail != nil)))
+        .toolbarBackground((!playerFullscreen) ? .visible : .hidden, for: .navigationBar)
+        .toolbarColorScheme((!playerFullscreen) ? .dark : nil, for: .navigationBar)
+        .detailLightStatusBar(active: (!playerFullscreen))
         .statusBarHidden(playerFullscreen)
         .edgeSwipeBack(enabled: !playerFullscreen)
         .task { if detail == nil { await load() } }

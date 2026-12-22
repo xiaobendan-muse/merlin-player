@@ -921,6 +921,10 @@ struct LibraryView: View {
                 // 不再是订阅大卡竖排（0.3.118 真机反证，4 号复核指出内页没代码）
                 SubscriptionBrowseView(
                     records: store.subscriptions.filter { $0.enabled },
+                    serverEntries: entries.filter {
+                        if case .module = $0.payload { return false }
+                        return true
+                    },
                     onOpenDetail: { openSubscriptionId = $0.id },
                     onUpdate: { record in
                         Task {
@@ -1778,7 +1782,9 @@ struct LibraryView: View {
     private func folderGridContent(_ folder: LibraryFolder, width: CGFloat,
                                    phase: Double) -> some View {
         LazyVGrid(columns: gridColumns(width: width), spacing: 16) {
-            ForEach(Array(folder.memberIds.enumerated()), id: \.element) { pair in
+            ForEach(Array(folder.memberIds.filter {
+                $0 != "hamo:lab.douban-discover"
+            }.enumerated()), id: \.element) { pair in
                 if let entry = entriesById[pair.element] {
                     entryCell(entry, index: pair.offset, width: width,
                               phase: phase, context: .folder(folder.id))

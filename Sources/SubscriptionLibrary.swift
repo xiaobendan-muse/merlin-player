@@ -849,6 +849,10 @@ struct SubscriptionDetailView: View {
 /// 源级配置/停用/删除走长按菜单，不占行面。
 struct SubscriptionBrowseView: View {
     let records: [SubscriptionRecord]
+    /// 混合胶囊「网盘与服务器」成员（Emby/猫源，0.3.120 补 0.3.119
+    /// 没做满）：与订阅胶囊同排，点行进各自原页；服务器不做逐源
+    /// 健康检测，不假装有健康条计数。
+    var serverEntries: [LibraryEntry] = []
     let onOpenDetail: (SubscriptionRecord) -> Void
     let onUpdate: (SubscriptionRecord) -> Void
     let onDelete: (SubscriptionRecord) -> Void
@@ -863,6 +867,17 @@ struct SubscriptionBrowseView: View {
     @State private var detectTasks: [String: Task<Void, Never>] = [:]
     @State private var configModule: JSModule?
     @State private var pendingDeleteModule: JSModule?
+    // 选择/编辑（0.3.120 补映匣内页右上两钮）：多选当前胶囊的源，
+    // 批量启用/停用/删除；编辑菜单含全选/反选。不做源排序——
+    // 模块顺序归订阅更新，本地排了下次更新就冲掉，不假装能排。
+    @State private var selecting = false
+    @State private var selectedModuleIds: Set<String> = []
+    @State private var showBatchDelete = false
+
+    private static let serversId = "__servers__"
+    private var showingServers: Bool {
+        selectedId == Self.serversId && !serverEntries.isEmpty
+    }
 
     private var selected: SubscriptionRecord? {
         records.first { $0.id == selectedId } ?? records.first
@@ -870,10 +885,15 @@ struct SubscriptionBrowseView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
+            browseHeader
             capsuleRow
-            if let record = selected {
+            if showingServers {
+                serverCard
+                serverList
+            } else if let record = selected {
                 let modules = store.modules(in: record)
                 healthCard(record, modules: modules)
+                if selecting { batchBar(modules: modules) }
                 sourceList(record, modules: modules)
             }
         }
@@ -908,6 +928,123 @@ struct SubscriptionBrowseView: View {
         } message: {
             Text("此操作不可撤销，重新导入订阅可恢复模块")
         }
+        .confirmationDialog(
+            "删除选中的 \(selectedModuleIds.count) 个模块？",
+            isPresented: $showBatchDelete,
+            titleVisibility: .visible
+        ) {
+            Button("删除模块及其配置/缓存", role: .destructive) {
+                for module in store.modules where selectedModuleIds.contains(module.id) {
+                    store.remove(module)
+                }
+                selectedModuleIds = []
+                selecting = false
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("此操作不可撤销，重新导入订阅可恢复模块")
+        }
+    }
+
+    // MARK: 选择/编辑头（照映匣内页右上）
+
+    private var browseHeader: some View {
+        HStack(spacing: 16) {
+            Spacer()
+            if selecting {
+                Button("完成") {
+                    selecting = false
+                    selectedModuleIds = []
+                }
+                .font(.subheadline.bold())
+            } else {
+                Button("选择") { selecting = true }
+                    .font(.subheadline)
+                    .disabled(showingServers)
+                Menu {
+                    Button {
+                        selecting = true
+                        if let record = selected {
+                            selectedModuleIds = Set(store.modules(in: record).map { $0.id })
+                        }
+                    } label: { Label("全选当前订阅源", systemImage: "checkmark.circle") }
+                    Button {
+                        selecting = true
+                        if let record = selected {
+                            let all = Set(store.modules(in: record).map { $0.id })
+                            selectedModuleIds = all.subtracting(selectedModuleIds)
+                        }
+                    } label: { Label("反选", systemImage: "arrow.left.arrow.right.circle") }
+                } label: {
+                    Text("编辑").font(.subheadline)
+                }
+                .disabled(showingServers)
+            }
+        }
+    }
+
+    private func batchBar(modules: [JSModule]) -> some View {
+        HStack(spacing: 16) {
+            Text("已选 \(selectedModuleIds.count) 个")
+                .font(.footnote).foregroundStyle(.secondary)
+            Spacer()
+            Button("启用") {
+                selectedModuleIds.forEach { store.setModuleEnabled($0, true) }
+            }.disabled(selectedModuleIds.isEmpty)
+            Button("停用") {
+                selectedModuleIds.forEach { store.setModuleEnabled($0, false) }
+            }.disabled(selectedModuleIds.isEmpty)
+            Button("删除", role: .destructive) {
+                showBatchDelete = true
+            }.disabled(selectedModuleIds.isEmpty)
+        }
+        .font(.subheadline)
+    }
+
+    // MARK: 网盘与服务器混合胶囊内容
+
+    private var serverCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text("\(serverEntries.count)").font(.system(size: 40, weight: .bold))
+                Text("服务器").foregroundStyle(.secondary)
+            }
+            Text("Emby 与猫源不做逐源健康检测，点行进原页看连通。")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(18)
+        .background(Theme.card, in: RoundedRectangle(cornerRadius: Theme.Radius.xl))
+    }
+
+    private var serverList: some View {
+        VStack(spacing: 0) {
+            ForEach(Array(serverEntries.enumerated()), id: \.element.id) { pair in
+                NavigationLink {
+                    libraryEntryDestination(pair.element)
+                } label: {
+                    HStack(spacing: 14) {
+                        LibraryEntryIcon(entry: pair.element, size: 44)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(pair.element.title)
+                                .font(.body).foregroundStyle(.primary).lineLimit(1)
+                            Text(pair.element.subtitle)
+                                .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                        }
+                        Spacer(minLength: 8)
+                        Image(systemName: "chevron.right")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    .padding(.horizontal, 14).padding(.vertical, 10)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(PressableButtonStyle())
+                if pair.offset < serverEntries.count - 1 {
+                    Divider().padding(.leading, 68)
+                }
+            }
+        }
+        .background(Theme.card, in: RoundedRectangle(cornerRadius: Theme.Radius.xl))
     }
 
     // MARK: 分类胶囊（一条订阅一个，名 + 源数）
@@ -915,9 +1052,40 @@ struct SubscriptionBrowseView: View {
     private var capsuleRow: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 10) {
-                ForEach(records) { record in
-                    let isSelected = record.id == selected?.id
+                if !serverEntries.isEmpty {
+                    let isSelected = showingServers
                     Button {
+                        selecting = false
+                        selectedModuleIds = []
+                        withAnimation(Theme.Motion.base) {
+                            selectedId = Self.serversId
+                        }
+                    } label: {
+                        HStack(spacing: 6) {
+                            Text("网盘与服务器").lineLimit(1)
+                            Text("\(serverEntries.count)")
+                                .foregroundStyle(isSelected
+                                                 ? Theme.selectedFg.opacity(0.65)
+                                                 : Color.secondary)
+                        }
+                        .font(.subheadline.weight(isSelected ? .semibold : .regular))
+                        .foregroundStyle(isSelected ? Theme.selectedFg : Color.primary)
+                        .padding(.horizontal, 16).padding(.vertical, 10)
+                        .background(isSelected ? Theme.selectedBg : Theme.card,
+                                    in: Capsule())
+                        .overlay(Capsule().stroke(
+                            isSelected ? Color.clear : Theme.chipBorder, lineWidth: 1))
+                        .contentShape(Capsule())
+                    }
+                    .buttonStyle(PressableButtonStyle())
+                    .accessibilityLabel("网盘与服务器，\(serverEntries.count) 个")
+                    .accessibilityAddTraits(isSelected ? [.isSelected] : [])
+                }
+                ForEach(records) { record in
+                    let isSelected = !showingServers && record.id == selected?.id
+                    Button {
+                        selecting = false
+                        selectedModuleIds = []
                         withAnimation(Theme.Motion.base) { selectedId = record.id }
                     } label: {
                         HStack(spacing: 6) {
@@ -1087,12 +1255,59 @@ struct SubscriptionBrowseView: View {
         }
     }
 
+    @ViewBuilder
     private func sourceRow(_ record: SubscriptionRecord,
                            module: JSModule) -> some View {
-        NavigationLink {
-            ModuleHomeView(module: module)
+        if selecting {
+            Button {
+                if selectedModuleIds.contains(module.id) {
+                    selectedModuleIds.remove(module.id)
+                } else {
+                    selectedModuleIds.insert(module.id)
+                }
+            } label: { sourceRowLabel(record, module: module) }
+            .buttonStyle(PressableButtonStyle())
+        } else {
+            NavigationLink {
+                ModuleHomeView(module: module)
+            } label: { sourceRowLabel(record, module: module) }
+            .buttonStyle(PressableButtonStyle())
+            .contextMenu { sourceContextMenu(module) }
+        }
+    }
+
+    @ViewBuilder
+    private func sourceContextMenu(_ module: JSModule) -> some View {
+        if let schema = module.configSchemaJSON, !schema.isEmpty {
+            Button { configModule = module } label: {
+                Label("模块配置", systemImage: "slider.horizontal.3")
+            }
+        }
+        Button {
+            store.setModuleEnabled(module.id, !module.isEnabled)
         } label: {
+            Label(module.isEnabled ? "停用模块" : "启用模块",
+                  systemImage: module.isEnabled ? "pause.circle" : "play.circle")
+        }
+        Button { UIPasteboard.general.string = module.id } label: {
+            Label("复制模块 ID", systemImage: "doc.on.doc")
+        }
+        Divider()
+        Button(role: .destructive) { pendingDeleteModule = module } label: {
+            Label("删除模块", systemImage: "trash")
+        }
+    }
+
+    private func sourceRowLabel(_ record: SubscriptionRecord,
+                                module: JSModule) -> some View {
             HStack(spacing: 14) {
+                if selecting {
+                    Image(systemName: selectedModuleIds.contains(module.id)
+                          ? "checkmark.circle.fill" : "circle")
+                        .font(.title3)
+                        .foregroundStyle(selectedModuleIds.contains(module.id)
+                                         ? Theme.accent : Color.secondary)
+                }
                 Text(String((module.name.isEmpty ? module.id : module.name).prefix(1)))
                     .font(.headline.bold()).foregroundStyle(.white)
                     .frame(width: 44, height: 44)
@@ -1121,28 +1336,6 @@ struct SubscriptionBrowseView: View {
             .contentShape(Rectangle())
             .opacity(module.isEnabled ? 1 : 0.45)
             .grayscale(module.isEnabled ? 0 : 0.9)
-        }
-        .buttonStyle(PressableButtonStyle())
-        .contextMenu {
-            if let schema = module.configSchemaJSON, !schema.isEmpty {
-                Button { configModule = module } label: {
-                    Label("模块配置", systemImage: "slider.horizontal.3")
-                }
-            }
-            Button {
-                store.setModuleEnabled(module.id, !module.isEnabled)
-            } label: {
-                Label(module.isEnabled ? "停用模块" : "启用模块",
-                      systemImage: module.isEnabled ? "pause.circle" : "play.circle")
-            }
-            Button { UIPasteboard.general.string = module.id } label: {
-                Label("复制模块 ID", systemImage: "doc.on.doc")
-            }
-            Divider()
-            Button(role: .destructive) { pendingDeleteModule = module } label: {
-                Label("删除模块", systemImage: "trash")
-            }
-        }
     }
 
     /// 首字色块配色照映匣多彩方块：按模块 id 稳定取色，同源每次同色。

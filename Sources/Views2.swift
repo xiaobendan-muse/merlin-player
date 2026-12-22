@@ -335,6 +335,7 @@ final class DiscoverSourceStore: ObservableObject {
     }
     func select(_ value: String) {
         // 同值也赋值并递增令牌：强制观察页重算有效源，杜绝同值死按钮
+        objectWillChange.send()
         source = value
         UserDefaults.standard.set(value, forKey: Self.defaultsKey)
         selectionToken += 1
@@ -375,8 +376,11 @@ struct DiscoverSourcePicker: View {
             capsule("豆瓣", icon: "star.fill", value: "douban")
         }
         .padding(.horizontal, 16).padding(.vertical, 10)
+        .background(Theme.bg)
+        .contentShape(Rectangle())
+        .allowsHitTesting(true)
         // 胶囊行在分类/筛选/列表之上且不被其背景层盖：显式抬层保点按
-        .zIndex(1)
+        .zIndex(10)
         .alert("豆瓣发现已关闭", isPresented: $showDoubanHint) {
             Button("知道了", role: .cancel) {}
         } message: {
@@ -390,6 +394,9 @@ struct DiscoverSourcePicker: View {
             // 豆瓣被关点豆瓣：alert+toast 双反馈，不做死按钮
             if value == "tmdb", tmdbKey.isEmpty {
                 withAnimation(Theme.Motion.base) { discover.select(value) }
+                NotificationCenter.default.post(
+                    name: Notification.Name("MerlinToast"),
+                    object: "已切到 TMDB，还没填 Key")
             } else if value == "douban", !doubanAvailable {
                 showDoubanHint = true
                 NotificationCenter.default.post(
@@ -422,7 +429,10 @@ struct DiscoverSourcePicker: View {
                 }
                 .contentShape(Capsule())
         }
-        .buttonStyle(PressableButtonStyle())
+        // 胶囊不用 Pressable 样式（0.3.120）：真机豆瓣页点 TMDB 没反应，
+        // 投递链逐段排除时把按钮样式一并摘掉，plain + 整胶囊热区
+        .buttonStyle(.plain)
+        .contentShape(Capsule())
         .accessibilityLabel(title)
         .accessibilityAddTraits(active ? .isSelected : [])
     }
@@ -487,7 +497,6 @@ struct TMDBHomeView: View {
             ZStack {
                 Theme.bg.ignoresSafeArea()
                 VStack(spacing: 0) {
-                discoverPicker
                 if effectiveSource == "douban",
                    let m = store.modules.first(where: { $0.id == "lab.douban-discover" }),
                    store.isModuleEnabled(m) {
@@ -602,6 +611,12 @@ struct TMDBHomeView: View {
                 }
                 }
             }
+            // 胶囊提 safeAreaInset 顶层（0.3.120）：旧版在 VStack 流内，
+            // 下面 ModuleHomeView 的 ZStack 背景 ignoresSafeArea 向上
+            // 扩张盖住胶囊区、Color 吃触摸，zIndex 只在 VStack 内排序
+            // 挡不住跨层扩张——真机豆瓣页点 TMDB 没反应。inset 层在
+            // 内容之上且内容自动让位，投递不经下面任何一层。
+            .safeAreaInset(edge: .top, spacing: 0) { discoverPicker }
             .navigationTitle("Fengplayer")
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
@@ -750,7 +765,6 @@ struct TMDBGridView: View {
             // 分类网格顶部常显双胶囊（放筛选上面），与首页同位；状态认
             // 唯一状态源：同值点 TMDB 重拉本网格（保筛选），点豆瓣切源
             // 退回首页豆瓣页，提示 alert 在本页弹
-            DiscoverSourcePicker(scope: .tmdbGrid, pageSource: "tmdb")
             if filterable {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
@@ -810,6 +824,10 @@ struct TMDBGridView: View {
             }
         }
         .background(Theme.bg.ignoresSafeArea())
+        // 网格胶囊同提 inset 顶层，免 ScrollView 背景扩张盖点按（0.3.120）
+        .safeAreaInset(edge: .top, spacing: 0) {
+            DiscoverSourcePicker(scope: .tmdbGrid, pageSource: "tmdb")
+        }
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
         .onChange(of: discover.reselectToken(.tmdbGrid)) { _, _ in
@@ -6150,7 +6168,7 @@ struct MerlinPlayerView: View {
         if let v = PlaybackInfoFormat.join([
             PlaybackInfoFormat.bitrate(coordinator.videoBitrate).map { "码率 \($0)" },
             PlaybackInfoFormat.speed(coordinator.downloadSpeed).map { "下载 \($0)" },
-        ]) { lines.append((icon: "gauge.with.dots.needle.33percent", text: v)) }
+        ]) { lines.append((icon: "gauge.with.dots.needle.50percent", text: v)) }
         return lines
     }
 
