@@ -2115,7 +2115,7 @@ struct DetailView: View {
             LazyVGrid(columns: [GridItem(.flexible(), spacing: 10),
                                 GridItem(.flexible(), spacing: 10)], spacing: 10) {
                 ForEach(Array(matchResults.flatMap { pair in
-                    pair.1.prefix(6).map { (pair.0, $0) }
+                    pair.1.prefix(3) /*同模块封顶3防刷屏*/.map { (pair.0, $0) }
                 }.enumerated()), id: \.offset) { _, pair in
                     Button {
                         didAutoMatchPlay = true
@@ -2226,7 +2226,14 @@ struct DetailView: View {
                 cancelled: Task.isCancelled)
             if Task.isCancelled { return nil }
             var scored: [(Item, Bool, Int)] = []
+            var seenTitles = Set<String>()
             for it in r.items {
+                // 未找到/空结果不占卡；解说预告花絮类非正片过滤；同源同标题去重
+                if it.title.trimmingCharacters(in: .whitespaces).isEmpty
+                    || ["解说","预告","花絮","导演新作","未找到","暂无","幕后","访谈","影评","盘点","混剪"].contains(where: { it.title.contains($0) }) { continue }
+                let dedupeKey = norm(it.title)
+                if seenTitles.contains(dedupeKey) { continue }
+                seenTitles.insert(dedupeKey)
                 let nt = norm(it.title)
                 if nt == target {
                     scored.append((it, true, yearRank(it)))

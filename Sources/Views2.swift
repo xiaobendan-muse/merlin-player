@@ -2235,8 +2235,12 @@ struct TMDBDetailView: View {
                     cancelled: Task.isCancelled)
                 return nil
             }
-            let exact = r.items.filter { norm($0.title) == normalizeTitle }
-            let loose = r.items.filter { it in
+            let cleanItems = r.items.filter { it in
+                !it.title.trimmingCharacters(in: .whitespaces).isEmpty
+                && !["解说","预告","花絮","导演新作","未找到","暂无","幕后","访谈","影评","盘点","混剪"].contains(where: { it.title.contains($0) })
+            }
+            let exact = cleanItems.filter { norm($0.title) == normalizeTitle }
+            let loose = cleanItems.filter { it in
                 let nt = norm(it.title)
                 guard nt.count >= 2, normalizeTitle.count >= 2,
                       nt != normalizeTitle else { return false }
