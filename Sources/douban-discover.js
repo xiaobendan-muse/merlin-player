@@ -3,20 +3,27 @@
 const base = "https://movie.douban.com/";
 const tags = ["热门", "最新", "经典", "豆瓣高分", "冷门佳片", "华语", "欧美", "韩国", "日本",
   "动作", "喜剧", "爱情", "科幻", "悬疑", "恐怖", "治愈", "动画"];
+// 剧集类筛选（0.3.120 补）：旧版只有电影挂 tag 筛选，国产剧等
+// 其他分类无筛选（真机图）。豆瓣 search_subjects 的 tag 只能一个，
+// 剧集类保分类 tag、筛选走 sort：热门 recommend/最新 time/豆瓣高分
+// rank，与电影标签行同口径三档。sort=rank 沙盒实拉国产剧回高分序。
+const sortFilter = { key: "sort", name: "排序", options: [
+  { name: "热门", value: "" }, { name: "最新", value: "time" },
+  { name: "豆瓣高分", value: "rank" }] };
 const groups = [
-  { id: "recommended", name: "推荐", type: "tv", tag: "热门" },
+  { id: "recommended", name: "推荐", type: "tv", tag: "热门", filters: [sortFilter] },
   { id: "movie", name: "电影", type: "movie", tag: "热门",
     filters: [{ key: "tag", name: "标签",
       options: tags.map((name, i) => ({ name, value: i ? name : "" })) }] },
-  { id: "cn", name: "国产剧", type: "tv", tag: "国产剧" },
-  { id: "us", name: "美剧", type: "tv", tag: "美剧" },
-  { id: "kr", name: "韩剧", type: "tv", tag: "韩剧" },
-  { id: "jp", name: "日剧", type: "tv", tag: "日剧" },
-  { id: "uk", name: "英剧", type: "tv", tag: "英剧" },
-  { id: "hk", name: "港剧", type: "tv", tag: "港剧" },
-  { id: "anime", name: "动画", type: "tv", tag: "日本动画" },
-  { id: "variety", name: "综艺", type: "tv", tag: "综艺" },
-  { id: "doc", name: "纪录片", type: "tv", tag: "纪录片" }
+  { id: "cn", name: "国产剧", type: "tv", tag: "国产剧", filters: [sortFilter] },
+  { id: "us", name: "美剧", type: "tv", tag: "美剧", filters: [sortFilter] },
+  { id: "kr", name: "韩剧", type: "tv", tag: "韩剧", filters: [sortFilter] },
+  { id: "jp", name: "日剧", type: "tv", tag: "日剧", filters: [sortFilter] },
+  { id: "uk", name: "英剧", type: "tv", tag: "英剧", filters: [sortFilter] },
+  { id: "hk", name: "港剧", type: "tv", tag: "港剧", filters: [sortFilter] },
+  { id: "anime", name: "动画", type: "tv", tag: "日本动画", filters: [sortFilter] },
+  { id: "variety", name: "综艺", type: "tv", tag: "综艺", filters: [sortFilter] },
+  { id: "doc", name: "纪录片", type: "tv", tag: "纪录片", filters: [sortFilter] }
 ];
 
 function artwork(url) {
@@ -39,11 +46,14 @@ async function category({ categoryId, page = 1, filters = {}, siteId }) {
   const movie = categoryId === "movie";
   const type = group?.type || "tv";
   const tag = movie ? filters.tag || "热门" : group?.tag;
+  const sort = movie ? "recommend" : filters.sort || "recommend";
   if (!group || (siteId && siteId !== "douban") || !Number.isSafeInteger(page) || page < 1 ||
-      Object.keys(filters).some(key => key !== "tag" || !movie) || (movie && !tags.includes(tag)))
+      Object.keys(filters).some(key => movie ? key !== "tag" : key !== "sort") ||
+      (movie && !tags.includes(tag)) ||
+      (!movie && !["recommend", "time", "rank"].includes(sort)))
     throw new Error("豆瓣分类、筛选或页码无效");
   const data = await get(base + "j/search_subjects", {
-    type, tag, sort: "recommend", page_limit: 20, page_start: (page - 1) * 20
+    type, tag, sort, page_limit: 20, page_start: (page - 1) * 20
   }, base + "explore");
   if (!Array.isArray(data.subjects)) throw new Error("豆瓣未返回影片列表");
   const seen = new Set(), items = [];
@@ -160,7 +170,7 @@ async function detail({ itemId, ref }) {
 
 globalThis.hawk = {
   apiVersion: 3, type: "source",
-  meta: { id: "lab.douban-discover", name: "豆瓣发现", category: "video", version: "1.1.1",
+  meta: { id: "lab.douban-discover", name: "豆瓣发现", category: "video", version: "1.1.2",
     author: "Lab", homepage: base, supportSections: true, description: "热门电影预告片、热播剧集与分类浏览" },
   capabilities: ["home", "category", "detail"],
   cache: { home: { ttl: 0 } },
