@@ -1727,7 +1727,7 @@ struct TMDBDetailView: View {
                 if !playerFullscreen {
                     FloatingBackButton(onDark: true) { dismissDetail() } // 黑边常驻不跟控件隐
                         .padding(.leading, 4)
-                        .padding(.top, 30)
+                        .padding(.top, 36) /*三钮真下移6pt中心58*/
                         .zIndex(20)
                 }
             }
@@ -1741,9 +1741,7 @@ struct TMDBDetailView: View {
         .toolbar(.hidden, for: .navigationBar)
         // 内嵌黑顶带上状态栏强制浅色字（时间/信号/电量全显，防深色字
         // 黑-on-黑只剩电量）；导航栏仍隐藏不盖播放框，全屏照旧隐藏。
-        .toolbarBackground(Color.black, for: .navigationBar)
-        .toolbarBackground(playerFullscreen ? .hidden : .visible, for: .navigationBar)
-        .toolbarColorScheme(playerFullscreen ? nil : .dark, for: .navigationBar)
+        // 不设toolbarBackground visible：导航栏背景层盖黑顶带拦截返回/弹幕/投屏触摸（真机实锤）
         .statusBarHidden(playerFullscreen)
         .edgeSwipeBack(enabled: !playerFullscreen)
         .task(id: item.id) {
@@ -3933,7 +3931,7 @@ struct EmbyDetailView: View {
                 if !playerFullscreen {
                     FloatingBackButton(onDark: true) { dismissDetail() } // 黑边常驻不跟控件隐
                         .padding(.leading, 4)
-                        .padding(.top, 30)
+                        .padding(.top, 36) /*三钮真下移6pt中心58*/
                         .zIndex(20)
                 }
             }
@@ -3947,9 +3945,7 @@ struct EmbyDetailView: View {
         .toolbar(.hidden, for: .navigationBar)
         // 内嵌黑顶带上状态栏强制浅色字（时间/信号/电量全显，防深色字
         // 黑-on-黑只剩电量）；导航栏仍隐藏不盖播放框，全屏照旧隐藏。
-        .toolbarBackground(Color.black, for: .navigationBar)
-        .toolbarBackground(playerFullscreen ? .hidden : .visible, for: .navigationBar)
-        .toolbarColorScheme(playerFullscreen ? nil : .dark, for: .navigationBar)
+        // 不设toolbarBackground visible：导航栏背景层盖黑顶带拦截返回/弹幕/投屏触摸（真机实锤）
         .statusBarHidden(playerFullscreen)
         .edgeSwipeBack(enabled: !playerFullscreen)
         .task { await loadEpisodes() }
@@ -4672,9 +4668,7 @@ struct DirectPlayerPage: View {
         .toolbar(.hidden, for: .tabBar)
         .toolbar(.hidden, for: .navigationBar)
         // 内嵌小窗同详情口径：黑顶带状态栏浅色字全显，内层不覆盖回深色
-        .toolbarBackground(Color.black, for: .navigationBar)
-        .toolbarBackground(inlineWindow ? .visible : .hidden, for: .navigationBar)
-        .toolbarColorScheme(inlineWindow ? .dark : nil, for: .navigationBar)
+        // 不设toolbarBackground visible：导航栏背景层盖黑顶带拦截返回/弹幕/投屏触摸（真机实锤）
         .onChange(of: showFullscreen) { shown in
             onFullscreenChange?(shown)
             OrientationResolver.inlineMode = !shown

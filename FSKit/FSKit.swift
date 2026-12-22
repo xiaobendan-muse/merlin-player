@@ -731,7 +731,7 @@ private struct FSPlayerTrialView: View {
                             .contentShape(Rectangle())
                     }
                     .accessibilityLabel("弹幕")
-                    .offset(y: -26)
+                    .offset(y: -20) /*真下移6pt与返回中心58平齐*/
                 }
                 if PlayerPrefs.buttonVisible("airplay") {
                 Button {
@@ -748,7 +748,7 @@ private struct FSPlayerTrialView: View {
                         .contentShape(Rectangle())
                 }
                 .accessibilityLabel("AirPlay 投屏（切原生）")
-                .offset(y: -26)
+                .offset(y: -20) /*真下移6pt与返回中心58平齐*/
                 }
             // 设置只留底栏 … 一个入口，顶栏齿轮已撤（重复）
             }

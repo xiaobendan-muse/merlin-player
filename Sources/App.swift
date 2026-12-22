@@ -1536,7 +1536,7 @@ struct DetailView: View {
                     .ignoresSafeArea(edges: .top)
                     .overlay(alignment: .topLeading) {
                         FloatingBackButton(onDark: true) { dismissDetail() }
-                            .padding(.leading, 4).padding(.top, 30).zIndex(20)
+                            .padding(.leading, 4).padding(.top, 36) /*三钮真下移6pt中心58*/.zIndex(20)
                     }
             } else if let detail {
                 // 尺寸一律由 GeometryReader 驱动，不用 UIScreen.main.bounds：
@@ -1613,7 +1613,7 @@ struct DetailView: View {
                         if !playerFullscreen {
                             FloatingBackButton(onDark: true) { dismissDetail() } // 黑边常驻不跟控件隐
                                 .padding(.leading, 4)
-                                .padding(.top, 30)
+                                .padding(.top, 36) /*三钮真下移6pt中心58*/
                                 .zIndex(20)
                         }
                     }
@@ -1636,9 +1636,7 @@ struct DetailView: View {
         // 内嵌黑顶带上状态栏强制浅色字：浅色外观下默认深色字黑-on-黑，
         // 时间/信号看不见只剩电量。toolbarColorScheme 须配背景可见才生效，
         // 导航栏本身仍隐藏不占位、不盖播放框；全屏状态栏照旧隐藏。
-        .toolbarBackground(Color.black, for: .navigationBar)
-        .toolbarBackground(detail != nil && !playerFullscreen ? .visible : .hidden,
-                           for: .navigationBar)
+        // 不设toolbarBackground visible：导航栏背景层盖黑顶带拦截返回/弹幕/投屏触摸（真机实锤）
         .toolbarColorScheme(detail != nil && !playerFullscreen ? .dark : nil,
                             for: .navigationBar)
         .statusBarHidden(playerFullscreen)
@@ -2762,9 +2760,7 @@ struct PlayerPage: View {
         .toolbar(.hidden, for: .navigationBar)
         // 内嵌小窗同详情口径：黑顶带状态栏浅色字全显（时间/信号/电量），
         // 内层偏好不许把详情层浅色字覆盖回深色；非内嵌/全屏不声明。
-        .toolbarBackground(Color.black, for: .navigationBar)
-        .toolbarBackground(inlineEmbedded && !showFullscreen ? .visible : .hidden,
-                           for: .navigationBar)
+        // 不设toolbarBackground visible：导航栏背景层盖黑顶带拦截返回/弹幕/投屏触摸（真机实锤）
         .toolbarColorScheme(inlineEmbedded && !showFullscreen ? .dark : nil,
                             for: .navigationBar)
         .task {

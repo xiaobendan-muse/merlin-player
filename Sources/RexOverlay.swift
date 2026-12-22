@@ -149,10 +149,10 @@ struct RexOverlay: View {
                 // 对齐公式：窗顶48+topInset8+顶栏居中22+offset(-26)=52pt；
                 // 返回 padding.top 38+14=52pt。三钮同高（旧右上54低8pt已校正，
                 // 返回按令下移2mm到52，右上净上移2pt与之平齐）。
-                .offset(y: -26)
+                .offset(y: -20) /*真下移6pt与返回中心58平齐*/
                 }
                 if PlayerPrefs.buttonVisible("airplay") {
-                    airPlayButton.offset(y: -26)
+                    airPlayButton.offset(y: -20) /*真下移6pt与返回中心58平齐*/
                 }
             // 设置只留底栏 … 一个入口，顶栏齿轮已撤（重复）
             }

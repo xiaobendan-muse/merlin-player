@@ -1054,7 +1054,7 @@ struct CatDetailView: View {
                 if !playerFullscreen {
                     FloatingBackButton(onDark: true) { dismissDetail() } // 黑边常驻不跟控件隐
                         .padding(.leading, 4)
-                        .padding(.top, 30)
+                        .padding(.top, 36) /*三钮真下移6pt中心58*/
                         .zIndex(20)
                 }
             }
