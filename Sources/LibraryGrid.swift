@@ -898,13 +898,18 @@ struct LibraryView: View {
                 sectionHeader("猫源", count: catEntries.count)
                 entryList(catEntries, emptyText: "")
             }
-            sectionHeader("模块", count: visibleLooseCount)
-            if entries.isEmpty {
-                Text("暂无点播源，点右上角 + 添加订阅")
-                    .font(.subheadline).foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity).padding(.top, 24)
-            } else {
-                mainGrid(width: width)
+            // 模块区为 0 整区不显示（豆瓣发现已并资料库瓷砖，订阅模块收进
+            // 订阅卡，散模块为 0 时只剩「模块 0」空标题，2026-12-22 真机图）；
+            // 有文件夹/整理态仍显示，文件夹入口不丢
+            if visibleLooseCount > 0 || !layout.folders.isEmpty || editing {
+                sectionHeader("模块", count: visibleLooseCount)
+                if entries.isEmpty {
+                    Text("暂无点播源，点右上角 + 添加订阅")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity).padding(.top, 24)
+                } else {
+                    mainGrid(width: width)
+                }
             }
         case .subscriptions:
             if store.subscriptions.filter({ $0.enabled }).isEmpty {

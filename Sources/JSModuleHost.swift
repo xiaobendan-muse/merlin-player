@@ -71,13 +71,18 @@ final class JSModuleHost {
             guard let list = raw as? [String] else { throw JSError.message("env 必须是字符串数组") }
             if list.count > 128 { throw JSError.message("env 声明超过 128 条") }
             if Set(list).count != list.count { throw JSError.message("env 声明有重复") }
-            // 协议口径：key 字母/_/$ 开头、≤128 字符、禁用 __proto__/prototype/constructor
-            let re = try? NSRegularExpression(pattern: "^(cookies|custom)\\.[A-Za-z_$][A-Za-z0-9_$-]{0,127}$")
+            // key ≤128 字符、禁用 __proto__/prototype/constructor。
+            // 首字符放宽到数字：映匣认 custom.115 这类数字开头 key（115/123/189
+            // 网盘别名），旧校验字母/_/$ 开头把映匣订阅 7 个模块更新全拦了
+            // （多多/虎斑/花卷/快映/木偶/玩偶/蜗牛，2026-12-22 真机）。
+            // 注入走字典 JSON、括号读法 custom["115"] 扫描也认，数字 key 全链通；
+            // canonical 别名归一 115→pan115，值走账号中心 pan115 同一份。
+            let re = try? NSRegularExpression(pattern: "^(cookies|custom)\\.[A-Za-z0-9_$][A-Za-z0-9_$-]{0,127}$")
             for p in list {
                 let key = String(p.split(separator: ".", maxSplits: 1).last ?? "")
                 let ok = re?.firstMatch(in: p, range: NSRange(p.startIndex..., in: p)) != nil
                     && !["__proto__", "prototype", "constructor"].contains(key)
-                if !ok { throw JSError.message("env 路径不合法: \(p)（须 cookies.xxx 或 custom.xxx，key 字母/_/$ 开头）") }
+                if !ok { throw JSError.message("env 路径不合法: \(p)（须 cookies.xxx 或 custom.xxx）") }
             }
             envPaths = list
         }
