@@ -659,11 +659,7 @@ private struct FSPlayerTrialView: View {
                                 object: "FS 内核不能投屏，已切系统原生，再点 AirPlay 选电视")
                             onKernel("avplayer")
                         } label: {
-                            Image(systemName: "airplayvideo")
-                                .font(.system(size: 20)).foregroundStyle(.white)
-                                .frame(width: 28, height: 28)
-                                .shadow(color: .black.opacity(0.8), radius: 2, y: 1)
-                                .contentShape(Rectangle().inset(by: -8))
+                            PlayerChromeIconLabel(icon: "airplayvideo")
                         }
                         .accessibilityLabel("AirPlay 投屏（切原生）")
                     },
@@ -702,12 +698,12 @@ private struct FSPlayerTrialView: View {
                 if geo.size.width >= 700 {
                     if let info = infoText {
                         Text(info).font(.caption2.monospacedDigit()).lineLimit(1).fixedSize()
-                            .padding(.horizontal, 10).padding(.vertical, 5)
-                            .background(Color.black.opacity(0.22), in: Capsule())
                             .foregroundStyle(.white)
+                            .shadow(color: .black.opacity(0.8), radius: 2, y: 1)
                     }
                     Text(clockText).font(.subheadline.monospacedDigit())
                         .foregroundStyle(.white).lineLimit(1).fixedSize()
+                        .shadow(color: .black.opacity(0.8), radius: 2, y: 1)
                 }
                 // 全详情页统一（原生/Aether/FS）：弹幕左投屏右、小尺寸、
                 // offset-17 进黑顶带（三钮28视觉44热区中心同61pt，坐标见 RexOverlay）
@@ -717,11 +713,7 @@ private struct FSPlayerTrialView: View {
                         pokeControls()
                         openSettings(page: "danmaku")
                     } label: {
-                        Text("D").font(.footnote.bold())
-                            .overlay(RoundedRectangle(cornerRadius: 5).stroke(.white.opacity(0.9), lineWidth: 1.5).frame(width: 20, height: 20)).foregroundStyle(.white)
-                            .frame(width: 44, height: 44)
-                            .shadow(color: .black.opacity(0.8), radius: 2, y: 1)
-                            .contentShape(Rectangle())
+                        PlayerChromeDanmakuLabel(layoutSize: 44)
                     }
                     .accessibilityLabel("弹幕")
                     .offset(y: -17) /*再下移3pt与返回中心61平齐*/
@@ -735,10 +727,7 @@ private struct FSPlayerTrialView: View {
                         object: "FS 内核不能投屏，已切系统原生，再点 AirPlay 选电视")
                     onKernel("avplayer")
                 } label: {
-                    Image(systemName: "airplayvideo").font(.system(size: 15)).foregroundStyle(.white)
-                        .frame(width: 44, height: 44)
-                        .shadow(color: .black.opacity(0.8), radius: 2, y: 1)
-                        .contentShape(Rectangle())
+                    PlayerChromeIconLabel(icon: "airplayvideo", layoutSize: 44)
                 }
                 .accessibilityLabel("AirPlay 投屏（切原生）")
                 .offset(y: -17) /*再下移3pt与返回中心61平齐*/
@@ -804,11 +793,7 @@ private struct FSPlayerTrialView: View {
                 }
             }
             Button { togglePlay(); pokeControls() } label: {
-                Image(systemName: playing ? "pause.fill" : "play.fill")
-                    .font(.system(size: 20)).foregroundStyle(.white)
-                    .frame(width: 28, height: 28)
-                    .shadow(color: .black.opacity(0.8), radius: 2, y: 1)
-                    .contentShape(Rectangle().inset(by: -8))
+                PlayerChromeIconLabel(icon: playing ? "pause.fill" : "play.fill")
             }
             .accessibilityLabel(playing ? "暂停" : "播放")
             if !isLive {
@@ -849,12 +834,8 @@ private struct FSPlayerTrialView: View {
                     })
                 .overlay(alignment: .topLeading) {
                     if let s = scrubTime {
-                        Text("\(fmt(s)) / \(fmt(dur))")
-                            .font(.caption.bold().monospacedDigit())
-                            .foregroundStyle(.white).lineLimit(1).minimumScaleFactor(0.8)
-                            .padding(.horizontal, 10).padding(.vertical, 6)
+                        PlayerChromeTimeLabel(text: "\(fmt(s)) / \(fmt(dur))")
                             .frame(width: 140)
-                            .background(Color.black.opacity(0.22), in: Capsule())
                             .offset(x: min(max(knobX - 70, 0), max(0, geo.size.width - 140)), y: -30)
                     }
                 }

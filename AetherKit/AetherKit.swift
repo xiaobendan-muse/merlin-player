@@ -989,7 +989,7 @@ struct AetherTrialView: View {
                 try? await Task.sleep(nanoseconds: 500_000_000)
             }
     }
-    // MARK: - 控制层（与 Native 页像素/行为对齐：顶栏一行、中央 56、底栏 pill 固定顺序）
+    // MARK: - 控制层（与 Native 页像素/行为对齐：顶栏一行、中央 56、底栏图标钮固定顺序）
     // 顶栏：叉44+标题+LIVE(直播，只此一处)+弹44+更多44；第二行菜单已取消，
     // 选集/清晰度/内核/跳过/倍速/下一集/PiP/填充全部进底栏或更多，与 Native 同位同序。
     // FEAT-06/07：AetherEngine 7.83.1 有 audioTracks/subtitleTracks/select*/clearSubtitle
@@ -1011,12 +1011,12 @@ struct AetherTrialView: View {
             if geo.size.width >= 700 {
                 if let info = infoText {
                     Text(info).font(.caption2.monospacedDigit()).lineLimit(1).fixedSize()
-                        .padding(.horizontal, 10).padding(.vertical, 5)
-                        .background(Color.black.opacity(0.22), in: Capsule())
                         .foregroundStyle(.white)
+                        .shadow(color: .black.opacity(0.8), radius: 2, y: 1)
                 }
                 Text(clockText).font(.subheadline.monospacedDigit())
                     .foregroundStyle(.white).lineLimit(1).fixedSize()
+                    .shadow(color: .black.opacity(0.8), radius: 2, y: 1)
             }
             // 全详情页统一（原生/Aether/FS）：弹幕左投屏右、小尺寸、
             // offset-17 进黑顶带（三钮28视觉44热区中心同61pt，坐标见 RexOverlay）
@@ -1026,11 +1026,7 @@ struct AetherTrialView: View {
                     pokeControls()
                     openSettings(page: "danmaku")
                 } label: {
-                    Text("D").font(.footnote.bold())
-                        .overlay(RoundedRectangle(cornerRadius: 5).stroke(.white.opacity(0.9), lineWidth: 1.5).frame(width: 20, height: 20)).foregroundStyle(.white)
-                        .frame(width: 44, height: 44)
-                        .shadow(color: .black.opacity(0.8), radius: 2, y: 1)
-                        .contentShape(Rectangle())
+                    PlayerChromeDanmakuLabel(layoutSize: 44)
                 }
                 .accessibilityLabel("弹幕")
                 .offset(y: -17) /*再下移3pt与返回中心61平齐*/
@@ -1105,11 +1101,7 @@ struct AetherTrialView: View {
                 }
             }
             Button { togglePlay(); pokeControls() } label: {
-                Image(systemName: playing ? "pause.fill" : "play.fill")
-                    .font(.system(size: 20)).foregroundStyle(.white)
-                    .frame(width: 28, height: 28)
-                    .shadow(color: .black.opacity(0.8), radius: 2, y: 1)
-                    .contentShape(Rectangle().inset(by: -8))
+                PlayerChromeIconLabel(icon: playing ? "pause.fill" : "play.fill")
             }
             .accessibilityLabel(playing ? "暂停" : "播放")
             if !isLive {
@@ -1151,12 +1143,8 @@ struct AetherTrialView: View {
                     })
                 .overlay(alignment: .topLeading) {
                     if let s = scrubTime {
-                        Text("\(fmt(s)) / \(fmt(dur))")
-                            .font(.caption.bold().monospacedDigit())
-                            .foregroundStyle(.white).lineLimit(1).minimumScaleFactor(0.8)
-                            .padding(.horizontal, 10).padding(.vertical, 6)
+                        PlayerChromeTimeLabel(text: "\(fmt(s)) / \(fmt(dur))")
                             .frame(width: 140)
-                            .background(Color.black.opacity(0.22), in: Capsule())
                             .offset(x: min(max(knobX - 70, 0), max(0, geo.size.width - 140)), y: -30)
                     }
                 }

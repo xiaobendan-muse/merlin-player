@@ -1011,6 +1011,9 @@ enum PlayerChromeIcon {
 struct PlayerChromeIconLabel: View {
     var icon: String
     var badge: String? = nil
+    // 布局框默认 28（热区靠 contentShape 外扩到 44）；内嵌顶栏与悬浮返回
+    // 同排须真 44 布局对齐中心时传 44，图标仍 20、热区仍 44。
+    var layoutSize: CGFloat = 28
     var body: some View {
         HStack(spacing: 2) {
             Image(systemName: icon)
@@ -1020,9 +1023,23 @@ struct PlayerChromeIconLabel: View {
             }
         }
         .foregroundStyle(.white)
-        .frame(minWidth: 28, minHeight: 28)
+        .frame(minWidth: layoutSize, minHeight: layoutSize)
         .shadow(color: .black.opacity(0.8), radius: 2, y: 1)
-        .contentShape(Rectangle().inset(by: -8))
+        .contentShape(Rectangle().inset(by: -(44 - layoutSize) / 2))
+    }
+}
+
+// 弹幕 D 钮唯一定义：20 方框描边无底，内嵌（44 布局）与全屏（28 布局）同形
+struct PlayerChromeDanmakuLabel: View {
+    var layoutSize: CGFloat = 28
+    var body: some View {
+        Text("D").font(.footnote.bold()).foregroundStyle(.white)
+            .overlay(RoundedRectangle(cornerRadius: 5)
+                .stroke(.white.opacity(0.9), lineWidth: 1.5)
+                .frame(width: 20, height: 20))
+            .frame(width: layoutSize, height: layoutSize)
+            .shadow(color: .black.opacity(0.8), radius: 2, y: 1)
+            .contentShape(Rectangle().inset(by: -(44 - layoutSize) / 2))
     }
 }
 
@@ -1171,12 +1188,7 @@ struct FullscreenPlayerChrome<AirPlay: View, Progress: View>: View {
             }
             if let onDanmaku, PlayerPrefs.buttonVisible("danmaku") {
                 Button { onInteract(); onDanmaku() } label: {
-                    Text("D").font(.footnote.bold()).foregroundStyle(.white)
-                        .frame(width: 20, height: 20)
-                        .overlay(RoundedRectangle(cornerRadius: 5).stroke(.white, lineWidth: 1.4))
-                        .frame(width: 28, height: 28)
-                        .shadow(color: .black.opacity(0.8), radius: 2, y: 1)
-                        .contentShape(Rectangle().inset(by: -8))
+                    PlayerChromeDanmakuLabel()
                 }
                 .accessibilityLabel("弹幕")
             }
@@ -1196,11 +1208,7 @@ struct FullscreenPlayerChrome<AirPlay: View, Progress: View>: View {
                                label: "快退", action: onSeekBack)
                 }
                 Button { onInteract(); onPlayPause() } label: {
-                    Image(systemName: playing ? "pause.fill" : "play.fill")
-                        .font(.system(size: 20)).foregroundStyle(.white)
-                        .frame(width: 28, height: 28)
-                        .shadow(color: .black.opacity(0.8), radius: 2, y: 1)
-                        .contentShape(Rectangle().inset(by: -8))
+                    PlayerChromeIconLabel(icon: playing ? "pause.fill" : "play.fill")
                 }
                 .accessibilityLabel(playing ? "暂停" : "播放")
                 if let onSeekForward, !isLive {

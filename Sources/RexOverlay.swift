@@ -133,14 +133,11 @@ struct RexOverlay: View {
                 if geo.size.width >= 700 {
                     Text(clockText).font(.subheadline.monospacedDigit())
                         .foregroundStyle(.white).lineLimit(1).fixedSize()
+                        .shadow(color: .black.opacity(0.8), radius: 2, y: 1)
                 }
                 if PlayerPrefs.buttonVisible("danmaku") {
                 Button { onInteract(); onPanel("danmaku") } label: {
-                    Text("D").font(.footnote.bold())
-                        .overlay(RoundedRectangle(cornerRadius: 5).stroke(.white.opacity(0.9), lineWidth: 1.5).frame(width: 20, height: 20)).foregroundStyle(.white)
-                        .frame(width: 44, height: 44)
-                        .shadow(color: .black.opacity(0.8), radius: 2, y: 1)
-                        .contentShape(Rectangle())
+                    PlayerChromeDanmakuLabel(layoutSize: 44)
                 }
                 .accessibilityLabel("弹幕")
                 // 三钮中心61pt（0.3.115中心58，用户截图再下移约1毫米≈3pt）：
@@ -210,11 +207,7 @@ struct RexOverlay: View {
                 if coordinator.isPaused { coordinator.play() }
                 else { coordinator.pause() }
             } label: {
-                Image(systemName: coordinator.isPaused ? "play.fill" : "pause.fill")
-                    .font(.system(size: 20)).foregroundStyle(.white)
-                    .frame(width: 28, height: 28)
-                    .shadow(color: .black.opacity(0.8), radius: 2, y: 1)
-                    .contentShape(Rectangle().inset(by: -8))
+                PlayerChromeIconLabel(icon: coordinator.isPaused ? "play.fill" : "pause.fill")
             }
             .accessibilityLabel(coordinator.isPaused ? "播放" : "暂停")
             if !isLive {
@@ -265,12 +258,8 @@ struct RexOverlay: View {
                     })
                 .overlay(alignment: .topLeading) {
                     if let s = scrubTime {
-                        Text("\(fmt(Int(s))) / \(coordinator.totalTime > 0 ? fmt(coordinator.totalTime) : "--:--")")
-                            .font(.caption.bold().monospacedDigit())
-                            .foregroundStyle(.white).lineLimit(1).minimumScaleFactor(0.8)
-                            .padding(.horizontal, 10).padding(.vertical, 6)
+                        PlayerChromeTimeLabel(text: "\(fmt(Int(s))) / \(coordinator.totalTime > 0 ? fmt(coordinator.totalTime) : "--:--")")
                             .frame(width: 140)
-                            .background(.regularMaterial, in: Capsule())
                             .offset(x: min(max(knobX - 70, 0), max(0, geo.size.width - 140)), y: -30)
                     }
                 }
