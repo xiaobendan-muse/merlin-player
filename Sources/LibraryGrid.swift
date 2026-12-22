@@ -912,7 +912,18 @@ struct LibraryView: View {
                     .font(.subheadline).foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity).padding(.top, 40)
             } else {
-                subscriptionCards(store.subscriptions.filter { $0.enabled }, browse: true)
+                // 浏览内页照映匣：分类胶囊 + 健康条 + 全部检测 + 源列表，
+                // 不再是订阅大卡竖排（0.3.118 真机反证，4 号复核指出内页没代码）
+                SubscriptionBrowseView(
+                    records: store.subscriptions.filter { $0.enabled },
+                    onOpenDetail: { openSubscriptionId = $0.id },
+                    onUpdate: { record in
+                        Task {
+                            do { alertMessage = try await store.updateSubscription(record) }
+                            catch { alertMessage = error.localizedDescription }
+                        }
+                    },
+                    onDelete: { pendingDeleteSubscription = $0 })
             }
         case .cat:
             entryList(entries.filter { if case .cat = $0.payload { return true }; return false },
@@ -946,8 +957,8 @@ struct LibraryView: View {
 
     // 映匣式订阅分区：分区头「订阅 N」+ 右侧全部更新/添加/选择，逐条成卡。
     // 全部更新跳过已关闭（ModuleStore.updateAllSubscriptions 已按 enabled 过滤）。
-    // browse=true（点「浏览/全部」进来）：照映匣订阅浏览，逐条竖排全卡；
-    // 全部页货架仍横排小卡。选择态两边都竖排带勾选。
+    // browse=true 只剩已关闭页用（逐条竖排全卡带开关）；
+    // 浏览内页已改 SubscriptionBrowseView。全部页货架横排小卡。
     private func subscriptionCards(_ records: [SubscriptionRecord],
                                    browse: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 12) {

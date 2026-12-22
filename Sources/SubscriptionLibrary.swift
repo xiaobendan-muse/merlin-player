@@ -272,6 +272,121 @@ struct SubscriptionCardView: View {
     }
 }
 
+
+// MARK: - 逐源健康检测（订阅详情与订阅浏览内页共用一份）
+
+/// 逐源真检测：不在表里=未检测（灰），checking 转圈，
+/// ok 分正常（绿）/较慢（橙，照映匣健康条三档），bad 红+原因。
+enum ModuleHealthProbe: Equatable {
+    case checking
+    case ok(slow: Bool)
+    case bad(String)
+}
+
+enum ModuleHealthStore {
+    /// 较慢阈值：home（+首分类）总耗时超过此秒数算较慢。
+    /// 映匣阈值未知，这是我方口径，真机看合不合适再调。
+    static let slowThreshold: TimeInterval = 5
+
+    private struct Entry: Codable {
+        var ok: Bool
+        var reason: String?
+        var at: Double
+        var slow: Bool?   // 旧数据无此字段=nil，按正常回显，重检后更新
+    }
+
+    private static func key(_ recordId: String) -> String {
+        "moduleHealth.v1.\(recordId)"
+    }
+
+    /// 读落盘结果：重进回显上次检测，不清零。
+    static func load(recordId: String) -> (health: [String: ModuleHealthProbe],
+                                            checkedAt: Date?) {
+        guard let data = UserDefaults.standard.data(forKey: key(recordId)),
+              let entries = try? JSONDecoder().decode([String: Entry].self, from: data)
+        else { return ([:], nil) }
+        var health: [String: ModuleHealthProbe] = [:]
+        for (id, e) in entries {
+            health[id] = e.ok ? .ok(slow: e.slow ?? false)
+                              : .bad(e.reason ?? "异常")
+        }
+        let checkedAt = entries.values.map(\.at).max()
+            .map { Date(timeIntervalSince1970: $0) }
+        return (health, checkedAt)
+    }
+
+    /// 写落盘：与旧条目合并（已删模块的旧结果不主动清，计数只数现存模块）。
+    @discardableResult
+    static func save(recordId: String,
+                     health: [String: ModuleHealthProbe]) -> Date {
+        var entries: [String: Entry] = [:]
+        if let data = UserDefaults.standard.data(forKey: key(recordId)),
+           let old = try? JSONDecoder().decode([String: Entry].self, from: data) {
+            entries = old
+        }
+        let now = Date().timeIntervalSince1970
+        for (id, probe) in health {
+            switch probe {
+            case .ok(let slow):
+                entries[id] = Entry(ok: true, reason: nil, at: now, slow: slow)
+            case .bad(let r):
+                entries[id] = Entry(ok: false, reason: r, at: now, slow: nil)
+            case .checking:
+                break
+            }
+        }
+        if let data = try? JSONEncoder().encode(entries) {
+            UserDefaults.standard.set(data, forKey: key(recordId))
+        }
+        return Date()
+    }
+
+    /// 逐源实拉 home，条目为空再拉首分类；有数据 ok（按耗时分正常/较慢），
+    /// 报错/无数据/超时 bad 并写明原因。
+    static func probe(_ module: JSModule) async -> ModuleHealthProbe {
+        let started = Date()
+        let host = ModuleHost(module: module)
+        do {
+            let home: HomeResult = try await withTimeout(seconds: 15) {
+                try await host.call("home", params: ["extra": [:]])
+            }
+            if !home.items.isEmpty {
+                return .ok(slow: Date().timeIntervalSince(started) > slowThreshold)
+            }
+            if let first = Category.landing(in: home.categories).map({ $0.1 ?? $0.0 }) {
+                let list: ListResult = try await withTimeout(seconds: 15) {
+                    try await host.call("category", params: [
+                        "categoryId": first.id, "page": 1, "filters": [:], "extra": [:]])
+                }
+                if !list.items.isEmpty {
+                    return .ok(slow: Date().timeIntervalSince(started) > slowThreshold)
+                }
+            }
+            return .bad("首页/分类无数据")
+        } catch {
+            if error is ProbeTimeout { return .bad("检测超时（15 秒）") }
+            return .bad(String(error.localizedDescription.prefix(40)))
+        }
+    }
+
+    struct ProbeTimeout: Error {}
+    static func withTimeout<T: Sendable>(
+        seconds: Double,
+        _ work: @escaping @Sendable () async throws -> T
+    ) async throws -> T {
+        try await withThrowingTaskGroup(of: T.self) { group in
+            group.addTask { try await work() }
+            group.addTask {
+                try await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+                throw ProbeTimeout()
+            }
+            defer { group.cancelAll() }
+            guard let result = try await group.next() else { throw ProbeTimeout() }
+            return result
+        }
+    }
+}
+
 // MARK: - 订阅详情
 
 /// 订阅详情：顶部订阅信息与更新 / 删除，下方该订阅的模块列表。
@@ -293,53 +408,24 @@ struct SubscriptionDetailView: View {
     @State private var pendingDeleteModule: JSModule?
     @State private var updating = false
     @State private var updateMessage: String?
-    // 逐源真检测三态：不在表里=未验（灰），检测中转圈，ok 绿，bad 红+原因
-    enum ModuleProbe { case checking, ok, bad(String) }
-    @State private var moduleHealth: [String: ModuleProbe] = [:]
+    // 逐源真检测与订阅浏览内页共用 ModuleHealthStore（同一份落盘，
+    // 两处计数一致）：不在表里=未检测，ok 分正常/较慢，bad 红+原因
+    @State private var moduleHealth: [String: ModuleHealthProbe] = [:]
     @State private var detecting = false
     @State private var detectTask: Task<Void, Never>?
     @State private var healthCheckedAt: Date?
     @State private var healthLoaded = false
 
-    // 检测结果持久化：状态+原因+时间落盘，重进回显上次结果不许清零
-    private struct HealthEntry: Codable {
-        var ok: Bool
-        var reason: String?
-        var at: Double
-    }
-    private var healthKey: String { "moduleHealth.v1.\(recordId)" }
     private func loadHealth() {
         guard !healthLoaded else { return }
         healthLoaded = true
-        guard let data = UserDefaults.standard.data(forKey: healthKey),
-              let entries = try? JSONDecoder().decode([String: HealthEntry].self,
-                                                       from: data)
-        else { return }
-        for (id, e) in entries {
-            moduleHealth[id] = e.ok ? .ok : .bad(e.reason ?? "异常")
-        }
-        if let latest = entries.values.map(\.at).max() {
-            healthCheckedAt = Date(timeIntervalSince1970: latest)
-        }
+        let loaded = ModuleHealthStore.load(recordId: recordId)
+        moduleHealth = loaded.health
+        healthCheckedAt = loaded.checkedAt
     }
     private func saveHealth() {
-        var entries: [String: HealthEntry] = [:]
-        if let data = UserDefaults.standard.data(forKey: healthKey),
-           let old = try? JSONDecoder().decode([String: HealthEntry].self, from: data) {
-            entries = old
-        }
-        let now = Date().timeIntervalSince1970
-        for (id, probe) in moduleHealth {
-            switch probe {
-            case .ok: entries[id] = HealthEntry(ok: true, reason: nil, at: now)
-            case .bad(let r): entries[id] = HealthEntry(ok: false, reason: r, at: now)
-            case .checking: break
-            }
-        }
-        if let data = try? JSONEncoder().encode(entries) {
-            UserDefaults.standard.set(data, forKey: healthKey)
-        }
-        healthCheckedAt = Date()
+        healthCheckedAt = ModuleHealthStore.save(recordId: recordId,
+                                                 health: moduleHealth)
     }
 
     private var record: SubscriptionRecord? {
@@ -508,9 +594,10 @@ struct SubscriptionDetailView: View {
 
     // 汇总卡（照映匣）：N 点播源 + 状态条按三态比例 + 正常/异常/未验计数 + 全部检测
     private func summaryCard(_ record: SubscriptionRecord, modules: [JSModule]) -> some View {
-        let ok = modules.filter { if case .ok = moduleHealth[$0.id] { return true }; return false }.count
+        let ok = modules.filter { moduleHealth[$0.id] == .ok(slow: false) }.count
+        let slow = modules.filter { moduleHealth[$0.id] == .ok(slow: true) }.count
         let bad = modules.filter { if case .bad = moduleHealth[$0.id] { return true }; return false }.count
-        let checked = ok + bad
+        let checked = ok + slow + bad
         let unverified = modules.count - checked
         return VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
@@ -533,6 +620,10 @@ struct SubscriptionDetailView: View {
                             Capsule().fill(Color.green)
                                 .frame(width: geo.size.width * CGFloat(ok) / CGFloat(modules.count))
                         }
+                        if slow > 0 {
+                            Capsule().fill(Color.orange)
+                                .frame(width: geo.size.width * CGFloat(slow) / CGFloat(modules.count))
+                        }
                         if bad > 0 {
                             Capsule().fill(Theme.live)
                                 .frame(width: geo.size.width * CGFloat(bad) / CGFloat(modules.count))
@@ -548,8 +639,11 @@ struct SubscriptionDetailView: View {
             HStack(spacing: 8) {
                 // 三态计数与全部检测小胶囊同排一行（照映匣图），字号缩小保一行
                 Text("● 正常 \(ok)").foregroundStyle(Color.green)
-                Text("● 异常 \(bad)").foregroundStyle(Theme.live)
-                Text("● 未验 \(unverified)").foregroundStyle(.secondary)
+                Text("● 较慢 \(slow)").foregroundStyle(Color.orange)
+                if bad > 0 {
+                    Text("● 异常 \(bad)").foregroundStyle(Theme.live)
+                }
+                Text("● 未检测 \(unverified)").foregroundStyle(.secondary)
                 Spacer(minLength: 8)
                 Button {
                     detectAll(modules)
@@ -589,13 +683,13 @@ struct SubscriptionDetailView: View {
         detecting = true
         for m in modules { moduleHealth[m.id] = .checking }
         detectTask = Task {
-            await withTaskGroup(of: (String, ModuleProbe).self) { group in
+            await withTaskGroup(of: (String, ModuleHealthProbe).self) { group in
                 var iterator = modules.makeIterator()
                 var running = 0
                 func addNext() {
                     guard let m = iterator.next() else { return }
                     running += 1
-                    group.addTask { (m.id, await Self.probeModule(m)) }
+                    group.addTask { (m.id, await ModuleHealthStore.probe(m)) }
                 }
                 for _ in 0..<min(4, modules.count) { addNext() }
                 while running > 0 {
@@ -611,50 +705,17 @@ struct SubscriptionDetailView: View {
         }
     }
 
-    private static func probeModule(_ module: JSModule) async -> ModuleProbe {
-        let host = ModuleHost(module: module)
-        do {
-            let home: HomeResult = try await withTimeout(seconds: 15) {
-                try await host.call("home", params: ["extra": [:]])
-            }
-            if !home.items.isEmpty { return .ok }
-            if let first = Category.landing(in: home.categories).map({ $0.1 ?? $0.0 }) {
-                let list: ListResult = try await withTimeout(seconds: 15) {
-                    try await host.call("category", params: [
-                        "categoryId": first.id, "page": 1, "filters": [:], "extra": [:]])
-                }
-                if !list.items.isEmpty { return .ok }
-            }
-            return .bad("首页/分类无数据")
-        } catch {
-            if error is ProbeTimeout { return .bad("检测超时（15 秒）") }
-            return .bad(String(error.localizedDescription.prefix(40)))
-        }
-    }
-
-    private struct ProbeTimeout: Error {}
-    private static func withTimeout<T: Sendable>(seconds: Double,
-                                                 _ work: @escaping @Sendable () async throws -> T) async throws -> T {
-        try await withThrowingTaskGroup(of: T.self) { group in
-            group.addTask { try await work() }
-            group.addTask {
-                try await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
-                throw ProbeTimeout()
-            }
-            defer { group.cancelAll() }
-            guard let result = try await group.next() else { throw ProbeTimeout() }
-            return result
-        }
-    }
-
     // MARK: 模块行
 
     @ViewBuilder
     private func statusDot(_ module: JSModule) -> some View {
         switch moduleHealth[module.id] {
-        case .ok:
+        case .ok(slow: false):
             Circle().fill(Color.green).frame(width: 8, height: 8)
                 .accessibilityLabel("检测正常")
+        case .ok(slow: true):
+            Circle().fill(Color.orange).frame(width: 8, height: 8)
+                .accessibilityLabel("检测较慢")
         case .bad:
             Circle().fill(Theme.live).frame(width: 8, height: 8)
                 .accessibilityLabel("检测异常")
@@ -774,6 +835,394 @@ struct SubscriptionDetailView: View {
                 updating = false
                 updateMessage = message
             }
+        }
+    }
+}
+
+// MARK: - 订阅浏览内页（照映匣）
+
+/// 点「浏览 / 全部 / 资料库·订阅」进来的内页，照映匣形态：
+/// 顶部一条订阅一个分类胶囊（名 + 源数，选中黑底白字），
+/// 下面选中订阅的健康条（N 点播源 + 正常/较慢/异常/未检测比例条 + 全部检测），
+/// 再下面该订阅的源列表（首字色块 + 名 + 健康点 + 箭头，点行进源）。
+/// 订阅级管理（更新/详情/复制地址/开关/删除）收健康卡右上菜单，
+/// 源级配置/停用/删除走长按菜单，不占行面。
+struct SubscriptionBrowseView: View {
+    let records: [SubscriptionRecord]
+    let onOpenDetail: (SubscriptionRecord) -> Void
+    let onUpdate: (SubscriptionRecord) -> Void
+    let onDelete: (SubscriptionRecord) -> Void
+
+    @EnvironmentObject private var store: ModuleStore
+
+    @State private var selectedId: String?
+    @State private var healthByRecord: [String: [String: ModuleHealthProbe]] = [:]
+    @State private var checkedAtByRecord: [String: Date] = [:]
+    @State private var loadedRecordIds: Set<String> = []
+    @State private var detectingIds: Set<String> = []
+    @State private var detectTasks: [String: Task<Void, Never>] = [:]
+    @State private var configModule: JSModule?
+    @State private var pendingDeleteModule: JSModule?
+
+    private var selected: SubscriptionRecord? {
+        records.first { $0.id == selectedId } ?? records.first
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            capsuleRow
+            if let record = selected {
+                let modules = store.modules(in: record)
+                healthCard(record, modules: modules)
+                sourceList(record, modules: modules)
+            }
+        }
+        .onAppear { loadHealthIfNeeded() }
+        .onChange(of: selectedId) { _ in loadHealthIfNeeded() }
+        .onDisappear {
+            // 离页取消检测，清掉 checking 残留，免得重进假转圈
+            for (recordId, task) in detectTasks {
+                task.cancel()
+                healthByRecord[recordId] = (healthByRecord[recordId] ?? [:])
+                    .filter { $0.value != .checking }
+            }
+            detectTasks = [:]
+            detectingIds = []
+        }
+        .fullScreenCover(item: $configModule) { module in
+            ModuleConfigView(module: module)
+        }
+        .confirmationDialog(
+            pendingDeleteModule.map { "删除模块「\($0.name)」？" } ?? "删除模块？",
+            isPresented: Binding(get: { pendingDeleteModule != nil },
+                                 set: { if !$0 { pendingDeleteModule = nil } }),
+            titleVisibility: .visible
+        ) {
+            if let module = pendingDeleteModule {
+                Button("删除模块及其配置/缓存", role: .destructive) {
+                    store.remove(module)
+                    pendingDeleteModule = nil
+                }
+            }
+            Button("取消", role: .cancel) { pendingDeleteModule = nil }
+        } message: {
+            Text("此操作不可撤销，重新导入订阅可恢复模块")
+        }
+    }
+
+    // MARK: 分类胶囊（一条订阅一个，名 + 源数）
+
+    private var capsuleRow: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 10) {
+                ForEach(records) { record in
+                    let isSelected = record.id == selected?.id
+                    Button {
+                        withAnimation(Theme.Motion.base) { selectedId = record.id }
+                    } label: {
+                        HStack(spacing: 6) {
+                            Text(record.name.isEmpty ? "未命名订阅" : record.name)
+                                .lineLimit(1)
+                            Text("\(store.modules(in: record).count)")
+                                .foregroundStyle(isSelected
+                                                 ? Theme.selectedFg.opacity(0.65)
+                                                 : Color.secondary)
+                        }
+                        .font(.subheadline.weight(isSelected ? .semibold : .regular))
+                        .foregroundStyle(isSelected ? Theme.selectedFg : Color.primary)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 10)
+                        .background(isSelected ? Theme.selectedBg : Theme.card,
+                                    in: Capsule())
+                        .overlay(Capsule().stroke(
+                            isSelected ? Color.clear : Theme.chipBorder, lineWidth: 1))
+                        .contentShape(Capsule())
+                    }
+                    .buttonStyle(PressableButtonStyle())
+                    .accessibilityLabel("\(record.name)，\(store.modules(in: record).count) 个源")
+                    .accessibilityAddTraits(isSelected ? [.isSelected] : [])
+                }
+            }
+            .padding(.vertical, 2)
+        }
+    }
+
+    // MARK: 健康条
+
+    private func healthCard(_ record: SubscriptionRecord,
+                            modules: [JSModule]) -> some View {
+        let health = healthByRecord[record.id] ?? [:]
+        let ok = modules.filter { health[$0.id] == .ok(slow: false) }.count
+        let slow = modules.filter { health[$0.id] == .ok(slow: true) }.count
+        let bad = modules.filter {
+            if case .bad = health[$0.id] { return true }; return false
+        }.count
+        let checked = ok + slow + bad
+        let unchecked = modules.count - checked
+        let detecting = detectingIds.contains(record.id)
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text("\(modules.count)").font(.system(size: 40, weight: .bold))
+                Text("点播源").foregroundStyle(.secondary)
+                Spacer()
+                subscriptionMenu(record)
+            }
+            GeometryReader { geo in
+                HStack(spacing: 0) {
+                    if modules.isEmpty {
+                        Capsule().fill(Theme.surfaceMuted)
+                    } else {
+                        segment(Color.green, ok, total: modules.count, width: geo.size.width)
+                        segment(Color.orange, slow, total: modules.count, width: geo.size.width)
+                        segment(Theme.live, bad, total: modules.count, width: geo.size.width)
+                        segment(Theme.surfaceMuted, unchecked,
+                                total: modules.count, width: geo.size.width)
+                    }
+                }
+            }
+            .frame(height: 8)
+            HStack(spacing: 14) {
+                Text("● 正常 \(ok)").foregroundStyle(Color.green)
+                Text("● 较慢 \(slow)").foregroundStyle(Color.orange)
+                if bad > 0 {
+                    Text("● 异常 \(bad)").foregroundStyle(Theme.live)
+                }
+                Text("● 未检测 \(unchecked)").foregroundStyle(.secondary)
+            }
+            .font(.subheadline)
+            .lineLimit(1)
+            .minimumScaleFactor(0.8)
+            HStack(spacing: 8) {
+                if let at = checkedAtByRecord[record.id], !detecting {
+                    Text("上次检测 \(at.formatted(date: .abbreviated, time: .shortened))")
+                        .font(.caption2).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button {
+                    detectAll(record, modules: modules)
+                } label: {
+                    if detecting {
+                        HStack(spacing: 6) {
+                            ProgressView().controlSize(.small)
+                            Text("检测中 \(checked)/\(modules.count)")
+                        }
+                    } else {
+                        Label("全部检测", systemImage: "stethoscope")
+                    }
+                }
+                .font(.subheadline.bold())
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+                .padding(.horizontal, 14).padding(.vertical, 7)
+                .background(Theme.surfaceMuted, in: Capsule())
+                .disabled(detecting || modules.isEmpty)
+            }
+        }
+        .padding(18)
+        .background(Theme.card, in: RoundedRectangle(cornerRadius: Theme.Radius.xl))
+    }
+
+    @ViewBuilder
+    private func segment(_ color: Color, _ count: Int,
+                         total: Int, width: CGFloat) -> some View {
+        if count > 0 {
+            Capsule().fill(color)
+                .frame(width: width * CGFloat(count) / CGFloat(total))
+        }
+    }
+
+    private func subscriptionMenu(_ record: SubscriptionRecord) -> some View {
+        Menu {
+            Button { onUpdate(record) } label: {
+                Label("更新订阅", systemImage: "arrow.clockwise")
+            }
+            Button { onOpenDetail(record) } label: {
+                Label("订阅详情", systemImage: "list.bullet")
+            }
+            Toggle(isOn: Binding(
+                get: { record.enabled },
+                set: { store.setSubscriptionEnabled(record.id, $0) }
+            )) {
+                Label("启用订阅", systemImage: "power")
+            }
+            if let url = record.url, !url.isEmpty {
+                Button { UIPasteboard.general.string = url } label: {
+                    Label("复制地址", systemImage: "doc.on.doc")
+                }
+            }
+            Divider()
+            Button(role: .destructive) { onDelete(record) } label: {
+                Label("删除订阅", systemImage: "trash")
+            }
+        } label: {
+            Image(systemName: "ellipsis.circle")
+                .font(.title3)
+                .foregroundStyle(.secondary)
+                .frame(width: 36, height: 36)
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel("\(record.name) 订阅菜单")
+    }
+
+    // MARK: 源列表
+
+    @ViewBuilder
+    private func sourceList(_ record: SubscriptionRecord,
+                            modules: [JSModule]) -> some View {
+        if modules.isEmpty {
+            Text("这个订阅还没有源，点健康卡右上菜单「更新订阅」拉一次。")
+                .font(.subheadline).foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity).padding(.top, 24)
+        } else {
+            VStack(spacing: 0) {
+                ForEach(Array(modules.enumerated()), id: \.element.id) { pair in
+                    sourceRow(record, module: pair.element)
+                    if pair.offset < modules.count - 1 {
+                        Divider().padding(.leading, 68)
+                    }
+                }
+            }
+            .background(Theme.card, in: RoundedRectangle(cornerRadius: Theme.Radius.xl))
+        }
+    }
+
+    private func sourceRow(_ record: SubscriptionRecord,
+                           module: JSModule) -> some View {
+        NavigationLink {
+            ModuleHomeView(module: module)
+        } label: {
+            HStack(spacing: 14) {
+                Text(String((module.name.isEmpty ? module.id : module.name).prefix(1)))
+                    .font(.headline.bold()).foregroundStyle(.white)
+                    .frame(width: 44, height: 44)
+                    .background(iconColor(module),
+                                in: RoundedRectangle(cornerRadius: 12))
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        Text(module.name.isEmpty ? module.id : module.name)
+                            .font(.body).foregroundStyle(.primary)
+                            .lineLimit(1)
+                        statusDot(record, module: module)
+                    }
+                    if case .bad(let reason) = healthByRecord[record.id]?[module.id] {
+                        Text(reason).font(.caption2).foregroundStyle(Theme.live)
+                            .lineLimit(1)
+                    } else if !module.isEnabled {
+                        Text("已停用").font(.caption2).foregroundStyle(.secondary)
+                    }
+                }
+                Spacer(minLength: 8)
+                Image(systemName: "chevron.right")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .contentShape(Rectangle())
+            .opacity(module.isEnabled ? 1 : 0.45)
+            .grayscale(module.isEnabled ? 0 : 0.9)
+        }
+        .buttonStyle(PressableButtonStyle())
+        .contextMenu {
+            if let schema = module.configSchemaJSON, !schema.isEmpty {
+                Button { configModule = module } label: {
+                    Label("模块配置", systemImage: "slider.horizontal.3")
+                }
+            }
+            Button {
+                store.setModuleEnabled(module.id, !module.isEnabled)
+            } label: {
+                Label(module.isEnabled ? "停用模块" : "启用模块",
+                      systemImage: module.isEnabled ? "pause.circle" : "play.circle")
+            }
+            Button { UIPasteboard.general.string = module.id } label: {
+                Label("复制模块 ID", systemImage: "doc.on.doc")
+            }
+            Divider()
+            Button(role: .destructive) { pendingDeleteModule = module } label: {
+                Label("删除模块", systemImage: "trash")
+            }
+        }
+    }
+
+    /// 首字色块配色照映匣多彩方块：按模块 id 稳定取色，同源每次同色。
+    private func iconColor(_ module: JSModule) -> Color {
+        let palette: [Color] = [
+            Color(red: 0.55, green: 0.78, blue: 0.45),
+            Color(red: 0.35, green: 0.75, blue: 0.72),
+            Color(red: 0.98, green: 0.75, blue: 0.35),
+            Color(red: 0.45, green: 0.60, blue: 0.95),
+            Color(red: 0.95, green: 0.55, blue: 0.60),
+            Color(red: 0.65, green: 0.55, blue: 0.95),
+        ]
+        var hash = 0
+        for byte in module.id.utf8 { hash = (hash &* 31 &+ Int(byte)) & 0x7fffffff }
+        return palette[hash % palette.count]
+    }
+
+    @ViewBuilder
+    private func statusDot(_ record: SubscriptionRecord,
+                           module: JSModule) -> some View {
+        switch healthByRecord[record.id]?[module.id] {
+        case .ok(slow: false):
+            Circle().fill(Color.green).frame(width: 8, height: 8)
+                .accessibilityLabel("检测正常")
+        case .ok(slow: true):
+            Circle().fill(Color.orange).frame(width: 8, height: 8)
+                .accessibilityLabel("检测较慢")
+        case .bad:
+            Circle().fill(Theme.live).frame(width: 8, height: 8)
+                .accessibilityLabel("检测异常")
+        case .checking:
+            ProgressView().controlSize(.mini)
+        case nil:
+            Circle().fill(Color.secondary.opacity(0.4)).frame(width: 8, height: 8)
+                .accessibilityLabel("未检测")
+        }
+    }
+
+    // MARK: 检测（与订阅详情同一份落盘，切换胶囊不取消在跑的检测）
+
+    private func loadHealthIfNeeded() {
+        guard let record = selected,
+              !loadedRecordIds.contains(record.id) else { return }
+        loadedRecordIds.insert(record.id)
+        let loaded = ModuleHealthStore.load(recordId: record.id)
+        healthByRecord[record.id] = loaded.health
+        checkedAtByRecord[record.id] = loaded.checkedAt
+    }
+
+    private func detectAll(_ record: SubscriptionRecord, modules: [JSModule]) {
+        guard !detectingIds.contains(record.id) else { return }
+        loadHealthIfNeeded()
+        detectingIds.insert(record.id)
+        var health = healthByRecord[record.id] ?? [:]
+        for m in modules { health[m.id] = .checking }
+        healthByRecord[record.id] = health
+        detectTasks[record.id] = Task {
+            await withTaskGroup(of: (String, ModuleHealthProbe).self) { group in
+                var iterator = modules.makeIterator()
+                var running = 0
+                func addNext() {
+                    guard let m = iterator.next() else { return }
+                    running += 1
+                    group.addTask { (m.id, await ModuleHealthStore.probe(m)) }
+                }
+                // 并发上限 4，111 个源也不一拥而上（与订阅详情同口径）
+                for _ in 0..<min(4, modules.count) { addNext() }
+                while running > 0 {
+                    guard let (id, result) = await group.next() else { break }
+                    running -= 1
+                    if Task.isCancelled { group.cancelAll(); break }
+                    healthByRecord[record.id]?[id] = result
+                    checkedAtByRecord[record.id] = ModuleHealthStore.save(
+                        recordId: record.id,
+                        health: healthByRecord[record.id] ?? [:])
+                    addNext()
+                }
+            }
+            detectingIds.remove(record.id)
+            detectTasks[record.id] = nil
         }
     }
 }
