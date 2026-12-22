@@ -1,0 +1,101 @@
+name: build-ipa15-arm
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Select Xcode
+        run: |
+          ls -d /Applications/Xcode*.app
+          X=/Applications/Xcode_26.3.app
+          [ -d "$X" ] || X=$(ls -d /Applications/Xcode*.app | sort -V | tail -1)
+          echo "DEVELOPER_DIR=$X/Contents/Developer" >> "$GITHUB_ENV"
+          "$X/Contents/Developer/usr/bin/xcodebuild" -version
+      - name: Fetch NodeMobile
+        run: |
+          curl -sL -o node.zip https://github.com/fogtape/nodejs-mobile/releases/download/v24.22.1-0/nodejs-mobile-ios-24.22.1-0.zip
+          echo "3fa1b8fb0720768b01c2e0dae3a17e788476e8c1613a1d9a54e206793b45326e  node.zip" | shasum -a 256 -c -
+          mkdir -p Vendor && unzip -q node.zip "NodeMobile.xcframework/*" -d Vendor
+          du -sh Vendor/NodeMobile.xcframework
+      - name: Fetch CPython
+        run: |
+          # BeeWare Python-Apple-support 3.13-b19（CPython 3.13 iOS XCFramework）
+          curl -sL -o python.tar.gz https://github.com/beeware/Python-Apple-support/releases/download/3.13-b19/Python-3.13-iOS-support.b19.tar.gz
+          echo "f1d27dc103e12726381d23e564dca490ebd5ded1ef3d207dce8cdd2deff1dbb7  python.tar.gz" | shasum -a 256 -c -
+          mkdir -p Vendor && tar xzf python.tar.gz -C Vendor
+          test -d Vendor/Python.xcframework/ios-arm64/Python.framework
+          # 纯 Python 常用包（requests/bs4）：只下 py3-none-any wheel，零原生扩展
+          python3 -m pip download -d /tmp/pypkgs --no-deps --only-binary=:all: \
+            --platform any --implementation py --python-version 3.13 --abi none \
+            requests==2.32.3 urllib3==2.2.3 certifi==2024.8.30 idna==3.10 \
+            charset-normalizer==3.4.0 beautifulsoup4==4.12.3 soupsieve==2.6
+          mkdir -p Vendor/python_packages
+          for whl in /tmp/pypkgs/*.whl; do unzip -qo "$whl" -d Vendor/python_packages; done
+          rm -rf Vendor/python_packages/*.dist-info
+          find Vendor/python_packages -name "__pycache__" -type d -prune -exec rm -rf {} + 2>/dev/null || true
+          du -sh Vendor/Python.xcframework Vendor/python_packages
+          ls Vendor/python_packages | head -20
+      - name: Install XcodeGen
+        run: brew install xcodegen
+      - name: Generate project
+        run: xcodegen generate
+      - name: Build unsigned app
+        run: |
+          set +e
+          xcodebuild -project MerlinPlayer.xcodeproj -scheme MerlinPlayer \
+            -configuration Release -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+            -derivedDataPath build build 2>&1 | tee build.log
+          code=${PIPESTATUS[0]}
+          if [ "$code" -ne 0 ]; then
+            grep -E "error:|fatal error|undefined symbols|ld: |Command .* failed|BUILD FAILED" build.log | head -n 60 | while IFS= read -r line; do echo "::error::$line"; done
+          fi
+          exit "$code"
+      - name: Package IPA
+        run: |
+          APP=$(find build/Build/Products -name "MerlinPlayer.app" -maxdepth 3 | head -1)
+          for fw in $(find build/Build/Products -name "AetherLib*.framework" -maxdepth 3); do cp -R "$fw" "$APP/Frameworks/"; done
+          chmod -R u+w "$APP"
+          for fw in "$APP"/Frameworks/*.framework; do chmod 755 "$fw/$(basename "$fw" .framework)"; done
+          ls "$APP/Frameworks" | grep Aether
+          ls "$APP/Frameworks" | grep -x Python.framework
+          test -f "$APP/python/lib/python3.13/encodings/__init__.py"
+          test -d "$APP/python_packages/requests"
+          test -f "$APP/feng_python_host.py"
+          /usr/libexec/PlistBuddy -c "Print :NSAppTransportSecurity:NSAllowsArbitraryLoads" "$APP/Info.plist" | grep -qx true
+          /usr/libexec/PlistBuddy -c "Print :NSAppTransportSecurity:NSAllowsArbitraryLoadsInWebContent" "$APP/Info.plist" | grep -qx true
+          /usr/libexec/PlistBuddy -c "Print :NSAppTransportSecurity:NSAllowsArbitraryLoadsForMedia" "$APP/Info.plist" | grep -qx true
+          echo "APP=$APP"
+          chmod -R u+w "$APP"
+          # F-04 瘦身：删 Headers/Modules/旧签名残留并 strip 全部框架
+          for fw in "$APP"/Frameworks/*.framework; do
+            [ -d "$fw" ] || continue
+            rm -rf "$fw/Headers" "$fw/Modules" "$fw/_CodeSignature"
+            bin="$fw/$(basename "$fw" .framework)"
+            [ -f "$bin" ] && strip -x "$bin" 2>/dev/null || true
+          done
+          rm -f "$APP/icon-1024.png.b64"
+          du -sh "$APP"
+          mkdir -p Payload
+          cp -R "$APP" Payload/
+          if find Payload -type f ! -perm -u+w | grep -q .; then echo "::error::IPA contains read-only files; signing tools cannot rewrite them"; find Payload -type f ! -perm -u+w; exit 1; fi
+          zip -qry FengPlayer.ipa Payload
+          ls -lh FengPlayer.ipa
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: FengPlayer-ipa
+          path: FengPlayer.ipa
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="build-${{ github.run_number }}-${{ github.run_attempt }}-${{ github.sha }}"
+          gh release create "$TAG" FengPlayer.ipa --target "$GITHUB_SHA" \
+            --title "Fengplayer $TAG" \
+            --notes "Fengplayer，未签名 IPA，自签安装。含 Hamo JS 模块、猫源、Emby 与多播放内核；已修只读框架导致 LCSign 签名失败的问题。"
