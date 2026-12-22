@@ -880,15 +880,24 @@ struct SubscriptionDetailView: View {
         guard !updating else { return }
         updating = true
         Task {
-            let message: String
+            // 正常只 toast 不弹窗，异常才弹窗（0.3.122 用户令）
             do {
-                message = try await store.updateSubscription(record)
+                let outcome = try await store.updateSubscription(record)
+                await MainActor.run {
+                    updating = false
+                    if outcome.hasFailure {
+                        updateMessage = outcome.message
+                    } else {
+                        NotificationCenter.default.post(
+                            name: Notification.Name("MerlinToast"),
+                            object: outcome.message)
+                    }
+                }
             } catch {
-                message = "更新失败：\(error.localizedDescription)"
-            }
-            await MainActor.run {
-                updating = false
-                updateMessage = message
+                await MainActor.run {
+                    updating = false
+                    updateMessage = "更新失败：\(error.localizedDescription)"
+                }
             }
         }
     }

@@ -9,20 +9,33 @@ struct ModuleImportResult {
     var removed = 0
     var skipped: [String] = []
     var failures: [String] = []
-    var summary: String {
+    /// 一行计数（正常更新 toast 用）：跳过同版/旧版是正常态，
+    /// 只报个数，绝不逐条列名（0.3.122 用户令：正常不要弹窗，
+    /// 截图新增 0 跳过 147 全正常还弹大窗逐条列跳过项）。
+    var briefSummary: String {
         var parts = ["\(title)：新增 \(installed) 个"]
         if updated > 0 { parts.append("更新 \(updated) 个") }
         if removed > 0 { parts.append("移除 \(removed) 个") }
         if !skipped.isEmpty { parts.append("跳过旧版/同版 \(skipped.count) 个") }
-        var text = parts.joined(separator: "，")
-        if !skipped.isEmpty {
-            text += "\n跳过 \(skipped.count) 个（现行版保留，不降版）：\n" + skipped.joined(separator: "\n")
-        }
+        if !failures.isEmpty { parts.append("失败 \(failures.count) 个") }
+        return parts.joined(separator: "，")
+    }
+    /// 异常弹窗用：计数 + 只列失败项，跳过项不列。
+    var summary: String {
+        var text = briefSummary
         if !failures.isEmpty {
             text += "\n失败 \(failures.count) 个（旧版保留）：\n" + failures.joined(separator: "\n")
         }
         return text
     }
+    var hasFailure: Bool { !failures.isEmpty }
+}
+
+/// 订阅更新结果（0.3.122）：正常只 toast 一行计数，异常才弹窗。
+/// hasFailure 含部分失败与清单身份变化；抛错路径仍是异常弹窗。
+struct SubscriptionUpdateOutcome {
+    var message: String
+    var hasFailure: Bool
 }
 
 @MainActor
@@ -660,24 +673,29 @@ final class ModuleStore: ObservableObject {
         }
     }
 
-    func updateSubscription(_ sub: SubscriptionRecord) async throws -> String {
+    func updateSubscription(_ sub: SubscriptionRecord) async throws -> SubscriptionUpdateOutcome {
         guard let url = sub.url, !url.isEmpty else {
             throw JSError.message("这条订阅没有直链，无法更新（当初是文件/粘贴导入）")
         }
         do {
             let result = try await importURL(url)
-            let summary = result.summary
             // 身份核对：清单 id 变了会新建订阅、旧记录变孤儿，明说不假装
-            // 原地更新；孤儿旧记录不标绿清错
+            // 原地更新；孤儿旧记录不标绿清错。身份变化属异常，弹窗。
             if !subscriptions.contains(where: { $0.id == sub.id && $0.url == url }) {
-                return summary + "\n注意：订阅清单身份已变化（id 变更），已按新订阅导入，旧订阅记录可手动删除。"
+                return SubscriptionUpdateOutcome(
+                    message: result.summary
+                        + "\n注意：订阅清单身份已变化（id 变更），已按新订阅导入，旧订阅记录可手动删除。",
+                    hasFailure: true)
             }
             // 部分失败不洗全绿：有 failures 时不清 lastError、不标 ok
             if result.failures.isEmpty {
                 setProbe(id: sub.id, ok: true, error: nil,
                          clearLastError: true)
             }
-            return summary
+            // 正常（含全跳过同版）只给一行计数走 toast；有失败才弹窗列失败项
+            return SubscriptionUpdateOutcome(
+                message: result.hasFailure ? result.summary : result.briefSummary,
+                hasFailure: result.hasFailure)
         } catch {
             // 手动更新被取消（切页/任务取消）：不推进、不标红、不记错，
             // 与探活 cancelled 口径一致（2号复核旁路残口）
@@ -725,16 +743,25 @@ final class ModuleStore: ObservableObject {
     }
 
     /// 全部更新：只更新已启用且有直链的订阅，逐条汇总成败。
-    func updateAllSubscriptions() async -> String {
+    func updateAllSubscriptions() async -> SubscriptionUpdateOutcome {
         let targets = subscriptions.filter { $0.enabled && !($0.url ?? "").isEmpty }
-        guard !targets.isEmpty else { return "没有可更新的订阅（已启用且有直链的为 0 条）" }
+        guard !targets.isEmpty else {
+            return SubscriptionUpdateOutcome(
+                message: "没有可更新的订阅（已启用且有直链的为 0 条）",
+                hasFailure: true)
+        }
         var ok = 0
         var failed: [String] = []
         for (index, sub) in targets.enumerated() {
             importProgress = "全部更新 \(index + 1)/\(targets.count)：\(sub.name)"
             do {
-                _ = try await updateSubscription(sub)
-                ok += 1
+                let outcome = try await updateSubscription(sub)
+                if outcome.hasFailure {
+                    // 部分失败/身份变化也算异常，弹窗列该条失败项，不洗全绿
+                    failed.append(outcome.message)
+                } else {
+                    ok += 1
+                }
             } catch {
                 failed.append("\(sub.name)：\(error.localizedDescription)")
             }
@@ -742,9 +769,9 @@ final class ModuleStore: ObservableObject {
         importProgress = nil
         var text = "全部更新完成：成功 \(ok)/\(targets.count) 条"
         if !failed.isEmpty {
-            text += "\n失败 \(failed.count) 条（旧版保留）：\n" + failed.joined(separator: "\n")
+            text += "\n异常 \(failed.count) 条（旧版保留）：\n" + failed.joined(separator: "\n\n")
         }
-        return text
+        return SubscriptionUpdateOutcome(message: text, hasFailure: !failed.isEmpty)
     }
 
     /// 订阅自动更新：设置开且距上次自动更新满 24 小时，启动时静默全部更新，失败只标红不打扰

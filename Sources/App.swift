@@ -1086,7 +1086,11 @@ struct ImportView: View {
         busy = true; error = nil; result = nil
         do {
             let r = try await store.importURL(urlText)
-            if r.isSubscription || !r.failures.isEmpty || !r.skipped.isEmpty { result = r.summary } else { dismiss() }
+            if r.hasFailure { result = r.summary } else {
+                NotificationCenter.default.post(
+                    name: Notification.Name("MerlinToast"), object: r.briefSummary)
+                dismiss()
+            }
         } catch { self.error = error.localizedDescription }
         busy = false
     }
@@ -1127,7 +1131,11 @@ struct ImportView: View {
         busy = true; error = nil; result = nil
         do {
             let r = try await store.importAnyCode(pasteText)
-            if r.isSubscription || !r.failures.isEmpty || !r.skipped.isEmpty { result = r.summary } else { dismiss() }
+            if r.hasFailure { result = r.summary } else {
+                NotificationCenter.default.post(
+                    name: Notification.Name("MerlinToast"), object: r.briefSummary)
+                dismiss()
+            }
         } catch { self.error = error.localizedDescription }
         busy = false
     }
@@ -1141,7 +1149,11 @@ struct ImportView: View {
                 throw JSError.message("文件过大（上限 1,500,000 字节）")
             }
             let r = try await store.importAny(data: data, sourceURL: nil)
-            if r.isSubscription || !r.failures.isEmpty || !r.skipped.isEmpty { result = r.summary } else { dismiss() }
+            if r.hasFailure { result = r.summary } else {
+                NotificationCenter.default.post(
+                    name: Notification.Name("MerlinToast"), object: r.briefSummary)
+                dismiss()
+            }
         } catch { self.error = error.localizedDescription }
         busy = false
     }

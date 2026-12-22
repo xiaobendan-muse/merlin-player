@@ -552,6 +552,32 @@ struct LibraryView: View {
     @State private var configModule: JSModule?
     @State private var alertMessage: String?
 
+    /// 订阅更新呈现（0.3.122 用户令）：正常只 toast 一行计数不弹窗，
+    /// 异常（失败项/身份变化/抛错）才弹窗列失败项。
+    private func presentUpdate(_ outcome: SubscriptionUpdateOutcome,
+                               folder: Bool = false) {
+        if outcome.hasFailure {
+            if folder { folderAlertMessage = outcome.message }
+            else { alertMessage = outcome.message }
+        } else {
+            NotificationCenter.default.post(
+                name: Notification.Name("MerlinToast"), object: outcome.message)
+        }
+    }
+    private func runSubscriptionUpdate(_ record: SubscriptionRecord) {
+        Task {
+            do { presentUpdate(try await store.updateSubscription(record)) }
+            catch { alertMessage = error.localizedDescription }
+        }
+    }
+    private func runUpdateAll() {
+        updatingAll = true
+        Task {
+            presentUpdate(await store.updateAllSubscriptions())
+            updatingAll = false
+        }
+    }
+
     @State private var searchText = ""
     @State private var filter: LibraryFilter = .all
     @State private var openSubscriptionId: String?
@@ -636,14 +662,9 @@ struct LibraryView: View {
                                 }
                                 if editing { editBar }
                                 if searchQuery.isEmpty {
-                                    // 照映匣：无顶部筛选 chips，分类入口只在资料库瓷砖；
-                                    // 子筛选页给返回全部，不与瓷砖重复
-                                    if filter != .all {
-                                        Button { filter = .all } label: {
-                                            Label("全部", systemImage: "chevron.left")
-                                                .font(.subheadline.bold())
-                                        }
-                                    }
+                                    // 返回全部只留顶栏左上一个（0.3.122 去重）：
+                                    // 旧版子页还有个「< 全部」，与顶栏胶囊重复，
+                                    // 且顶栏在浏览内页点了等于没点（已在该页）。
                                     filterContent(width: geo.size.width - 32)
                                 } else {
                                     searchGrid(width: geo.size.width - 32)
@@ -659,13 +680,25 @@ struct LibraryView: View {
             .navigationBarTitleDisplayMode(.inline)
             .searchable(text: $searchText, prompt: "查找订阅中的站点")
             .toolbar {
-                // 左上角「全部」与点播源标题平齐（0.3.121 用户令）：
-                // 原在订阅分区头右侧，移到顶栏左侧，点进订阅浏览内页
+                // 左上角「全部」与点播源标题平齐（0.3.121 用户令），
+                // 0.3.122 去重修接线：只留这一个，双向——主页点进
+                // 订阅浏览内页，子页（浏览/猫源/Emby/已关闭）点回全部页，
+                // 子页带左箭头示返回；旧版浏览内页点它无作用、下面
+                // 还重复一个「< 全部」，两件一并治。
                 ToolbarItem(placement: .topBarLeading) {
-                    Button { filter = .subscriptions } label: {
-                        Text("全部").font(.subheadline.bold())
+                    Button {
+                        filter = filter == .all ? .subscriptions : .all
+                    } label: {
+                        if filter == .all {
+                            Text("全部").font(.subheadline.bold())
+                        } else {
+                            Label("全部", systemImage: "chevron.left")
+                                .font(.subheadline.bold())
+                        }
                     }
-                    .accessibilityLabel("全部订阅，\(store.subscriptions.count) 条")
+                    .accessibilityLabel(filter == .all
+                        ? "全部订阅，\(store.subscriptions.count) 条"
+                        : "返回全部")
                 }
                 // 右上角：滑杆图标=环境变量（照 Hamo），与加号并排；整理桌面在订阅分区头「选择」菜单
                 ToolbarItem(placement: .topBarTrailing) {
@@ -679,11 +712,7 @@ struct LibraryView: View {
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
                         Button {
-                            updatingAll = true
-                            Task {
-                                alertMessage = await store.updateAllSubscriptions()
-                                updatingAll = false
-                            }
+                            runUpdateAll()
                         } label: { Label(updatingAll ? "更新中…" : "全部更新订阅", systemImage: "arrow.triangle.2.circlepath") }
                             .disabled(updatingAll || store.subscriptions.isEmpty)
                         Button { showImport = true } label: { Label("添加订阅", systemImage: "puzzlepiece.extension") }
@@ -934,12 +963,7 @@ struct LibraryView: View {
                         return true
                     },
                     onOpenDetail: { openSubscriptionId = $0.id },
-                    onUpdate: { record in
-                        Task {
-                            do { alertMessage = try await store.updateSubscription(record) }
-                            catch { alertMessage = error.localizedDescription }
-                        }
-                    },
+                    onUpdate: { record in runSubscriptionUpdate(record) },
                     onDelete: { pendingDeleteSubscription = $0 })
             }
         case .cat:
@@ -1068,12 +1092,7 @@ struct LibraryView: View {
                             }
                         },
                         onToggle: { on in store.setSubscriptionEnabled(record.id, on) },
-                        onUpdate: {
-                            Task {
-                                do { alertMessage = try await store.updateSubscription(record) }
-                                catch { alertMessage = error.localizedDescription }
-                            }
-                        },
+                        onUpdate: { runSubscriptionUpdate(record) },
                         onDelete: { pendingDeleteSubscription = record })
                 }
             }
@@ -1087,12 +1106,7 @@ struct LibraryView: View {
                                 moduleCount: store.modules(in: record).count,
                                 onTap: { openSubscriptionId = record.id },
                                 onToggle: { on in store.setSubscriptionEnabled(record.id, on) },
-                                onUpdate: {
-                                    Task {
-                                        do { alertMessage = try await store.updateSubscription(record) }
-                                        catch { alertMessage = error.localizedDescription }
-                                    }
-                                },
+                                onUpdate: { runSubscriptionUpdate(record) },
                                 onDelete: { pendingDeleteSubscription = record },
                                 compact: true)
                             .frame(width: 216, height: 124)
@@ -1136,11 +1150,7 @@ struct LibraryView: View {
                         .background(.white.opacity(0.22), in: Capsule())
                 }
                 Button {
-                    updatingAll = true
-                    Task {
-                        alertMessage = await store.updateAllSubscriptions()
-                        updatingAll = false
-                    }
+                    runUpdateAll()
                 } label: {
                     Label(updatingAll ? "更新中…" : "全部更新",
                           systemImage: "arrow.triangle.2.circlepath")
@@ -1554,12 +1564,12 @@ struct LibraryView: View {
             Button {
                 Task {
                     do {
-                        let summary = try await store.importURL(subURL).summary
-                        if case .folder = context {
-                            folderAlertMessage = summary
-                        } else {
-                            alertMessage = summary
-                        }
+                        let r = try await store.importURL(subURL)
+                        presentUpdate(
+                            SubscriptionUpdateOutcome(
+                                message: r.hasFailure ? r.summary : r.briefSummary,
+                                hasFailure: r.hasFailure),
+                            folder: { if case .folder = context { return true }; return false }())
                     } catch {
                         if case .folder = context {
                             folderAlertMessage = error.localizedDescription
@@ -1858,11 +1868,7 @@ struct LibraryView: View {
                         Task { await store.probeAllSubscriptions(force: true) }
                     } label: { Label("检测全部订阅", systemImage: "stethoscope") }
                     Button {
-                        updatingAll = true
-                        Task {
-                            alertMessage = await store.updateAllSubscriptions()
-                            updatingAll = false
-                        }
+                        runUpdateAll()
                     } label: {
                         Label(updatingAll ? "更新中…" : "全部更新",
                               systemImage: "arrow.triangle.2.circlepath")
