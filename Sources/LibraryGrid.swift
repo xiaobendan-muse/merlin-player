@@ -659,6 +659,14 @@ struct LibraryView: View {
             .navigationBarTitleDisplayMode(.inline)
             .searchable(text: $searchText, prompt: "查找订阅中的站点")
             .toolbar {
+                // 左上角「全部」与点播源标题平齐（0.3.121 用户令）：
+                // 原在订阅分区头右侧，移到顶栏左侧，点进订阅浏览内页
+                ToolbarItem(placement: .topBarLeading) {
+                    Button { filter = .subscriptions } label: {
+                        Text("全部").font(.subheadline.bold())
+                    }
+                    .accessibilityLabel("全部订阅，\(store.subscriptions.count) 条")
+                }
                 // 右上角：滑杆图标=环境变量（照 Hamo），与加号并排；整理桌面在订阅分区头「选择」菜单
                 ToolbarItem(placement: .topBarTrailing) {
                     Button { showEnvVars = true } label: {
@@ -982,10 +990,6 @@ struct LibraryView: View {
                             Text("已关闭 \(off)").font(.subheadline)
                                 .foregroundStyle(.secondary)
                         }
-                    }
-                    Button { filter = .subscriptions } label: {
-                        Text("全部 (\(store.subscriptions.count)) ›")
-                            .font(.subheadline).foregroundStyle(.secondary)
                     }
                 }
                 if selectingSubs || editing {

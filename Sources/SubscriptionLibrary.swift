@@ -125,8 +125,7 @@ struct SubscriptionCardView: View {
         }
         .buttonStyle(PressableButtonStyle())
         // 开关 tint 不许白色（0.3.121）：渐变底上白 tint 开/关都是一颗
-        // 白色空胶囊，用户问「这是什么」。accent 填充+深底衬，开绿关灰
-        // 一眼可辨；accessibilityValue 补开/关态
+        // 白色空胶囊，用户问「这是什么」。accent 填充+深底衬，开/关可辨
         Toggle("", isOn: Binding(get: { record.enabled },
                                   set: { onToggle($0) }))
             .labelsHidden().tint(Theme.accent).scaleEffect(0.75)
@@ -140,8 +139,7 @@ struct SubscriptionCardView: View {
             Button { onUpdate() } label: {
                 Label("更新订阅", systemImage: "arrow.clockwise")
             }
-            // 复制链接恢复（0.3.121）：大卡菜单一直有，横排小卡漏了，
-            // 用户长按只有更新/删除。两处同菜单同文案+复制后 toast
+            // 复制链接恢复（0.3.121）：大卡菜单一直有，横排小卡漏了
             Button {
                 if let url = record.url, !url.isEmpty {
                     UIPasteboard.general.string = url
@@ -910,17 +908,8 @@ struct SubscriptionBrowseView: View {
     @State private var showBatchDelete = false
 
     private static let serversId = "__servers__"
-    private static let allId = "__all__"
     private var showingServers: Bool {
         selectedId == Self.serversId && !serverEntries.isEmpty
-    }
-    // 内页左上「全部」（0.3.121 用户令）：全部订阅的源合一列表，
-    // 右上选择/编辑照旧；胶囊点任一订阅切回单订阅
-    private var showingAll: Bool { selectedId == Self.allId }
-    private var allPairs: [(SubscriptionRecord, JSModule)] {
-        records.flatMap { record in
-            store.modules(in: record).map { (record, $0) }
-        }
     }
 
     private var selected: SubscriptionRecord? {
@@ -931,12 +920,7 @@ struct SubscriptionBrowseView: View {
         VStack(alignment: .leading, spacing: 16) {
             browseHeader
             capsuleRow
-            if showingAll {
-                let pairs = allPairs
-                allCard(pairs: pairs)
-                if selecting { batchBar(modules: pairs.map { $0.1 }) }
-                allSourceList(pairs: pairs)
-            } else if showingServers {
+            if showingServers {
                 serverCard
                 serverList
             } else if let record = selected {
@@ -999,30 +983,6 @@ struct SubscriptionBrowseView: View {
 
     private var browseHeader: some View {
         HStack(spacing: 16) {
-            Button {
-                selecting = false
-                selectedModuleIds = []
-                withAnimation(Theme.Motion.base) { selectedId = Self.allId }
-            } label: {
-                HStack(spacing: 6) {
-                    Text("全部")
-                    Text("\(allPairs.count)")
-                        .foregroundStyle(showingAll
-                                         ? Theme.selectedFg.opacity(0.65)
-                                         : Color.secondary)
-                }
-                .font(.subheadline.weight(showingAll ? .semibold : .regular))
-                .foregroundStyle(showingAll ? Theme.selectedFg : Color.primary)
-                .padding(.horizontal, 16).padding(.vertical, 10)
-                .background(showingAll ? Theme.selectedBg : Theme.card,
-                            in: Capsule())
-                .overlay(Capsule().stroke(
-                    showingAll ? Color.clear : Theme.chipBorder, lineWidth: 1))
-                .contentShape(Capsule())
-            }
-            .buttonStyle(PressableButtonStyle())
-            .accessibilityLabel("全部，\(allPairs.count) 个源")
-            .accessibilityAddTraits(showingAll ? [.isSelected] : [])
             Spacer()
             if selecting {
                 Button("完成") {
@@ -1037,18 +997,13 @@ struct SubscriptionBrowseView: View {
                 Menu {
                     Button {
                         selecting = true
-                        if showingAll {
-                            selectedModuleIds = Set(allPairs.map { $0.1.id })
-                        } else if let record = selected {
+                        if let record = selected {
                             selectedModuleIds = Set(store.modules(in: record).map { $0.id })
                         }
-                    } label: { Label(showingAll ? "全选全部源" : "全选当前订阅源", systemImage: "checkmark.circle") }
+                    } label: { Label("全选当前订阅源", systemImage: "checkmark.circle") }
                     Button {
                         selecting = true
-                        if showingAll {
-                            let all = Set(allPairs.map { $0.1.id })
-                            selectedModuleIds = all.subtracting(selectedModuleIds)
-                        } else if let record = selected {
+                        if let record = selected {
                             let all = Set(store.modules(in: record).map { $0.id })
                             selectedModuleIds = all.subtracting(selectedModuleIds)
                         }
@@ -1077,41 +1032,6 @@ struct SubscriptionBrowseView: View {
             }.disabled(selectedModuleIds.isEmpty)
         }
         .font(.subheadline)
-    }
-
-    // MARK: 全部（左上入口）
-
-    private func allCard(pairs: [(SubscriptionRecord, JSModule)]) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text("\(pairs.count)").font(.system(size: 40, weight: .bold))
-                Text("点播源").foregroundStyle(.secondary)
-            }
-            Text("\(records.count) 个订阅的源合一列表，健康检测在各订阅胶囊里跑。")
-                .font(.caption).foregroundStyle(.secondary)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(18)
-        .background(Theme.card, in: RoundedRectangle(cornerRadius: Theme.Radius.xl))
-    }
-
-    @ViewBuilder
-    private func allSourceList(pairs: [(SubscriptionRecord, JSModule)]) -> some View {
-        if pairs.isEmpty {
-            Text("还没有源，更新订阅后回来。")
-                .font(.subheadline).foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity).padding(.top, 24)
-        } else {
-            LazyVStack(spacing: 0) {
-                ForEach(Array(pairs.enumerated()), id: \.element.1.id) { pair in
-                    sourceRow(pair.element.0, module: pair.element.1)
-                    if pair.offset < pairs.count - 1 {
-                        Divider().padding(.leading, 68)
-                    }
-                }
-            }
-            .background(Theme.card, in: RoundedRectangle(cornerRadius: Theme.Radius.xl))
-        }
     }
 
     // MARK: 网盘与服务器混合胶囊内容
@@ -1195,7 +1115,7 @@ struct SubscriptionBrowseView: View {
                     .accessibilityAddTraits(isSelected ? [.isSelected] : [])
                 }
                 ForEach(records) { record in
-                    let isSelected = !showingServers && !showingAll && record.id == selected?.id
+                    let isSelected = !showingServers && record.id == selected?.id
                     Button {
                         selecting = false
                         selectedModuleIds = []
