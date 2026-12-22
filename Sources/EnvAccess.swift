@@ -354,6 +354,14 @@ enum EnvAccess {
             i += triple ? 3 : 1
             while i < chars.count {
                 let ch = chars[i]
+                // raw 串里反斜杠仍转义引号定界（r'...[\"\']...'，
+                // 109 个 py 源括号不配平误判根因）：不吃掉 \' 就会
+                // 提前闭串、正则里的括号裸奔进骨架。lit 保留两字
+                // 符与 Python raw 串实际值一致。
+                if ch == "\\", peek(1) == quote {
+                    lit.append(ch); lit.append(quote); i += 2
+                    continue
+                }
                 if ch == "\\", !raw {
                     lit += decodeEscape()
                     continue

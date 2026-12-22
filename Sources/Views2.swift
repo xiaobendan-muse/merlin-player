@@ -6582,14 +6582,15 @@ struct GlobalSearchView: View {
     }
     private var scopedModules: [JSModule] {
         // 搜索顺序（管理页拖动，search.moduleOrder）：靠前先搜、结果靠前
-        let order = SearchOrderStore.order
+        let rank = Dictionary(uniqueKeysWithValues:
+            SearchOrderStore.order.enumerated().map { ($0.element, $0.offset) })
         // 协议 1.2.0：supportSearch=false 聚合搜索跳过；脚本加载后以 capabilities 为准
         return store.enabledModules.filter {
             MatchScope.includes(moduleId: $0.id)
                 && $0.supportSearch != false
                 && ($0.capabilities == nil || $0.capabilities?.contains("search") == true)
         }.sorted {
-            (order.firstIndex(of: $0.id) ?? 9999) < (order.firstIndex(of: $1.id) ?? 9999)
+            (rank[$0.id] ?? 9999) < (rank[$1.id] ?? 9999)
         }
     }
     var body: some View {
@@ -6764,6 +6765,9 @@ struct GlobalSearchView: View {
         let servers = MatchScope.includesEmby() ? embyStore.servers : []
         let modules = scopedModules
         searching = true; results = []; embyResults = []; searched = 0; searchFailed = 0
+        var pendingSearched = 0
+        var pendingFailed = 0
+        var pendingResults: [(JSModule, [Item])] = []
         // Emby 与模块并行，不串行堵在前面（映匣式全源并发+单源超时）
         let embyTask = Task { @MainActor [servers] in
             await withTaskGroup(of: (EmbyServer, [EmbyItem])?.self) { group in
@@ -6802,19 +6806,37 @@ struct GlobalSearchView: View {
                 return (module, [Item](), true)
             }
         } onResult: { _, result in
+            // 批量刷 UI（0.3.120 卡死修）：338 源逐个结果改 @State
+            // 全表重渲染+mergedResults 全量重算+排序 firstIndex
+            // O(n^2)，搜索中卡死。攒 8 个刷一次，排序用字典查序。
             guard gen == searchGen else { return }
-            searched += 1
+            pendingSearched += 1
             if let result {
-                if result.2 { searchFailed += 1 }
-                else {
-                    results.append((result.0, result.1))
-                    let ord = SearchOrderStore.order
-                    if !ord.isEmpty {
-                        results.sort {
-                            (ord.firstIndex(of: $0.0.id) ?? 9999)
-                                < (ord.firstIndex(of: $1.0.id) ?? 9999)
-                        }
+                if result.2 { pendingFailed += 1 }
+                else { pendingResults.append((result.0, result.1)) }
+            }
+            if pendingSearched >= 8 {
+                searched += pendingSearched; pendingSearched = 0
+                searchFailed += pendingFailed; pendingFailed = 0
+                if !pendingResults.isEmpty {
+                    results.append(contentsOf: pendingResults)
+                    pendingResults = []
+                    let rank = Dictionary(uniqueKeysWithValues:
+                        SearchOrderStore.order.enumerated().map { ($0.element, $0.offset) })
+                    if !rank.isEmpty {
+                        results.sort { (rank[$0.0.id] ?? 9999) < (rank[$1.0.id] ?? 9999) }
                     }
+                }
+            }
+        }
+        if gen == searchGen {
+            searched += pendingSearched; searchFailed += pendingFailed
+            if !pendingResults.isEmpty {
+                results.append(contentsOf: pendingResults)
+                let rank = Dictionary(uniqueKeysWithValues:
+                    SearchOrderStore.order.enumerated().map { ($0.element, $0.offset) })
+                if !rank.isEmpty {
+                    results.sort { (rank[$0.0.id] ?? 9999) < (rank[$1.0.id] ?? 9999) }
                 }
             }
         }

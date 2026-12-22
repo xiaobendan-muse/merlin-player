@@ -27,7 +27,20 @@ struct ModuleImportResult {
 
 @MainActor
 final class ModuleStore: ObservableObject {
-    @Published var modules: [JSModule] = []
+    @Published var modules: [JSModule] = [] {
+        didSet { groupedCache = nil }
+    }
+    private var groupedCache: [String: [JSModule]]?
+    // 批量落盘（0.3.120 卡死修）：更新 147 源逐个 upsert 都 save()
+    // 全量编码 338 模块含代码+复制备份槽，主线程堵死。批量期间
+    // 只记脏，结束一次落盘。
+    private var saveBatchDepth = 0
+    private var saveDirty = false
+    func beginSaveBatch() { saveBatchDepth += 1 }
+    func endSaveBatch() {
+        saveBatchDepth = max(0, saveBatchDepth - 1)
+        if saveBatchDepth == 0, saveDirty { saveDirty = false; save() }
+    }
     @Published var subscriptions: [SubscriptionRecord] = []
     @Published var importProgress: String?
     /// 数据文件损坏且备份也救不回时置位，界面提示用户（不静默当空覆盖，P0-6）
@@ -170,7 +183,10 @@ final class ModuleStore: ObservableObject {
             envGrants: [], envGrantOrigin: "local"))
         save()
     }
-    private func save() { saveJSON(modules, to: fileURL) }
+    private func save() {
+        if saveBatchDepth > 0 { saveDirty = true; return }
+        saveJSON(modules, to: fileURL)
+    }
     /// 文件夹里的源拖到媒体库外层：解除订阅归属成独立模块。
     /// 移回凭据只给真成员铸：手动移入/直链不一致的外来模块 detach
     /// 不许洗白成原属成员（旧版 detach 一律铸凭据+清手动标记，
@@ -336,7 +352,11 @@ final class ModuleStore: ObservableObject {
     }
 
     func modules(in sub: SubscriptionRecord) -> [JSModule] {
-        modules.filter { $0.subscriptionId == sub.id }
+        // 分组缓存（338 源页每 body 对每订阅全表 filter 是重复计算）
+        if groupedCache == nil {
+            groupedCache = Dictionary(grouping: modules) { $0.subscriptionId ?? "" }
+        }
+        return groupedCache?[sub.id] ?? []
     }
     /// 不属于任何订阅的散装模块
     var looseModules: [JSModule] {
@@ -1019,7 +1039,11 @@ final class ModuleStore: ObservableObject {
             var iterator = jobs.makeIterator()
             func enqueue() {
                 guard let job = iterator.next() else { return }
+                // detached（0.3.120 卡死修）：ModuleStore 是 MainActor，
+                // task group 子任务继承主 actor，py meta 骨架扫描+
+                // 正则全在主线程串行跑 109 件。detached 真后台并行。
                 group.addTask {
+                    await Task.detached(priority: .userInitiated) {
                     do {
                         return (job.index, .success(try await self.probeModule(
                             code: job.code, sourceURL: job.sourceURL,
@@ -1032,6 +1056,7 @@ final class ModuleStore: ObservableObject {
                     } catch {
                         return (job.index, .failure(error))
                     }
+                    }.value
                 }
             }
             for _ in 0..<min(4, jobs.count) { enqueue() }
@@ -1302,7 +1327,9 @@ final class ModuleStore: ObservableObject {
             for await (index, outcome) in group {
                 downloaded[index] = outcome
                 doneCount += 1
-                importProgress = "导入映匣订阅 \(doneCount)/\(entries.count)（并行下载）"
+                if doneCount % 8 == 0 || doneCount == entries.count {
+                    importProgress = "导入映匣订阅 \(doneCount)/\(entries.count)（并行下载）"
+                }
                 enqueue()
             }
         }
@@ -1358,6 +1385,8 @@ final class ModuleStore: ObservableObject {
         }
         let probed = await probeAll(probeJobs, subscriptionId: subId,
                                      subscriptionName: subName, subscriptionURL: sourceURL)
+        beginSaveBatch()
+        defer { endSaveBatch() }
         for (index, entry) in entries.enumerated() where probed[index] != nil {
             do {
                 let m = try probed[index]!.get()
@@ -1581,6 +1610,8 @@ final class ModuleStore: ObservableObject {
 
         // 版本择优：比较口径取清单 version 与脚本 meta.version 较低者，
         // 现行版 >= 该口径即跳过不覆盖（旧订阅重导不降版），逐个报明
+        beginSaveBatch()
+        defer { endSaveBatch() }
         for item in fetched {
             let m = item.module
             let effective = Self.compareVersions(item.manifestVersion, m.version) <= 0
