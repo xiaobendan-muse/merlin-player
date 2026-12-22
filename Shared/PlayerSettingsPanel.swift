@@ -1000,6 +1000,42 @@ enum InfoStreamProbe {
     }
 }
 
+// MARK: - 播放钮/时间唯一定义（三核内嵌 + 全屏共用一份，不许各核再抄）
+// 图标 20 无底、视觉框 28、contentShape 外扩 8 = 热区 44；
+// 倍速非 1 倍附小字只作状态（不是文字胶囊钮）；时间纯文字无底、只加阴影。
+enum PlayerChromeIcon {
+    static let speed = "gauge.with.dots.needle.50percent"
+    static let episodes = "list.bullet"
+}
+
+struct PlayerChromeIconLabel: View {
+    var icon: String
+    var badge: String? = nil
+    var body: some View {
+        HStack(spacing: 2) {
+            Image(systemName: icon)
+                .font(.system(size: 20, weight: .regular))
+            if let badge {
+                Text(badge).font(.caption2.bold()).lineLimit(1).fixedSize()
+            }
+        }
+        .foregroundStyle(.white)
+        .frame(minWidth: 28, minHeight: 28)
+        .shadow(color: .black.opacity(0.8), radius: 2, y: 1)
+        .contentShape(Rectangle().inset(by: -8))
+    }
+}
+
+struct PlayerChromeTimeLabel: View {
+    var text: String
+    var body: some View {
+        Text(text)
+            .font(.footnote.monospacedDigit()).foregroundStyle(.white)
+            .lineLimit(1).fixedSize()
+            .shadow(color: .black.opacity(0.8), radius: 2, y: 1)
+    }
+}
+
 // MARK: - 全屏按钮布局（大老板 2026-12-20 照图定版，三内核共用一份）
 // 顶左 关闭/AirPlay/旋转/刷新，顶中标题，顶右 画中画/喜欢/截图/倍速；
 // 左下视频信息一行真数据，右下 音轨/字幕/弹幕D/更多；进度全宽时间两端；
@@ -1103,7 +1139,7 @@ struct FullscreenPlayerChrome<AirPlay: View, Progress: View>: View {
                     iconButton("camera", label: "截图") { onInteract(); onScreenshot() }
                 }
                 if !isLive, PlayerPrefs.buttonVisible("speed") {
-                    iconButton("gauge.with.dots.needle.50percent", label: "倍速") {
+                    iconButton(PlayerChromeIcon.speed, label: "倍速") {
                         onInteract(); onSpeed()
                     }
                 }
@@ -1179,7 +1215,7 @@ struct FullscreenPlayerChrome<AirPlay: View, Progress: View>: View {
                 iconButton("lock.open", label: "锁定控制层") { locked = true }
                 Spacer()
                 if let onEpisodes, !isLive, PlayerPrefs.buttonVisible("episodes") {
-                    iconButton("list.bullet", label: "选集", action: onEpisodes)
+                    iconButton(PlayerChromeIcon.episodes, label: "选集", action: onEpisodes)
                 }
             }
         }
@@ -1189,12 +1225,7 @@ struct FullscreenPlayerChrome<AirPlay: View, Progress: View>: View {
     private func iconButton(_ icon: String, label: String,
                             action: @escaping () -> Void) -> some View {
         Button { onInteract(); action() } label: {
-            Image(systemName: icon)
-                .font(.system(size: 20, weight: .regular))
-                .foregroundStyle(.white)
-                .frame(width: 28, height: 28)
-                .shadow(color: .black.opacity(0.8), radius: 2, y: 1)
-                .contentShape(Rectangle().inset(by: -8))
+            PlayerChromeIconLabel(icon: icon)
         }
         .accessibilityLabel(label)
     }

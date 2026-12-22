@@ -191,13 +191,9 @@ struct RexOverlay: View {
 
     private var progressBarWithTimes: some View {
         HStack(spacing: 10) {
-            Text(fmt(Int(scrubTime ?? Double(coordinator.currentTime))))
-                .font(.footnote.monospacedDigit()).foregroundStyle(.white)
-                .shadow(color: .black.opacity(0.8), radius: 2, y: 1)
+            PlayerChromeTimeLabel(text: fmt(Int(scrubTime ?? Double(coordinator.currentTime))))
             progressBar
-            Text(coordinator.totalTime > 0 ? fmt(coordinator.totalTime) : "--:--")
-                .font(.footnote.monospacedDigit()).foregroundStyle(.white)
-                .shadow(color: .black.opacity(0.8), radius: 2, y: 1)
+            PlayerChromeTimeLabel(text: coordinator.totalTime > 0 ? fmt(coordinator.totalTime) : "--:--")
         }
     }
 
@@ -286,21 +282,23 @@ struct RexOverlay: View {
                                 removal: .move(edge: .bottom).combined(with: .opacity)))
     }
 
-    // 底栏照映匣：左时间胶囊、右倍速+全屏；内核/填充/清晰度/选集/下一集/跳过进顶栏更多菜单
+    // 底栏：左时间无底、右倍速/选集图标无底（唯一定义 PlayerChrome*）；其余进顶栏更多菜单
     private var bottomBar: some View {
         HStack(spacing: 10) {
-            Text("\(fmt(Int(coordinator.currentTime))) / \(coordinator.totalTime > 0 ? fmt(coordinator.totalTime) : "--:--")")
-                .font(.footnote.monospacedDigit()).foregroundStyle(.white)
-                .padding(.horizontal, 10).padding(.vertical, 5)
-                .background(.ultraThinMaterial, in: Capsule())
+            PlayerChromeTimeLabel(text: "\(fmt(Int(coordinator.currentTime))) / \(coordinator.totalTime > 0 ? fmt(coordinator.totalTime) : "--:--")")
             Spacer()
             if !isLive, PlayerPrefs.buttonVisible("speed") {
                 Button { onInteract(); onPanel("speed") } label: {
-                    pill(coordinator.rate == 1 ? "倍速" : String(format: "%.2gx", coordinator.rate))
+                    PlayerChromeIconLabel(icon: PlayerChromeIcon.speed,
+                        badge: coordinator.rate == 1 ? nil : String(format: "%.2gx", coordinator.rate))
                 }
+                .accessibilityLabel("倍速")
             }
             if hasEpisodes && !isLive, PlayerPrefs.buttonVisible("episodes") {
-                Button { onInteract(); onPanel("episodes") } label: { pill("选集") }
+                Button { onInteract(); onPanel("episodes") } label: {
+                    PlayerChromeIconLabel(icon: PlayerChromeIcon.episodes)
+                }
+                .accessibilityLabel("选集")
             }
             if PlayerPrefs.buttonVisible("pip") {
                 glassButton("pip.enter") { onInteract(); coordinator.startPictureInPicture() }
@@ -393,22 +391,9 @@ struct RexOverlay: View {
         s >= 3600 ? String(format: "%d:%02d:%02d", s / 3600, (s % 3600) / 60, s % 60)
                   : String(format: "%d:%02d", s / 60, s % 60)
     }
-    private func pill(_ text: String) -> some View {
-        Text(text).font(.footnote.bold()).foregroundStyle(.white).lineLimit(1).fixedSize()
-            .padding(.horizontal, 10).padding(.vertical, 5)
-            .frame(height: 28)
-            .background(.ultraThinMaterial, in: Capsule())
-            .overlay(Capsule().stroke(.white.opacity(0.25), lineWidth: 0.5))
-            .contentShape(Rectangle().inset(by: -8))
-    }
-
     private func glassButton(_ icon: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Image(systemName: icon).font(.system(size: 20)).foregroundStyle(.white)
-                .frame(width: 28, height: 28)
-                .shadow(color: .black.opacity(0.8), radius: 2, y: 1)
-                // 全播放钮统一：视觉28、热区44
-                .contentShape(Rectangle().inset(by: -8))
+            PlayerChromeIconLabel(icon: icon)
         }
     }
 }

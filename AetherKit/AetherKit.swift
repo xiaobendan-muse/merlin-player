@@ -1065,13 +1065,9 @@ struct AetherTrialView: View {
 
     private var progressBarWithTimes: some View {
         HStack(spacing: 10) {
-            Text(dur > 0 ? fmt(scrubTime ?? pos) : "--:--")
-                .font(.footnote.monospacedDigit()).foregroundStyle(.white)
-                .shadow(color: .black.opacity(0.8), radius: 2, y: 1)
+            PlayerChromeTimeLabel(text: dur > 0 ? fmt(scrubTime ?? pos) : "--:--")
             progressBar
-            Text(dur > 0 ? fmt(dur) : "--:--")
-                .font(.footnote.monospacedDigit()).foregroundStyle(.white)
-                .shadow(color: .black.opacity(0.8), radius: 2, y: 1)
+            PlayerChromeTimeLabel(text: dur > 0 ? fmt(dur) : "--:--")
         }
     }
 
@@ -1172,20 +1168,23 @@ struct AetherTrialView: View {
                                 removal: .move(edge: .bottom).combined(with: .opacity)))
     }
 
-    // 底栏照映匣：左时间胶囊、右倍速+全屏；其余进顶栏更多菜单
+    // 底栏：左时间无底、右倍速/选集图标无底（唯一定义 PlayerChrome*）；其余进顶栏更多菜单
     private var bottomBar: some View {
         HStack(spacing: 10) {
-            Text(dur > 0 ? "\(fmt(scrubTime ?? pos)) / \(fmt(dur))" : "--:-- / --:--")
-                .font(.footnote.monospacedDigit()).foregroundStyle(.white)
-                .shadow(color: .black.opacity(0.8), radius: 2, y: 1)
+            PlayerChromeTimeLabel(text: dur > 0 ? "\(fmt(scrubTime ?? pos)) / \(fmt(dur))" : "--:-- / --:--")
             Spacer()
             if !isLive, PlayerPrefs.buttonVisible("speed") {
                 Button { pokeControls(); openSettings(page: "speed") } label: {
-                    pill(rate == 1 ? "倍速" : String(format: "%.2gx", rate))
+                    PlayerChromeIconLabel(icon: PlayerChromeIcon.speed,
+                        badge: rate == 1 ? nil : String(format: "%.2gx", rate))
                 }
+                .accessibilityLabel("倍速")
             }
             if !episodeNames.isEmpty && !isLive, PlayerPrefs.buttonVisible("episodes") {
-                Button { pokeControls(); openSettings(page: "episodes") } label: { pill("选集") }
+                Button { pokeControls(); openSettings(page: "episodes") } label: {
+                    PlayerChromeIconLabel(icon: PlayerChromeIcon.episodes)
+                }
+                .accessibilityLabel("选集")
             }
             if PlayerPrefs.buttonVisible("pip") {
                 glassButton("pip.enter") { pokeControls(); AetherPiPSession.shared.controller?.startPictureInPicture() }
@@ -1716,30 +1715,9 @@ struct AetherTrialView: View {
         }
     }
 
-    private func pill(_ text: String) -> some View {
-        // 图标无底小透明：倍速=仪表、选集=列表；非1倍速附小字
-        HStack(spacing: 2) {
-            Image(systemName: text == "选集"
-                  ? "list.bullet.rectangle"
-                  : "gauge.with.dots.needle.33percent")
-                .font(.system(size: 20))
-            if text != "选集" && text != "倍速" {
-                Text(text).font(.caption2.bold())
-            }
-        }
-        .foregroundStyle(.white)
-        .frame(minWidth: 28, minHeight: 28)
-        .shadow(color: .black.opacity(0.8), radius: 2, y: 1)
-        .contentShape(Rectangle().inset(by: -8))
-    }
-
     private func glassButton(_ icon: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Image(systemName: icon).font(.system(size: 20)).foregroundStyle(.white)
-                .frame(width: 28, height: 28)
-                .shadow(color: .black.opacity(0.8), radius: 2, y: 1)
-                // 全播放钮统一：视觉28、热区44
-                .contentShape(Rectangle().inset(by: -8))
+            PlayerChromeIconLabel(icon: icon)
         }
     }
 
