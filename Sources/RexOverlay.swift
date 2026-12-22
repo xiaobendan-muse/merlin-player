@@ -118,7 +118,7 @@ struct RexOverlay: View {
     // 信息胶囊/时钟仅宽≥700 显示，旋转/字幕音轨/信息/PiP 收进更多菜单。
     private var topBar: some View {
         GeometryReader { geo in
-            HStack(spacing: 18) {
+            HStack(spacing: 12) /*右上两钮收窄统一间距防误触*/  {
                 // 内嵌详情已有悬浮返回钮常显，这里再放一个会双箭头重叠，只留悬浮那个
                 if !inline {
                     glassButton("chevron.left") { onClose() }

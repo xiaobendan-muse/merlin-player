@@ -1003,7 +1003,7 @@ struct AetherTrialView: View {
     // 公开 API（源码实锤），字幕/音轨进更多菜单 tracks 面板；旋转画面仍无 API 不加假按钮。
     private var topBar: some View {
         GeometryReader { geo in
-        HStack(spacing: 18) {
+        HStack(spacing: 12) /*右上两钮收窄统一间距防误触*/  {
             // 内嵌详情已有悬浮返回常显，这里再放会双钮重叠，只留悬浮那个
             if !inline {
                 glassButton("chevron.left") { close() }

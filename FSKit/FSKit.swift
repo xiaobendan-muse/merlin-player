@@ -694,7 +694,7 @@ private struct FSPlayerTrialView: View {
 
     private var topBar: some View {
         GeometryReader { geo in
-            HStack(spacing: 18) {
+            HStack(spacing: 12) /*右上两钮收窄统一间距防误触*/  {
                 // 内嵌详情已有悬浮返回常显，这里再放会双钮重叠，只留悬浮那个
                 if !inline {
                     glassButton("chevron.left") { close() }
