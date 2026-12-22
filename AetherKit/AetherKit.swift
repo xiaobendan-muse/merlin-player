@@ -258,6 +258,7 @@ struct AetherTrialView: View {
     @State private var seekGeneration = 0
     @State private var seekInFlight = false
     @State private var resumeSeekAnchored = false
+    @State private var resumeBlindSeekDone = false
     @State private var loadStart = Date()
     @State private var loadElapsed = 0
     @State private var sawPlaying = false
@@ -874,7 +875,12 @@ struct AetherTrialView: View {
                         if abs(engine.sourceTime - cueTime) > 0.01 { cueTime = engine.sourceTime }
                         if abs(engine.duration - dur) > 0.01 { dur = engine.duration }
                         PlayerPrefs.publishLiveRate(rate) // 分离音轨倍速直传
-                        if Int(pos) != lastSentSecond { lastSentSecond = Int(pos); onTime?(pos) }
+                        // onTime 只报引擎真实位置：定位未落地前 pos 是续播位种子
+                        // （显示用），报给宿主会写假进度/假实时位，seek 永远
+                        // 被误判已落地（五类继续播放全从 0 播的根因）
+                        if didStart || startAt <= 5, Int(pos) != lastSentSecond {
+                            lastSentSecond = Int(pos); onTime?(pos)
+                        }
                         if !reportedVideoSize,
                            let size = engine.nativePlayerLayer?.player?.currentItem?.presentationSize,
                            size.width > 0, size.height > 0 {
@@ -883,18 +889,33 @@ struct AetherTrialView: View {
                             onVideoSize?(size)
                         }
                         if !didStart && dur == 0 && loadElapsed > 15 && wantsPlayback {
-                            // 时长久探不到：放弃先定位，正常起播不困死黑屏
-                            didStart = true
-                            engine.play(); playing = true
+                            // 时长久探不到：盲 seek 一次再起播，不放弃续播点；
+                            // didStart 不置位，时长到齐后按真实位置复核补 seek
+                            let target = (resumeURL == url && resumeStartAt > 5)
+                                ? resumeStartAt : startAt
+                            if target > 5, resumeBlindSeekDone,
+                               engine.currentTime >= target - 2 {
+                                didStart = true
+                                resumeStartAt = 0; resumeURL = nil
+                                if wantsPlayback { engine.play(); playing = true }
+                            } else if target > 5, !resumeBlindSeekDone, !seekInFlight {
+                                resumeBlindSeekDone = true
+                                seekAndResume(target, extendGrace: !resumeSeekAnchored)
+                                resumeSeekAnchored = true
+                            } else if target <= 5 {
+                                didStart = true
+                                engine.play(); playing = true
+                            }
                         }
                         if !didStart && dur > 0 {
                             // 干扰重建续播位置优先于初始 startAt（同 URL 才认，防切集串位）
                             let effectiveStart = (resumeURL == url && resumeStartAt > 5)
                                 ? resumeStartAt : startAt
                             if effectiveStart > 5 && effectiveStart < dur - 10 {
-                                // seek 落地（pos 进目标±2s）才清 pending，未落地每轮重试；
-                                // 旧版先置 didStart，seek 被吞就从 0 播并覆盖进度
-                                if pos >= effectiveStart - 2 {
+                                // seek 落地只认引擎真实位置：pos 在定位前被种子成
+                                // 续播位（resetForLoad），拿它判落地恒真、seek
+                                // 从未发出就从 0 起播——继续播放全接不上根因
+                                if engine.currentTime >= effectiveStart - 2 {
                                     didStart = true
                                     resumeStartAt = 0
                                     resumeURL = nil
@@ -913,12 +934,12 @@ struct AetherTrialView: View {
                                 if wantsPlayback && !playing { engine.play(); playing = true }
                             }
                         }
-                        if !didSkipOutro && !didEnd && skipOutro > 0 && dur > skipOutro + 30 && pos > 5 && pos >= dur - skipOutro {
+                        if didStart && !didSkipOutro && !didEnd && skipOutro > 0 && dur > skipOutro + 30 && pos > 5 && pos >= dur - skipOutro {
                             didSkipOutro = true
                             didEnd = true
                             if let onNext, UserDefaults.standard.object(forKey: "settings.autoNextEpisode") as? Bool ?? true { onNext() } else { seekAndResume(dur, resumeOverride: false) }
                         }
-                        if !didEnd && dur > 0 && pos >= dur - 1 {
+                        if didStart && !didEnd && dur > 0 && pos >= dur - 1 {
                             didEnd = true
                             if UserDefaults.standard.object(forKey: "settings.autoNextEpisode") as? Bool ?? true { onNext?() }
                         }
@@ -1857,7 +1878,7 @@ struct AetherTrialView: View {
         pos = startAt > 5 ? startAt : 0
         dur = 0
         scrubbing = false; lastSeekEnd = Date()
-        seekGeneration += 1; seekInFlight = false; resumeSeekAnchored = false
+        seekGeneration += 1; seekInFlight = false; resumeSeekAnchored = false; resumeBlindSeekDone = false
         loadStart = Date()
         sawPlaying = false
         fellBack = false

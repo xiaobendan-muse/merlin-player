@@ -1657,6 +1657,8 @@ struct DetailView: View {
     @State private var forceInlinePlay = false
     // 继续观看定位到的线路/集：force 秒数只套这一集，手动换集不串
     @State private var resumeSelection: (Int, Int)? = nil
+    // 历史 exact 秒数并入 force 通道（继续观看带入秒数与它取大）
+    @State private var seededResumeSeconds = 0
     @State private var detailGen = 0
     // 内嵌播放器全屏态：宿主只扩外框，播放器同一实例不重建（进出全屏不重连不归0）
     @State private var playerFullscreen = false
@@ -1670,7 +1672,8 @@ struct DetailView: View {
     @State private var seasonFilter: Int? = nil  // nil=全部
     @State private var episodeGroup: Int? = nil  // nil=当前集所在 50 集组
     // 豆瓣等无源详情匹配到其他源后在本页窗内播，不再跳源详情页
-    @State private var matchedPlayback: (module: JSModule, item: Item, detail: DetailResult)? = nil
+    @State private var matchedPlayback: (module: JSModule, item: Item, detail: DetailResult,
+        source: DetailResult.Source, episode: DetailResult.Episode, forceSeconds: Int)? = nil
     @State private var matchedLoadingId: String? = nil
     // 自动播已起播锁存：中途关自动播开关不拆正在播的窗
     @State private var inlinePlayStarted = false
@@ -1870,16 +1873,20 @@ struct DetailView: View {
 
     private func header(_ d: DetailResult, containerSize: CGSize) -> some View {
         // 豆瓣匹配源在本窗播；源详情自动播放/点播也在本窗，同一套形态
-        if let matched = matchedPlayback,
-           let source = matched.detail.sources.first(where: { !$0.episodes.isEmpty }),
-           let episode = source.episodes.first {
+        if let matched = matchedPlayback {
             return AnyView(
                 PlayerPage(module: matched.module, detail: matched.detail,
-                           source: source, episode: episode,
+                           source: matched.source, episode: matched.episode,
                            sourceItem: matched.item, inlineEmbedded: true,
                            controlsSource: controlsSource,
+                           forceResumeSeconds: matched.forceSeconds,
+                           historyOrigin: module.id == "lab.douban-discover"
+                               ? HistoryOrigin(kind: "douban", id: item.id, title: item.title,
+                                               poster: item.poster, ref: item.ref)
+                               : nil,
                            onFullscreenChange: { playerFullscreen = $0 })
-                    .id("matched|" + matched.module.id + "|" + matched.detail.id)
+                    .id("matched|" + matched.module.id + "|" + matched.detail.id
+                        + "|" + matched.source.id + "|" + matched.episode.id)
                     .frame(width: containerSize.width,
                            height: playerFullscreen
                                ? containerSize.height
@@ -1896,7 +1903,8 @@ struct DetailView: View {
                            sourceItem: item, inlineEmbedded: true,
                            controlsSource: controlsSource,
                            forceResumeSeconds: (resumeSelection?.0 == sourceIndex
-                               && resumeSelection?.1 == episodeIndex) ? resumeSeconds : 0,
+                               && resumeSelection?.1 == episodeIndex)
+                               ? max(resumeSeconds, seededResumeSeconds) : 0,
                            onFullscreenChange: { playerFullscreen = $0 })
                     .id("\(sourceIndex)|\(episodeIndex)")
                     .frame(width: containerSize.width,
@@ -2245,6 +2253,43 @@ struct DetailView: View {
         }
     }
 
+    /// 匹配源选集：继续观看带入（resumeKey）或该匹配源历史记录定位原集
+    /// （源 id/集 id/集名/集号逐级对位，电影单集直接认），exact 秒数经
+    /// force 通道带入；旧版恒播首线路第 1 集，豆瓣续播永远接不上。
+    private func makeMatched(_ mod: JSModule, _ it: Item, _ detail: DetailResult)
+        -> (module: JSModule, item: Item, detail: DetailResult,
+            source: DetailResult.Source, episode: DetailResult.Episode, forceSeconds: Int)? {
+        let playable = detail.sources.filter { !$0.episodes.isEmpty }
+        guard let first = playable.first, let firstEp = first.episodes.first else { return nil }
+        var key = resumeKey
+        var seconds = resumeSeconds
+        if key == nil, let entry = HistoryStore.shared.entries.first(
+            where: { $0.id == "\(mod.id)|\(detail.id)" }), let k = entry.progressKey {
+            key = k
+            seconds = (UserDefaults.standard.object(forKey: SettingsKey.rememberProgress) as? Bool ?? true)
+                ? HistoryStore.shared.exactProgressSeconds(entry) : 0
+        }
+        guard let key else { return (mod, it, detail, first, firstEp, 0) }
+        let parts = key.split(separator: "|", maxSplits: 4).map(String.init)
+        let epName = parts.count == 5 ? parts[4] : (key.split(separator: "|").last.map(String.init) ?? "")
+        let epNum = DanmakuTitle.episodeNumber(in: epName)
+        // 原线路优先，其余线路按集 id/集名/集号对位
+        let ordered = playable.sorted {
+            (parts.count == 5 && $0.id == parts[2]) && !(parts.count == 5 && $1.id == parts[2])
+        }
+        for src in ordered {
+            if let ep = src.episodes.first(where: {
+                (parts.count == 5 && $0.id == parts[3]) || $0.name == epName
+                    || (epNum != nil && DanmakuTitle.episodeNumber(in: $0.name) == epNum)
+            }) { return (mod, it, detail, src, ep, seconds) }
+        }
+        // 电影/单集：集名变了也认唯一可播集，秒数照带
+        if (epNum ?? 0) <= 1, playable.allSatisfy({ $0.episodes.count == 1 }) {
+            return (mod, it, detail, first, firstEp, seconds)
+        }
+        return (mod, it, detail, first, firstEp, 0)
+    }
+
     // 无源（豆瓣等）资源区：与 TMDB/Emby/猫源同一形态——「资源 N个」
     // 头+横滚 DetailResourceCard，同名源（CN影院两份模块）合并一张卡，
     // 点卡在本窗依次试该源封顶 3 条候选，首条可播即播。不再
@@ -2295,8 +2340,9 @@ struct DetailView: View {
                                         params["ref"] = it.ref?.foundation ?? [:]
                                         if let detail: DetailResult = try? await ModuleHost(module: mod)
                                             .call("detail", params: params, timeout: 15),
-                                           detail.sources.contains(where: { !$0.episodes.isEmpty }) {
-                                            matchedPlayback = (mod, it, detail)
+                                           detail.sources.contains(where: { !$0.episodes.isEmpty }),
+                                           let made = makeMatched(mod, it, detail) {
+                                            matchedPlayback = made
                                             played = true
                                             break
                                         }
@@ -2415,7 +2461,8 @@ struct DetailView: View {
         matchDone = true
         // 等匹配完成才自动播（都自动播不分单集剧集）；exact 先、年份近先，
         // exact 超 3 条续试（封顶 12），再试 loose 封顶 6
-        guard AutoPlayPref.enabled, !didAutoMatchPlay,
+        // 继续观看 force 起播不受自动播开关门控（豆瓣原详情回跳同口径）
+        guard AutoPlayPref.enabled || resumeKey != nil, !didAutoMatchPlay,
               matchedPlayback == nil, matchedLoadingId == nil else { return }
         let ordered = candidates.sorted {
             if $0.2 != $1.2 { return $0.2 && !$1.2 }
@@ -2429,6 +2476,11 @@ struct DetailView: View {
                 + MatchItemCleaner.dedupeKey($0.1.title)).inserted
         }
         var exactTried = 0, looseTried = 0
+        var fallbackMade: (module: JSModule, item: Item, detail: DetailResult,
+            source: DetailResult.Source, episode: DetailResult.Episode, forceSeconds: Int)? = nil
+        let resumeEpNum = resumeKey.flatMap {
+            DanmakuTitle.episodeNumber(in: $0.split(separator: "|").last.map(String.init) ?? "")
+        }
         for cand in dedupedOrdered {
             if Task.isCancelled || didAutoMatchPlay { return }
             if cand.2 { exactTried += 1; if exactTried > 12 { continue } }
@@ -2437,11 +2489,22 @@ struct DetailView: View {
             params["ref"] = cand.1.ref?.foundation ?? [:]
             if let detail: DetailResult = try? await ModuleHost(module: cand.0)
                 .call("detail", params: params, timeout: 15),
-               detail.sources.contains(where: { !$0.episodes.isEmpty }) {
+               detail.sources.contains(where: { !$0.episodes.isEmpty }),
+               let made = makeMatched(cand.0, cand.1, detail) {
+                // 续播集不在这个候选里：记兜底继续试下一候选，不先播错集
+                if let resumeEpNum, resumeEpNum > 1,
+                   DanmakuTitle.episodeNumber(in: made.episode.name) != resumeEpNum {
+                    if fallbackMade == nil { fallbackMade = made }
+                    continue
+                }
                 didAutoMatchPlay = true
-                matchedPlayback = (cand.0, cand.1, detail)
+                matchedPlayback = made
                 return
             }
+        }
+        if let fallbackMade {
+            didAutoMatchPlay = true
+            matchedPlayback = fallbackMade
         }
     }
 
@@ -2526,9 +2589,10 @@ struct DetailView: View {
                 guard gen == detailGen else { return }
                 detail = fresh
             } catch {
-                // 旧历史记录没存 ref（聚合模块靠 ref.pluginId 路由，会报 undefined）：
-                // 按标题搜回原条目，带 ref 重试详情
-                guard item.ref == nil else { throw error }
+                // 旧历史记录没存 ref（聚合模块靠 ref.pluginId 路由）或继续观看
+                // 带入的 ref 已失效：按标题搜回原条目，带新 ref 重试详情，
+                // 不停在错误页让续播接不上
+                guard item.ref == nil || resumeKey != nil else { throw error }
                 let keyword = item.title.components(separatedBy: " · ").first ?? item.title
                 let r: ListResult = try await host.call("search", params: ["keyword": keyword, "page": 1, "extra": [:]])
                 guard let hit = r.items.first(where: { $0.id == item.id })
@@ -2606,62 +2670,89 @@ struct DetailView: View {
         guard resumeKey != nil
             || (UserDefaults.standard.object(forKey: SettingsKey.rememberProgress) as? Bool ?? true)
         else { return }
-        // 先认历史 progressKey（最近观看那集）；对不上扫落盘进度，
-        // 按集号从大到小（最近看到的集）定位，不按秒数抢位——
-        // 第1集看3000秒、第10集刚看100秒应回第10集
+        // 先认继续观看/历史 progressKey（最近观看那集）；对不上扫落盘进度，
+        // 按集号从大到小定位，不按秒数抢位——第1集看3000秒、第10集刚看
+        // 100秒应回第10集。定位逐级：原线路集 id/集名 → 全线路集名 →
+        // 集号（集名形态 第10集/EP10/10 互变时旧版全对不上回第1集）→
+        // 电影单集认唯一可播集。
         let dict = UserDefaults.standard.dictionary(forKey: SettingsKey.progress)
             as? [String: Int] ?? [:]
-        var keys: [String] = []
-        if let resumeKey { keys.append(resumeKey) }
+        // (key, exact 秒数, 是否继续观看带入)；历史条 exact 秒数同样经
+        // force 种子带入，详情 id 变了落盘扫描对不上也不丢秒数
+        var candidates: [(String, Int, Bool)] = []
+        if let resumeKey { candidates.append((resumeKey, resumeSeconds, true)) }
         if let entry = HistoryStore.shared.entries.first(
-            where: { $0.id == "\(module.id)|\(d.id)" }),
-           let key = entry.progressKey { keys.append(key) }
+            where: { $0.id == "\(module.id)|\(d.id)" }), let key = entry.progressKey,
+           key != resumeKey {
+            candidates.append((key, HistoryStore.shared.exactProgressSeconds(entry), false))
+        }
         func epNum(_ key: String) -> Int {
             let name = key.split(separator: "|").last.map(String.init) ?? ""
-            // 「第1季第10集」取集号 10 不拼成 110：优先第N集，其次末尾数字组
-            if let r = name.range(of: #"第(\d+)集"#, options: .regularExpression) {
-                return Int(name[r].filter { $0.isNumber }) ?? 0
-            }
+            if let n = DanmakuTitle.episodeNumber(in: name) { return n }
             let groups = name.split(whereSeparator: { !$0.isNumber })
             return groups.last.flatMap { Int($0) } ?? 0
         }
-        keys += dict.filter { $0.key.hasPrefix("\(module.id)|\(d.id)|") && $0.value > 5 }
-            .sorted { epNum($0.key) > epNum($1.key) }.map(\.key)
-        for key in keys {
+        candidates += dict.filter { $0.key.hasPrefix("\(module.id)|\(d.id)|") && $0.value > 5 }
+            .sorted { epNum($0.key) > epNum($1.key) }
+            .map { ($0.key, $0.value, false) }
+        let resumeEpNum = resumeKey.map(epNum) ?? 0
+        for (key, seconds, isResume) in candidates {
             let parts = key.split(separator: "|", maxSplits: 4).map(String.init)
-            guard parts.count == 5 else { continue }
-            if let si = d.sources.firstIndex(where: { $0.id == parts[2] }),
-               let ei = d.sources[si].episodes.firstIndex(
-                   where: { $0.id == parts[3] || $0.name == parts[4] }) {
+            let epName = parts.count == 5 ? parts[4]
+                : (key.split(separator: "|").last.map(String.init) ?? "")
+            let num = epNum(key)
+            // 种子秒数只套同集：继续观看 key 本身、或与它同集号的
+            // 历史/扫描 key；扫描命中的别的集不许被 resumeSeconds 污染
+            let seedSeconds = (isResume || resumeKey == nil
+                || (num > 0 && num == resumeEpNum)) ? seconds : 0
+            func locate(_ si: Int, _ ei: Int) {
                 sourceIndex = si; episodeIndex = ei
-                // 种子只认继续观看那条 key，扫描兜底命中的别的集不许
-                // 被 resumeSeconds 污染落盘（4号：续播种子污染）
-                if key == resumeKey { seedResume(d, si: si, ei: ei) }
-                return
-            }
-            // 线路 id 也变了：按集名全线路找（集 id 通用序号不跨线路认，防错集种子）
-            for (si, src) in d.sources.enumerated() {
-                if let ei = src.episodes.firstIndex(
-                    where: { $0.name == parts[4] }) {
-                    sourceIndex = si; episodeIndex = ei
-                    if key == resumeKey { seedResume(d, si: si, ei: ei) }
-                    return
+                if seedSeconds > 5 || isResume {
+                    seedResume(d, si: si, ei: ei, seconds: seedSeconds, force: isResume)
                 }
+            }
+            if parts.count == 5,
+               let si = d.sources.firstIndex(where: { $0.id == parts[2] }),
+               let ei = d.sources[si].episodes.firstIndex(
+                   where: { $0.id == parts[3] || $0.name == epName }) {
+                locate(si, ei); return
+            }
+            for (si, src) in d.sources.enumerated() {
+                if let ei = src.episodes.firstIndex(where: { $0.name == epName }) {
+                    locate(si, ei); return
+                }
+            }
+            if num > 0 {
+                for (si, src) in d.sources.enumerated() {
+                    if let ei = src.episodes.firstIndex(where: {
+                        DanmakuTitle.episodeNumber(in: $0.name) == num
+                    }) { locate(si, ei); return }
+                }
+            }
+            // 电影/单集：集名全变也认唯一可播集，秒数照带
+            let playable = d.sources.enumerated().filter { !$0.element.episodes.isEmpty }
+            if num <= 1, !playable.isEmpty, playable.allSatisfy({ $0.element.episodes.count == 1 }),
+               let first = playable.first {
+                locate(first.offset, 0); return
             }
         }
     }
-    private func seedResume(_ d: DetailResult, si: Int, ei: Int) {
+    private func seedResume(_ d: DetailResult, si: Int, ei: Int, seconds: Int, force: Bool) {
         resumeSelection = (si, ei)
-        if resumeSeconds > 5 {
+        // force 秒数与定位集绑定：header 只对 resumeSelection 套
+        // resumeSeconds，历史 exact 秒数在此并入同一通道
+        if seconds > seededResumeSeconds { seededResumeSeconds = seconds }
+        if seconds > 5 {
             let src = d.sources[si], ep = src.episodes[ei]
             let key = "\(module.id)|\(d.id)|\(src.id)|\(ep.id)|\(ep.name)"
             var dict = UserDefaults.standard.dictionary(forKey: SettingsKey.progress) as? [String: Int] ?? [:]
-            if (dict[key] ?? 0) < resumeSeconds {
-                dict[key] = resumeSeconds
+            if (dict[key] ?? 0) < seconds {
+                dict[key] = seconds
                 UserDefaults.standard.set(dict, forKey: SettingsKey.progress)
             }
         }
-        forceInlinePlay = true
+        // 只有继续观看带入才强制起播；普通进详情定位+种子不抢自动播开关
+        if force { forceInlinePlay = true }
     }
 }
 
@@ -2683,10 +2774,13 @@ struct PlayerPage: View {
     var controlsSource: UUID? = nil
     // 继续观看强制续播秒数：不受「记住进度」门控，只对带入集生效
     var forceResumeSeconds: Int = 0
+    // 来源详情身份（豆瓣/TMDB 匹配播放）：历史带 origin，点卡回原详情
+    var historyOrigin: HistoryOrigin? = nil
     init(module: JSModule, detail: DetailResult, source: DetailResult.Source,
          episode: DetailResult.Episode, sourceItem: Item? = nil, inlineEmbedded: Bool = false,
          controlsSource: UUID? = nil,
          forceResumeSeconds: Int = 0,
+         historyOrigin: HistoryOrigin? = nil,
          onFullscreenChange: ((Bool) -> Void)? = nil) {
         self.module = module; self.detail = detail
         self.externalSource = source; self.externalEpisode = episode
@@ -2695,6 +2789,7 @@ struct PlayerPage: View {
         self.sourceItem = sourceItem; self.inlineEmbedded = inlineEmbedded
         self.controlsSource = controlsSource
         self.forceResumeSeconds = forceResumeSeconds
+        self.historyOrigin = historyOrigin
         self.onFullscreenChange = onFullscreenChange
     }
     // 内嵌小窗模式（详情顶部自动播放）：不自动全屏，点全屏钮才全屏
@@ -2756,6 +2851,20 @@ struct PlayerPage: View {
     @State private var aetherTime: Double = 0
     // aetherTime 属于哪一集：切集后旧集实时进度不得串进新集续播位
     @State private var aetherTimeKey = ""
+    @State private var historyRecordedKey = ""
+    /// 历史只在真播出时间后记（旧版进页/切集即记：定位错集或播不了
+    /// 也覆盖继续观看，续播集被冲掉）。onTime 三核只报真实位置。
+    private func recordHistoryIfPlaying(_ t: Double) {
+        guard t > 1, historyRecordedKey != progressKey else { return }
+        historyRecordedKey = progressKey
+        HistoryStore.shared.record(
+            id: "\(module.id)|\(detail.id)",
+            title: "\(detail.title) · \(episode.name)",
+            poster: (detail.poster?.isEmpty == false ? detail.poster : sourceItem?.poster),
+            progressKey: progressKey, moduleId: module.id,
+            itemId: sourceItem?.id ?? detail.id, itemRef: sourceItem?.ref,
+            origin: historyOrigin, clearOrigin: historyOrigin == nil)
+    }
     private var liveResumeAt: Double {
         (!isLiveStream && aetherTimeKey == progressKey && aetherTime > 5) ? aetherTime : 0
     }
@@ -2844,14 +2953,15 @@ struct PlayerPage: View {
             }.values.sorted()
             saved = vals.isEmpty ? 0 : Double(vals[vals.count / 2])
         }
+        // 本会话实时位是真相（onTime 只报真实位置）：手动拖回后切内核/
+        // 视图重建不许被落盘旧大值/force 秒数拽回旧位置
+        if liveResumeAt > 5 { return liveResumeAt }
         // 只按本剧标记跳片头，不用全局默认秒数（用户定版）；续播位置更靠后时以续播为准。
-        // 实时进度优先于落盘值（落盘约5秒一写）：万一视图重建也续回当前秒，不归0
         // force 秒数只套带入的线路/集，播放器内切集不串秒数
         let forced = (source.id == externalSource.id && episode.id == externalEpisode.id
                       && episode.name == externalEpisode.name)
             ? Double(max(forceResumeSeconds, 0)) : 0
         return max(saved, forced,
-                   remember ? liveResumeAt : 0,
                    Double(defaults.integer(forKey: "skipIntro." + detail.title)))
     }
 
@@ -2937,10 +3047,6 @@ struct PlayerPage: View {
             if let poster = (detail.poster?.isEmpty == false ? detail.poster : sourceItem?.poster) {
                 UserDefaults.standard.set(poster, forKey: "nowPlaying.artworkURL")
             }
-            HistoryStore.shared.record(id: "\(module.id)|\(detail.id)",
-                                       title: "\(detail.title) · \(episode.name)",
-                                       poster: (detail.poster?.isEmpty == false ? detail.poster : sourceItem?.poster),
-                                       progressKey: "\(module.id)|\(detail.id)|\(source.id)|\(episode.id)|\(episode.name)", moduleId: module.id, itemId: sourceItem?.id ?? detail.id, itemRef: sourceItem?.ref)
             await resolve()
         }
         .onChange(of: externalEpisode) { _, newEp in
@@ -3234,6 +3340,7 @@ struct PlayerPage: View {
                             },
                             onTime: { [key = progressKey, live = isLiveStream] t in
                                 aetherTimeKey = key
+                                recordHistoryIfPlaying(t)
                                 if abs(t - aetherTime) >= 1 {
                                     aetherTime = t
                                     if !live && t > 5 && (UserDefaults.standard.object(forKey: SettingsKey.rememberProgress) as? Bool ?? true) {
@@ -3327,6 +3434,7 @@ struct PlayerPage: View {
                                             },
                                             onTime: { [key = progressKey, live = isLiveStream] t in
                                                 aetherTimeKey = key
+                                                recordHistoryIfPlaying(t)
                                                 if abs(t - aetherTime) >= 1 {
                                                     aetherTime = t
                                                     // 直播不记进度；点播按设置节流落盘（key 按值捕获，切集不串写）
@@ -3369,7 +3477,7 @@ struct PlayerPage: View {
                                       danmakuOn: danmaku.isOn,
                                       onToggleDanmaku: { danmaku.isOn = $0 },
                                       onOpenDanmakuPanel: { showDanmakuPanel = true },
-                                      onTime: { [key = progressKey] t in aetherTime = t; aetherTimeKey = key },
+                                      onTime: { [key = progressKey] t in aetherTime = t; aetherTimeKey = key; recordHistoryIfPlaying(t) },
                                         onPlayingChange: { danmakuPlaying = $0 },
                                       kernel: Binding(get: { kernel }, set: {
                                           kernelManuallySet = true
@@ -3487,15 +3595,8 @@ struct PlayerPage: View {
                                source newSource: DetailResult.Source? = nil) {
         if let newSource { source = newSource }
         episode = ep
-        // 换集/换线同步历史：继续观看标题与 progressKey 跟到当前集，
-        // 不停在首集（续播定位先认 history，旧值会定错集）
-        HistoryStore.shared.record(
-            id: "\(module.id)|\(detail.id)",
-            title: "\(detail.title) · \(ep.name)",
-            poster: (detail.poster?.isEmpty == false ? detail.poster : sourceItem?.poster),
-            progressKey: "\(module.id)|\(detail.id)|\(source.id)|\(ep.id)|\(ep.name)",
-            moduleId: module.id, itemId: sourceItem?.id ?? detail.id,
-            itemRef: sourceItem?.ref)
+        // 历史等新集真播出时间再同步（recordHistoryIfPlaying），
+        // 切集失败不冲掉继续观看的原集
         triedSourceIds = []
         triedVariantIdx = []
         terminalError = nil

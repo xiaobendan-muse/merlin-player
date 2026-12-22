@@ -1,6 +1,19 @@
 import Foundation
 import SwiftUI
 
+/// 继续观看来源详情身份：豆瓣/TMDB 匹配源播放时历史记的是匹配源，
+/// 不带 origin 点卡只能回匹配源详情、回不了原详情（五类续播断点）。
+/// kind=douban（id=豆瓣条目 id）/ tmdb（id=TMDB id，mediaType=tv/movie，
+/// poster 存 poster_path 原样供 TMDBItem 重建）。
+struct HistoryOrigin: Codable, Hashable {
+    var kind: String
+    var id: String
+    var title: String
+    var poster: String?
+    var ref: JSONValue?
+    var mediaType: String?
+}
+
 struct HistoryEntry: Codable, Identifiable, Hashable {
     var id: String
     var title: String
@@ -10,6 +23,10 @@ struct HistoryEntry: Codable, Identifiable, Hashable {
     var moduleId: String?
     var itemId: String?
     var itemRef: JSONValue?
+    var origin: HistoryOrigin?
+    /// 稳定集身份（Emby 集 Id / 猫源集 key）：progressKey 末段集序会随
+    /// 季/线路列表顺序变化漂移，定位优先认它，集序只作旧记录兜底
+    var resumeEpisodeId: String?
 }
 
 @MainActor
@@ -36,16 +53,20 @@ final class HistoryStore: ObservableObject {
         if comps.queryItems?.isEmpty == true { comps.queryItems = nil }
         return comps.string ?? urlString
     }
-    func record(id: String, title: String, poster: String?, progressKey: String?, moduleId: String? = nil, itemId: String? = nil, itemRef: JSONValue? = nil) {
+    func record(id: String, title: String, poster: String?, progressKey: String?, moduleId: String? = nil, itemId: String? = nil, itemRef: JSONValue? = nil,
+                origin: HistoryOrigin? = nil, clearOrigin: Bool = false, resumeEpisodeId: String? = nil) {
         // 新记录 poster 为空（detail 没回图/folder 型合成条目）时保留旧图，
         // 旧版直接覆盖，继续观看越播越没图
         let keptPoster = (poster?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
             ? Self.scrub(poster) : entries.first { $0.id == id }?.poster
         // 只按 id 去重：normTitle 同名不同片/季/源不许误删历史（4号必修），
         // 同片合并只在 mergedEntries 显示层做
+        let old = entries.first { $0.id == id }
         entries.removeAll { $0.id == id }
         entries.insert(HistoryEntry(id: id, title: title, poster: keptPoster,
-                                   date: Date(), progressKey: progressKey, moduleId: moduleId, itemId: itemId, itemRef: itemRef), at: 0)
+                                   date: Date(), progressKey: progressKey, moduleId: moduleId, itemId: itemId, itemRef: itemRef,
+                                   origin: clearOrigin ? nil : (origin ?? old?.origin),
+                                   resumeEpisodeId: resumeEpisodeId ?? old?.resumeEpisodeId), at: 0)
         entries = Array(entries.prefix(100))
         if let data = try? JSONEncoder().encode(entries) {
             UserDefaults.standard.set(data, forKey: key)
@@ -176,48 +197,95 @@ enum ProgressGate {
     }
 }
 
+/// 继续观看/历史记录共用路由：origin（豆瓣/TMDB）优先回原详情并带
+/// resumeKey+exact 秒数+force；无 origin 按猫源/Emby/源回各自详情。
+/// 两处入口共用一份，不许再各写一套漂移。
+enum HistoryRouter {
+    static func playable(_ e: HistoryEntry, modules: [JSModule],
+                         isEnabled: (JSModule) -> Bool,
+                         embyServers: [EmbyServer], catBase: String) -> Bool {
+        if let origin = e.origin {
+            if origin.kind == "tmdb" { return Int(origin.id) != nil }
+            if origin.kind == "douban" {
+                return modules.contains { $0.id == "lab.douban-discover" && isEnabled($0) }
+            }
+        }
+        guard let mid = e.moduleId, e.itemId != nil else { return false }
+        if mid.hasPrefix("cat|") {
+            return CatSite.fromHistory(moduleId: mid, currentBase: catBase) != nil
+        }
+        if mid.hasPrefix("emby|") {
+            return embyServers.contains { "emby|" + $0.id == mid }
+        }
+        return modules.contains { $0.id == mid && isEnabled($0) }
+    }
+
+    @ViewBuilder
+    static func destination(_ e: HistoryEntry, modules: [JSModule],
+                            isEnabled: (JSModule) -> Bool,
+                            embyServers: [EmbyServer], catBase: String) -> some View {
+        let store = HistoryStore.shared
+        if let origin = e.origin, origin.kind == "tmdb", let tid = Int(origin.id) {
+            TMDBDetailView(item: {
+                var it = TMDBItem(id: tid, media_type: origin.mediaType)
+                if origin.mediaType == "tv" { it.name = origin.title } else { it.title = origin.title }
+                it.poster_path = origin.poster
+                return it
+            }(), resumeKey: e.progressKey,
+               resumeSeconds: store.exactProgressSeconds(e), forcePlay: true)
+        } else if let origin = e.origin, origin.kind == "douban",
+                  let m = modules.first(where: { $0.id == "lab.douban-discover" }), isEnabled(m) {
+            DetailView(module: m, item: {
+                var it = Item(id: origin.id, title: origin.title, poster: origin.poster ?? e.poster)
+                it.ref = origin.ref
+                return it
+            }(), resumeKey: e.progressKey, resumeSeconds: store.exactProgressSeconds(e))
+        } else if let mid = e.moduleId, mid.hasPrefix("cat|"), let iid = e.itemId,
+                  let rec = CatSite.fromHistory(moduleId: mid, currentBase: catBase) {
+            CatDetailView(base: rec.base, site: rec.site,
+                          item: CatItem(vod_id: iid, vod_name: e.title, vod_pic: e.poster, vod_remarks: nil, vod_year: nil, vod_content: nil, vod_play_from: nil, vod_play_url: nil),
+                          resumeKey: e.progressKey,
+                          resumeSeconds: store.exactProgressSeconds(e),
+                          forcePlay: true,
+                          resumeEpisodeId: e.resumeEpisodeId)
+        } else if let mid = e.moduleId, mid.hasPrefix("emby|"), let iid = e.itemId,
+                  let server = embyServers.first(where: { "emby|" + $0.id == mid }) {
+            EmbyDetailView(server: server,
+                           item: EmbyItem(Id: iid, Name: e.title,
+                                          type: { if case .string(let t)? = e.itemRef { return t }; return nil }()),
+                           resumeKey: e.progressKey,
+                           resumeSeconds: store.exactProgressSeconds(e),
+                           forcePlay: true,
+                           resumeEpisodeId: e.resumeEpisodeId)
+        } else if let mid = e.moduleId, let iid = e.itemId,
+                  let m = modules.first(where: { $0.id == mid }), isEnabled(m) {
+            DetailView(module: m, item: { var it = Item(id: iid, title: e.title, poster: e.poster); it.ref = e.itemRef; return it }(),
+                       resumeKey: e.progressKey, resumeSeconds: store.exactProgressSeconds(e))
+        } else {
+            Text("旧记录无来源，重新播放一次即可续播").foregroundStyle(.secondary)
+        }
+    }
+}
+
 struct HistoryView: View {
     @ObservedObject var store = HistoryStore.shared
     @EnvironmentObject var modules: ModuleStore
     @EnvironmentObject var embyStore: EmbyStore
     @AppStorage("catBase") private var catBase = ""
     private func playable(_ e: HistoryEntry) -> Bool {
-        guard let mid = e.moduleId, e.itemId != nil else { return false }
-        if mid.hasPrefix("cat|") {
-            return CatSite.fromHistory(moduleId: mid, currentBase: catBase) != nil
-        }
-        if mid.hasPrefix("emby|") {
-            return embyStore.servers.contains { "emby|" + $0.id == mid }
-        }
-        return modules.modules.contains { $0.id == mid && modules.isModuleEnabled($0) }
+        HistoryRouter.playable(e, modules: modules.modules,
+                               isEnabled: { modules.isModuleEnabled($0) },
+                               embyServers: embyStore.servers, catBase: catBase)
     }
     var body: some View {
         List {
             ForEach(store.mergedEntries(playable: playable)) { e in
-            if let mid = e.moduleId, mid.hasPrefix("cat|"), let iid = e.itemId {
-                // moduleId 新格式 cat|<base>|<key>|<api>|<name>，旧格式无 api，与继续观看同口径
-                if let rec = CatSite.fromHistory(moduleId: mid, currentBase: catBase) {
-                    NavigationLink {
-                        CatDetailView(base: rec.base, site: rec.site,
-                                      item: CatItem(vod_id: iid, vod_name: e.title, vod_pic: e.poster, vod_remarks: nil, vod_year: nil, vod_content: nil, vod_play_from: nil, vod_play_url: nil),
-                                      resumeKey: e.progressKey,
-                                      resumeSeconds: store.exactProgressSeconds(e),
-                                      forcePlay: true)
-                    } label: { row(e) }
-                } else { row(e) }
-            } else if let mid = e.moduleId, mid.hasPrefix("emby|"), let iid = e.itemId,
-                      let server = embyStore.servers.first(where: { "emby|" + $0.id == mid }) {
+            if playable(e) {
                 NavigationLink {
-                    EmbyDetailView(server: server,
-                                   item: EmbyItem(Id: iid, Name: e.title,
-                                                  type: { if case .string(let t)? = e.itemRef { return t }; return nil }()),
-                                   resumeKey: e.progressKey,
-                                   resumeSeconds: store.exactProgressSeconds(e),
-                                   forcePlay: true)
+                    HistoryRouter.destination(e, modules: modules.modules,
+                                              isEnabled: { modules.isModuleEnabled($0) },
+                                              embyServers: embyStore.servers, catBase: catBase)
                 } label: { row(e) }
-            } else if let mid = e.moduleId, let iid = e.itemId,
-               let m = modules.modules.first(where: { $0.id == mid }), modules.isModuleEnabled(m) {
-                NavigationLink { DetailView(module: m, item: { var it = Item(id: iid, title: e.title, poster: e.poster); it.ref = e.itemRef; return it }(), resumeKey: e.progressKey, resumeSeconds: store.exactProgressSeconds(e)) } label: { row(e) }
             } else { row(e) }
             }
             .onDelete { offsets in

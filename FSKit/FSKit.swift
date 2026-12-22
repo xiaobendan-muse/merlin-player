@@ -1682,9 +1682,14 @@ private struct FSPlayerTrialView: View {
                 playing = nowPlaying
                 onPlayingChange(nowPlaying)
             }
-            if nowPlaying && pos > 0 { sawPlaying = true }
+            // 首帧/上报只认真实位置：定位未落地 pos 是续播位种子，
+            // 拿它报 onTime 写假进度、sawPlaying 假阳性掩盖卡死
+            let realPos = p.currentPlaybackTime
+            if nowPlaying && realPos > 0 { sawPlaying = true }
             PlayerPrefs.publishLiveRate(rate) // 分离音轨倍速直传
-            onTime(pos)
+            if didSeekStart || isLive || (retryResumeAt <= 5 && startAt <= 5) {
+                onTime(realPos)
+            }
             applySubtitleBottom()
             let size = p.naturalSize
             if size.width > 0 && size != videoSize {
@@ -1694,7 +1699,7 @@ private struct FSPlayerTrialView: View {
             if tick % 4 == 0 && tracks.isEmpty { refreshTracks() }
             seekStartIfNeeded()
             // 片尾自动下一集（与 Aether 同口径）
-            if !isLive, skipOutro > 0, dur > 0, pos >= dur - skipOutro, !didSkipOutro {
+            if didSeekStart || (retryResumeAt <= 5 && startAt <= 5), !isLive, skipOutro > 0, dur > 0, pos >= dur - skipOutro, !didSkipOutro {
                 didSkipOutro = true
                 if let onNext, UserDefaults.standard.object(forKey: "settings.autoNextEpisode") as? Bool ?? true { onNext() } else { seek(to: dur) }
             }

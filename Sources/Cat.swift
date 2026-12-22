@@ -936,6 +936,7 @@ struct CatDetailView: View {
     var resumeKey: String? = nil
     var resumeSeconds: Int = 0
     var forcePlay: Bool = false
+    var resumeEpisodeId: String? = nil
     @Environment(\.dismiss) private var dismissDetail
     @State private var detail: CatItem?
     @State private var playURL: String?
@@ -1099,12 +1100,17 @@ struct CatDetailView: View {
                                      externalSubtitles: playSubtitles,
                                      progressKey: "cat|\(site.key)|\(item.vod_id)|\(ctx.flag)",
                                      forceResumeSeconds: {
-                                         let idx = ctx.episodes.firstIndex { $0.0 == ctx.ep.0 && $0.2 == ctx.ep.2 } ?? 0
-                                         return idx == resumeEpisodeIndex ? resumeSeconds : 0
+                                         // 按集 key 对位不按集序：best 线路与原线路
+                                         // 集表顺序/条数不同，集序比对恒错位丢秒数
+                                         guard Self.episodeKey(name: ctx.ep.0) == resumeEpisodeKey
+                                             || selectedChoice?.key == resumeEpisodeKey
+                                         else { return 0 }
+                                         return resumeSeconds > 0 ? resumeSeconds : historyExactSeconds
                                      }(),
                                      historyId: "cat|\(site.name)|\(item.vod_id)", historyTitle: item.vod_name,
                                      historyPoster: effectivePic, historyModuleId: ctx.site.historyModuleId(base: base),
                                      historyItemId: ctx.itemId,
+                                     episodeIds: ctx.episodes.map { Self.episodeKey(name: $0.0) },
                                      resolveEpisodeURL: { idx in
                                          let eps = ctx.episodes
                                          guard eps.indices.contains(idx) else { return nil }
@@ -1180,17 +1186,19 @@ struct CatDetailView: View {
         }
         return out
     }
-    private var resumeEpisodeIndex: Int? {
-        guard let key = resumeKey, key.hasPrefix("cat|"),
-              let last = key.split(separator: "|").last,
-              let idx = Int(last), idx >= 0 else { return nil }
-        return idx
+    private var historyEntry: HistoryEntry? {
+        HistoryStore.shared.entries.first { $0.id == "cat|\(site.name)|\(item.vod_id)" }
+    }
+    private var historyExactSeconds: Int {
+        guard UserDefaults.standard.object(forKey: SettingsKey.rememberProgress) as? Bool ?? true
+        else { return 0 }
+        return historyEntry.map { HistoryStore.shared.exactProgressSeconds($0) } ?? 0
     }
     private var resumeEpisodeKey: String? {
-        // 继续观看带入的 key 优先（站源改名/找回后历史 id 对不上也不丢集序）
-        let key = resumeKey ?? HistoryStore.shared.entries.first(where: {
-            $0.id == "cat|\(site.name)|\(item.vod_id)"
-        })?.progressKey
+        // 稳定集 key 优先（继续观看带入/历史条目），集序只作旧记录兜底
+        if let resumeEpisodeId { return resumeEpisodeId }
+        if let hid = historyEntry?.resumeEpisodeId { return hid }
+        let key = resumeKey ?? historyEntry?.progressKey
         guard let key else { return nil }
         // progressKey: cat|site.key|vod_id|flag|集序
         let parts = key.split(separator: "|", omittingEmptySubsequences: false).map(String.init)
@@ -1591,11 +1599,8 @@ struct CatDetailView: View {
         let sniffed = await Self.sniffIfNeeded(r)
         guard !Task.isCancelled, ctx.gen == resolveGen,
               resolvingTitle != nil else { return }
-        // 历史只在解析成功落地后按快照 key 写，取消/失败不落盘
-        let epIdx = ctx.episodes.firstIndex { $0.0 == ep.0 && $0.2 == ep.2 } ?? 0
-        HistoryStore.shared.record(id: "cat|\(site.name)|\(item.vod_id)", title: item.vod_name,
-                                   poster: effectivePic, progressKey: "cat|\(site.key)|\(item.vod_id)|\(ctx.flag)|\(epIdx)",
-                                   moduleId: ctx.site.historyModuleId(base: base), itemId: ctx.itemId)
+        // 历史等真播出时间再记（DirectPlayerPage recordHistory），
+        // 解析成功但播不了不冲掉继续观看原集
         playHeaders = sniffed?.headers ?? r?.headers ?? [:]
         playDanmaku = r?.danmaku
         playSubtitles = r?.subtitles ?? []

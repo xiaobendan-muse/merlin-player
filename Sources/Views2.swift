@@ -227,16 +227,11 @@ struct ContinueWatchingView: View {
     @EnvironmentObject var embyStore: EmbyStore
     @ObservedObject private var historyStore = HistoryStore.shared
     @AppStorage("catBase") private var catBase = ""
-    // 胜出条模块已删/停用（或猫站源/Emby 服务器没了）回落同组可播条
+    // 胜出条来源已删/停用回落同组可播条；路由与历史记录共用 HistoryRouter
     private func playable(_ e: HistoryEntry) -> Bool {
-        guard let mid = e.moduleId, e.itemId != nil else { return false }
-        if mid.hasPrefix("cat|") {
-            return CatSite.fromHistory(moduleId: mid, currentBase: catBase) != nil
-        }
-        if mid.hasPrefix("emby|") {
-            return embyStore.servers.contains { "emby|" + $0.id == mid }
-        }
-        return store.modules.contains { $0.id == mid && store.isModuleEnabled($0) }
+        HistoryRouter.playable(e, modules: store.modules,
+                               isEnabled: { store.isModuleEnabled($0) },
+                               embyServers: embyStore.servers, catBase: catBase)
     }
     var body: some View {
         if !historyStore.entries.isEmpty {
@@ -252,34 +247,9 @@ struct ContinueWatchingView: View {
                     LazyHStack(alignment: .top, spacing: 12) {
                         ForEach(historyStore.mergedEntries(playable: playable).prefix(12)) { e in
                             NavigationLink {
-                                if let mid = e.moduleId, mid.hasPrefix("cat|"), let iid = e.itemId {
-                                    if let rec = CatSite.fromHistory(moduleId: mid, currentBase: catBase) {
-                                        CatDetailView(
-                                            base: rec.base,
-                                            site: rec.site,
-                                            item: CatItem(vod_id: iid, vod_name: e.title, vod_pic: e.poster,
-                                                          vod_remarks: nil, vod_year: nil, vod_content: nil,
-                                                          vod_play_from: nil, vod_play_url: nil),
-                                            resumeKey: e.progressKey,
-                                            resumeSeconds: historyStore.exactProgressSeconds(e),
-                                            forcePlay: true)
-                                    } else {
-                                        Text("旧记录无来源，重新播放一次即可续播").foregroundStyle(.secondary)
-                                    }
-                                } else if let mid = e.moduleId, mid.hasPrefix("emby|"), let iid = e.itemId,
-                                          let server = embyStore.servers.first(where: { "emby|" + $0.id == mid }) {
-                                    EmbyDetailView(server: server,
-                                                   item: EmbyItem(Id: iid, Name: e.title,
-                                                                  type: { if case .string(let t)? = e.itemRef { return t }; return nil }()),
-                                                   resumeKey: e.progressKey,
-                                                   resumeSeconds: historyStore.exactProgressSeconds(e),
-                                                   forcePlay: true)
-                                } else if let mid = e.moduleId, let iid = e.itemId,
-                                   let m = store.modules.first(where: { $0.id == mid }), store.isModuleEnabled(m) {
-                                    DetailView(module: m, item: { var it = Item(id: iid, title: e.title, poster: e.poster); it.ref = e.itemRef; return it }(), resumeKey: e.progressKey, resumeSeconds: historyStore.exactProgressSeconds(e))
-                                } else {
-                                    Text("旧记录无来源，重新播放一次即可续播").foregroundStyle(.secondary)
-                                }
+                                HistoryRouter.destination(e, modules: store.modules,
+                                                          isEnabled: { store.isModuleEnabled($0) },
+                                                          embyServers: embyStore.servers, catBase: catBase)
                             } label: {
                             VStack(alignment: .leading, spacing: 6) {
                                 Color.clear.aspectRatio(0.72, contentMode: .fit)
@@ -1525,6 +1495,10 @@ struct LinePickerId: Identifiable { let id: String }
 
 struct TMDBDetailView: View {
     let item: TMDBItem
+    // 继续观看回原详情带入：原 progressKey+exact 秒数+force 起播
+    var resumeKey: String? = nil
+    var resumeSeconds: Int = 0
+    var forcePlay: Bool = false
     @Environment(\.dismiss) private var dismissDetail
     @EnvironmentObject var store: ModuleStore
     @EnvironmentObject var embyStore: EmbyStore
@@ -1840,6 +1814,11 @@ struct TMDBDetailView: View {
             PlayerPage(module: play.module, detail: play.detail, source: play.source,
                        episode: play.episode, sourceItem: play.item, inlineEmbedded: true,
                        controlsSource: controlsSource,
+                       forceResumeSeconds: tmdbForceSeconds(episodeName: play.episode.name),
+                       historyOrigin: HistoryOrigin(kind: "tmdb", id: String(item.id),
+                                                    title: item.displayTitle,
+                                                    poster: item.poster_path,
+                                                    mediaType: item.isTV ? "tv" : "movie"),
                        onFullscreenChange: { playerFullscreen = $0 })
                 .id("tmdb|" + play.module.id + "|" + play.detail.id + "|" + play.source.id + "|" + play.episode.id)
                 // 不 clipped：顶栏投屏/弹幕 offset 进黑顶带与返回平齐，裁了看不见点不到
@@ -1847,7 +1826,12 @@ struct TMDBDetailView: View {
         } else if let em = inlineEmbyPlayback {
             EmbyDirectPlayView(server: em.server, item: em.item,
                                focusSeason: selectedSeason,
-                               focusEpisode: selectedEpisode?.episode_number,
+                               focusEpisode: selectedEpisode?.episode_number ?? resumeEpisodeNumber,
+                               forceResumeSeconds: tmdbForceSeconds(episodeName: selectedEpisode.map { "第\($0.episode_number)集" } ?? ""),
+                               historyOrigin: HistoryOrigin(kind: "tmdb", id: String(item.id),
+                                                            title: item.displayTitle,
+                                                            poster: item.poster_path,
+                                                            mediaType: item.isTV ? "tv" : "movie"),
                                inlineEmbedded: true,
                                controlsSource: controlsSource,
                                onFullscreenChange: { playerFullscreen = $0 })
@@ -1870,8 +1854,33 @@ struct TMDBDetailView: View {
     // 只自动一次，用户手动选集/停/换集后不抢。
     // selectedEpisode 为 nil 不挡死：集数已加载完仍无选中（无集数数据）
     // 时按首集/电影候选播，集数还在加载才等。
+    /// 历史同名条目（标题带「 · 集名」后缀，旧版 exact 等于 displayTitle
+    /// 恒对不上）：归一标题对位，取最近一条带 progressKey 的
+    private var historyEntry: HistoryEntry? {
+        let target = HistoryStore.normTitle(item.displayTitle)
+        return HistoryStore.shared.entries.first {
+            $0.progressKey != nil && HistoryStore.normTitle($0.title) == target
+        }
+    }
+    private var historyExactSeconds: Int {
+        // 普通进详情关「记住进度」不强套历史秒数；继续观看带入秒数不受门控
+        guard UserDefaults.standard.object(forKey: SettingsKey.rememberProgress) as? Bool ?? true
+        else { return 0 }
+        return historyEntry.map { HistoryStore.shared.exactProgressSeconds($0) } ?? 0
+    }
+    /// force 秒数只套续播集：继续观看带入优先，其次历史 exact；
+    /// 手动选到别的集不串秒数，电影单集直接套
+    private func tmdbForceSeconds(episodeName: String) -> Int {
+        let seconds = resumeSeconds > 0 ? resumeSeconds : historyExactSeconds
+        guard seconds > 0 else { return 0 }
+        guard item.isTV else { return seconds }
+        guard let target = resumeEpisodeNumber else { return 0 }
+        if let sel = selectedEpisode, sel.episode_number != target { return 0 }
+        let n = DanmakuTitle.episodeNumber(in: episodeName)
+        return (n == nil || n == target) ? seconds : 0
+    }
     private func tryAutoPlay() {
-        guard AutoPlayPref.enabled, !didAutoPlay, !manualEpisodePick,
+        guard AutoPlayPref.enabled || forcePlay, !didAutoPlay, !manualEpisodePick,
               !matching, !embyMatching,
               inlineModulePlayback == nil, inlineEmbyPlayback == nil,
               !episodesLoading,
@@ -1882,6 +1891,14 @@ struct TMDBDetailView: View {
 
     private func startFirstPlayable() {
         if let first = firstPlayable {
+            // 起播集同步选中集记忆：回 TMDB 详情定位同一集，不回第 1 集
+            if let n = DanmakuTitle.episodeNumber(in: first.2.name) {
+                UserDefaults.standard.set(n, forKey: "tmdb.selectedEp.\(item.id).\(selectedSeason)")
+                if selectedEpisode?.episode_number != n,
+                   let hit = episodes.first(where: { $0.episode_number == n }) {
+                    selectedEpisode = hit
+                }
+            }
             inlineEmbyPlayback = nil
             inlineModulePlayback = (first.0, first.3, first.1, first.2, first.4)
         } else if let em = embyMatches.first {
@@ -1909,6 +1926,24 @@ struct TMDBDetailView: View {
     // 大播放键目标：选集时按集号在全部匹配里找，对不上不回退第 1 集错位播放
     private var firstPlayable: (JSModule, DetailResult.Source, DetailResult.Episode, DetailResult, Item)? {
         if episodesLoading { return nil }
+        // 继续观看/历史原线路原集优先于画质择优：换线后 exact key 对不上、
+        // 秒数靠 force 兜底，但集/线能对回原样就不换
+        if let key = resumeKey ?? historyEntry?.progressKey {
+            let parts = key.split(separator: "|", maxSplits: 4).map(String.init)
+            if parts.count == 5 {
+                for match in matches where match.0.id == parts[0] {
+                    for source in match.1.sources where source.id == parts[2] {
+                        if let ep = source.episodes.first(where: {
+                            $0.id == parts[3] || $0.name == parts[4]
+                        }), selectedEpisode == nil
+                            || DanmakuTitle.episodeNumber(in: ep.name) == selectedEpisode?.episode_number
+                            || !item.isTV {
+                            return (match.0, source, ep, match.1, match.2)
+                        }
+                    }
+                }
+            }
+        }
         // 同集多清晰度全量候选，播放行默认最高画质变体（线路名+集名分桶，画质优先）
         var best: (drive: Int, rank: Int, format: Int, size: Double, value: (JSModule, DetailResult.Source, DetailResult.Episode, DetailResult, Item))?
         for match in matches {
@@ -1916,6 +1951,9 @@ struct TMDBDetailView: View {
                 let eps: [DetailResult.Episode]
                 if let sel = selectedEpisode {
                     eps = EpisodeMatcher.matchAll(source.episodes, number: sel.episode_number)
+                } else if item.isTV, let rn = resumeEpisodeNumber {
+                    // TMDB 集数没拉到（无 Key/断网）也按续播集号对位，不回第 1 集
+                    eps = EpisodeMatcher.matchAll(source.episodes, number: rn)
                 } else if item.isTV {
                     eps = Array(source.episodes.prefix(1))
                 } else {
@@ -1938,19 +1976,28 @@ struct TMDBDetailView: View {
         return best?.value
     }
 
-    // 续播/上次选中集号：本页记住的优先，其次历史记录同名条目集名解析/集序
+    // 续播集号：继续观看带入 key 优先，其次本页选中记忆，其次历史条目
     private var resumeEpisodeNumber: Int? {
+        if let key = resumeKey,
+           let last = key.split(separator: "|").last.map(String.init),
+           let n = DanmakuTitle.episodeNumber(in: last) { return n }
         let saved = UserDefaults.standard.integer(forKey: "tmdb.selectedEp.\(item.id).\(selectedSeason)")
         if saved > 0 { return saved }
-        guard let entry = HistoryStore.shared.entries.first(where: { $0.title == item.displayTitle }),
-              let key = entry.progressKey else { return nil }
-        let parts = key.split(separator: "|").map(String.init)
-        guard let last = parts.last else { return nil }
+        guard let key = historyEntry?.progressKey,
+              let last = key.split(separator: "|").last.map(String.init) else { return nil }
         if let n = DanmakuTitle.episodeNumber(in: last) { return n }
         if (key.hasPrefix("emby|") || key.hasPrefix("cat|")), let idx = Int(last) {
             return idx + 1
         }
         return nil
+    }
+    private var resumeSeasonNumber: Int? {
+        guard let key = resumeKey ?? historyEntry?.progressKey,
+              let last = key.split(separator: "|").last.map(String.init) else { return nil }
+        if let r = last.range(of: #"(?i)S(\d{1,2})E\d"#, options: .regularExpression) {
+            return Int(last[r].dropFirst().prefix(while: { $0.isNumber }))
+        }
+        return DetailView.seasonNumber(in: last)
     }
 
     private var ratingRow: some View {
@@ -2082,6 +2129,9 @@ struct TMDBDetailView: View {
                                     inlineEmbyPlayback = nil
                                     inlineModulePlayback = (entry.module, entry.detail,
                                                             entry.source, entry.episode, entry.item)
+                                    if let n = DanmakuTitle.episodeNumber(in: entry.episode.name) {
+                                        UserDefaults.standard.set(n, forKey: "tmdb.selectedEp.\(item.id).\(selectedSeason)")
+                                    }
                                     linePickerModuleId = nil
                                 } label: {
                                     VStack(alignment: .leading, spacing: 4) {
@@ -2189,7 +2239,12 @@ struct TMDBDetailView: View {
     private func loadSeasons() async {
         let d: TMDBTVDetail? = await tmdbGet("tv/\(item.id)")
         seasons = (d?.seasons ?? []).filter { $0.season_number > 0 }
-        selectedSeason = seasons.first?.season_number ?? 1
+        // 继续观看带入季号优先定位，不回第 1 季错集
+        if let rs = resumeSeasonNumber, seasons.contains(where: { $0.season_number == rs }) {
+            selectedSeason = rs
+        } else {
+            selectedSeason = seasons.first?.season_number ?? 1
+        }
         await loadEpisodes(initial: true)
     }
     private func loadEpisodes(initial: Bool = false) async {
@@ -3698,6 +3753,8 @@ struct EmbyDirectPlayView: View {
     let item: EmbyItem
     var focusSeason: Int? = nil
     var focusEpisode: Int? = nil
+    var forceResumeSeconds: Int = 0
+    var historyOrigin: HistoryOrigin? = nil
     var inlineEmbedded = false
     var controlsSource: UUID? = nil
     var onFullscreenChange: ((Bool) -> Void)? = nil
@@ -3725,12 +3782,15 @@ struct EmbyDirectPlayView: View {
                                  startEpisode: isSeries ? (episodes.firstIndex(of: ep) ?? 0) : 0,
                                  headers: client.playbackHeaders, startKernel: "fsplayer",
                                  progressKey: "emby|\(server.id)|\(item.SeriesId ?? item.Id)",
+                                 forceResumeSeconds: forceResumeSeconds,
                                  historyId: "emby|\(item.SeriesId ?? item.Id)",
                                  historyTitle: item.SeriesName ?? item.Name,
                                  historyPoster: client.imageURL(item: item),
                                  historyModuleId: "emby|\(server.id)",
                                  historyItemId: item.SeriesId ?? item.Id,
                                  historyItemRef: .string(isSeries ? "Series" : (item.type ?? "Movie")),
+                                 historyOrigin: historyOrigin,
+                                 episodeIds: isSeries ? episodes.map { $0.Id } : [],
                                  resolveEpisodeURL: isSeries ? { idx in
                                      guard episodes.indices.contains(idx),
                                            let r = try? await client.playbackURL(itemId: episodes[idx].Id)
@@ -3778,6 +3838,7 @@ struct EmbyDetailView: View {
     var resumeKey: String? = nil
     var resumeSeconds: Int = 0
     var forcePlay: Bool = false
+    var resumeEpisodeId: String? = nil
     @State private var episodes: [EmbyItem] = []
     @State private var loading = true
     @State private var selectedSeason: Int? = nil
@@ -4143,10 +4204,13 @@ struct EmbyDetailView: View {
                              episodeURLs: episodes.map { client.streamURL(itemId: $0.Id) },
                              startEpisode: episodes.firstIndex(of: ep) ?? 0,
                              headers: client.playbackHeaders, startKernel: "fsplayer", progressKey: "emby|\(server.id)|\(item.SeriesId ?? item.Id)",
-                             forceResumeSeconds: episodes.firstIndex(of: ep) == resumeEpisodeIndex ? resumeSeconds : 0,
+                             forceResumeSeconds: (ep.Id == effectiveResumeEpisodeId
+                                 || episodes.firstIndex(of: ep) == resumeEpisodeIndex)
+                                 ? effectiveResumeSeconds : 0,
                              historyId: "emby|\(item.SeriesId ?? item.Id)", historyTitle: item.SeriesName ?? item.Name,
                              historyPoster: client.imageURL(item: item), historyModuleId: "emby|\(server.id)",
                              historyItemId: item.SeriesId ?? item.Id, historyItemRef: .string("Series"),
+                             episodeIds: episodes.map { $0.Id },
                              resolveEpisodeURL: { idx in
                                  guard episodes.indices.contains(idx),
                                        let r = try? await client.playbackURL(itemId: episodes[idx].Id)
@@ -4159,7 +4223,7 @@ struct EmbyDetailView: View {
 resolveInitialURL: { try await client.playbackURL(itemId: ep.Id, mediaSourceId: mediaSourceId) })
         } else {
             DirectPlayerPage(title: item.Name, urlString: client.streamURL(itemId: item.Id), headers: client.playbackHeaders, startKernel: "fsplayer", progressKey: "emby|\(server.id)|\(item.Id)",
-                             forceResumeSeconds: resumeSeconds,
+                             forceResumeSeconds: effectiveResumeSeconds,
                              historyId: "emby|\(item.Id)", historyTitle: item.Name,
                              historyPoster: client.imageURL(item: item), historyModuleId: "emby|\(server.id)",
                              historyItemId: item.Id, historyItemRef: .string(item.type ?? "Movie"),
@@ -4217,8 +4281,27 @@ resolveInitialURL: { try await client.playbackURL(itemId: item.Id, mediaSourceId
               let idx = Int(last), idx >= 0 else { return nil }
         return idx
     }
+    /// 稳定集 Id：继续观看带入优先，其次历史条目（普通进详情定位同一集）
+    private var effectiveResumeEpisodeId: String? {
+        if let resumeEpisodeId { return resumeEpisodeId }
+        return HistoryStore.shared.entries.first(
+            where: { $0.id == "emby|\(item.SeriesId ?? item.Id)" })?.resumeEpisodeId
+    }
+    /// exact 秒数：继续观看带入优先，其次历史条目 exact（普通进详情
+    /// 自动播也带秒数，不只靠落盘 key 对位）
+    private var effectiveResumeSeconds: Int {
+        if resumeSeconds > 0 { return resumeSeconds }
+        guard UserDefaults.standard.object(forKey: SettingsKey.rememberProgress) as? Bool ?? true
+        else { return 0 }
+        guard let entry = HistoryStore.shared.entries.first(
+            where: { $0.id == "emby|\(item.SeriesId ?? item.Id)" }) else { return 0 }
+        return HistoryStore.shared.exactProgressSeconds(entry)
+    }
     private var resumeEpisode: EmbyItem? {
-        // 继续观看带入的集序优先，不扫进度表拿最大集序（那可能是别次观看）
+        // 稳定集 Id 优先（集序随季列表顺序漂移），其次继续观看集序，
+        // 不扫进度表拿最大集序（那可能是别次观看）
+        if let rid = effectiveResumeEpisodeId,
+           let hit = episodes.first(where: { $0.Id == rid }) { return hit }
         if let idx = resumeEpisodeIndex, episodes.indices.contains(idx) {
             return episodes[idx]
         }
@@ -4275,6 +4358,10 @@ struct DirectPlayerPage: View {
     var historyModuleId: String? = nil
     var historyItemId: String? = nil
     var historyItemRef: JSONValue? = nil
+    // 来源详情身份（TMDB 匹配 Emby 播放）：历史带 origin 回原详情
+    var historyOrigin: HistoryOrigin? = nil
+    // 稳定集身份表（Emby 集 Id / 猫源集 key），与 episodeTitles 同序
+    var episodeIds: [String] = []
     var resolveEpisodeURL: ((Int) async -> EpisodeResolution?)? = nil
     // 统一详情播放窗：内嵌时与源详情 PlayerPage 同形态（顶部 16:9 窗，
     // 全屏原地扩满不跳页）；独立播放页常显返回钮，不靠控制层显隐
@@ -4339,6 +4426,7 @@ struct DirectPlayerPage: View {
     @State private var currentURL: String? = nil
     // 弹幕时钟：Aether onTime / Native·Remux onTime 回调共用，宿主 overlay 一份
     @State private var aetherTime: Double = 0
+    @State private var aetherTimeEp: Int? = nil
     @State private var danmakuPlaying = true
     @StateObject private var danmaku = DanmakuController()
     @State private var showDanmakuPanel = false
@@ -4476,6 +4564,8 @@ struct DirectPlayerPage: View {
     // Aether 续播起点：直播不续播；点播取 max(记住进度, 本剧片头标记)
     private var aetherStartAt: Double {
         guard !isLive else { return 0 }
+        // 本会话实时位是真相：手动拖回后切内核不被落盘旧大值拽回
+        if aetherTimeEp == curEp, aetherTime > 5 { return aetherTime }
         let remember = UserDefaults.standard.object(forKey: SettingsKey.rememberProgress) as? Bool ?? true
         let key = (progressKey.isEmpty ? "direct|\(title)|\(urlString)" : progressKey) + "|\(curEp)"
         let dict = UserDefaults.standard.dictionary(forKey: SettingsKey.progress) as? [String: Int] ?? [:]
@@ -4526,6 +4616,7 @@ struct DirectPlayerPage: View {
                             kernel = k
                         },
                         onTime: { t in
+                            aetherTimeEp = curEp
                             if abs(t - aetherTime) >= 1 {
                                 aetherTime = t
                                 if t > 1, historyRecordedEp != curEp { recordHistory(ep: curEp) }
@@ -4602,6 +4693,7 @@ struct DirectPlayerPage: View {
                             }
                         },
                         onTime: { t in
+                            aetherTimeEp = curEp
                             if abs(t - aetherTime) >= 1 {
                                 aetherTime = t
                                 if t > 1, historyRecordedEp != curEp { recordHistory(ep: curEp) }
@@ -4638,7 +4730,7 @@ struct DirectPlayerPage: View {
                                  danmakuOn: danmaku.isOn,
                                  onToggleDanmaku: { danmaku.isOn = $0 },
                                  onOpenDanmakuPanel: { showDanmakuPanel = true },
-                                 onTime: { t in aetherTime = t; if t > 1, historyRecordedEp != curEp { recordHistory(ep: curEp) } }, onPlayingChange: { danmakuPlaying = $0 },
+                                 onTime: { t in aetherTime = t; aetherTimeEp = curEp; if t > 1, historyRecordedEp != curEp { recordHistory(ep: curEp) } }, onPlayingChange: { danmakuPlaying = $0 },
                                  kernel: Binding(get: { displayKernel }, set: { StallMemory.clear(line: stallLine, ifBadKernel: $0); kernel = $0 }),
                                  progressKey: (progressKey.isEmpty ? "direct|\(title)|\(urlString)" : progressKey) + "|\(curEp)",
                                  onPlaybackFailure: {
@@ -4876,7 +4968,9 @@ struct DirectPlayerPage: View {
         }
         HistoryStore.shared.record(id: historyId, title: historyTitle ?? title,
                                    poster: historyPoster, progressKey: "\(progressKey)|\(ep)",
-                                   moduleId: historyModuleId, itemId: historyItemId, itemRef: historyItemRef)
+                                   moduleId: historyModuleId, itemId: historyItemId, itemRef: historyItemRef,
+                                   origin: historyOrigin, clearOrigin: historyOrigin == nil,
+                                   resumeEpisodeId: episodeIds.indices.contains(ep) ? episodeIds[ep] : nil)
     }
 }
 
@@ -5474,7 +5568,10 @@ struct MerlinPlayerView: View {
                 .environment(\.colorScheme, .dark)
         }
         .animation(Theme.Motion.fast, value: seekHint)
-        .onChange(of: coordinator.currentTime) { t in onTime?(Double(t)) }
+        .onChange(of: coordinator.currentTime) { t in
+            // 续播定位未落地 currentTime 是种子/真实 0 交替，不报宿主
+            if !coordinator.resumePending { onTime?(Double(t)) }
+        }
         .onChange(of: coordinator.isPaused) { paused in onPlayingChange?(!paused) }
         .onChange(of: coordinator.isWaiting) { waiting in
             if waiting { onPlayingChange?(false) }
@@ -5519,7 +5616,7 @@ struct MerlinPlayerView: View {
                     try? await Task.sleep(nanoseconds: 1_000_000_000)
                     let cur = coordinator.currentTime
                     let total = coordinator.totalTime
-                    if !isLive, !progressKey.isEmpty, cur > 5, cur % 5 == 0,
+                    if !isLive, !progressKey.isEmpty, !coordinator.resumePending, cur > 5, cur % 5 == 0,
                        UserDefaults.standard.object(forKey: SettingsKey.rememberProgress) as? Bool ?? true {
                         var dict = UserDefaults.standard.dictionary(forKey: SettingsKey.progress) as? [String: Int] ?? [:]
                         if ProgressGate.shouldWrite(key: progressKey, t: cur) { dict[progressKey] = cur }
@@ -5615,7 +5712,7 @@ struct MerlinPlayerView: View {
             endLongPress()
             skipTask?.cancel(); skipTask = nil
             hideTask?.cancel(); hideTask = nil
-            if !isLive, !progressKey.isEmpty,
+            if !isLive, !progressKey.isEmpty, !coordinator.resumePending,
                UserDefaults.standard.object(forKey: SettingsKey.rememberProgress) as? Bool ?? true {
                 var dict = UserDefaults.standard.dictionary(forKey: SettingsKey.progress) as? [String: Int] ?? [:]
                 let cur = coordinator.currentTime, total = coordinator.totalTime

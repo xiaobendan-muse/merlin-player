@@ -149,6 +149,9 @@ final class NativePlayerCoordinator: NSObject, ObservableObject, AVPictureInPict
     private(set) var wantsPlayback = false
     private var isLivePlayback = false
     var progressKey = ""
+    /// 续播定位未落地（等产出/seek 在飞）：宿主 onTime 与进度落盘
+    /// 不许用种子 currentTime 冒充真实位置
+    var resumePending: Bool { pendingStartAt > 5 || resumeSeekInFlight }
     private var lastBufferSeconds: Double = 60
     private let interruptionMonitor = MainActor.assumeIsolated { PlaybackInterruptionMonitor() }
     private var resumeSnapshot: (position: Double, wasPlaying: Bool)?
@@ -516,7 +519,7 @@ final class NativePlayerCoordinator: NSObject, ObservableObject, AVPictureInPict
             PlayerPrefs.touchStartMute(owner: muteOwner)
         }
         // PiP/退页后视图 task 已取消，进度由 coordinator 自己落盘（每约 5 秒）
-        if updateTick % 10 == 0, !isLivePlayback, !progressKey.isEmpty,
+        if updateTick % 10 == 0, !isLivePlayback, !progressKey.isEmpty, !resumePending,
            currentTime > 5,
            UserDefaults.standard.object(forKey: SettingsKey.rememberProgress) as? Bool ?? true {
             var dict = UserDefaults.standard.dictionary(forKey: SettingsKey.progress) as? [String: Int] ?? [:]
