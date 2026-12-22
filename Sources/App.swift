@@ -2157,8 +2157,15 @@ struct DetailView: View {
                            forceResumeSeconds: (resumeSelection?.0 == sourceIndex
                                && resumeSelection?.1 == episodeIndex)
                                ? max(resumeSeconds, seededResumeSeconds) : 0,
-                           onFullscreenChange: { playerFullscreen = $0 })
-                    .id("\(sourceIndex)|\(episodeIndex)")
+                           onFullscreenChange: { playerFullscreen = $0 },
+                           onEpisodeChange: { src, ep in
+                               if let si = d.sources.firstIndex(where: { $0.id == src.id }),
+                                  let ei = d.sources[si].episodes.firstIndex(where: { $0.id == ep.id && $0.name == ep.name }) {
+                                   if sourceIndex != si { sourceIndex = si }
+                                   if episodeIndex != ei { episodeIndex = ei }
+                               }
+                           })
+                    .id("detail|" + d.id)
                     .frame(width: containerSize.width,
                            height: playerFullscreen
                                ? containerSize.height
@@ -3040,6 +3047,7 @@ struct PlayerPage: View {
     var sourceItem: Item? = nil
     // 全屏态上报宿主（详情页）：同一播放器原地扩满，宿主只改外框高度不重建
     var onFullscreenChange: ((Bool) -> Void)? = nil
+    var onEpisodeChange: ((DetailResult.Source, DetailResult.Episode) -> Void)? = nil
     // 详情悬浮返回跟控件显隐的来源：详情持有、下传三核广播；
     // 独立页（无详情宿主）用自有来源，页内小返回照样跟控件显隐
     var controlsSource: UUID? = nil
@@ -3054,7 +3062,8 @@ struct PlayerPage: View {
          controlsSource: UUID? = nil,
          forceResumeSeconds: Int = 0,
          historyOrigin: HistoryOrigin? = nil,
-         onFullscreenChange: ((Bool) -> Void)? = nil) {
+         onFullscreenChange: ((Bool) -> Void)? = nil,
+         onEpisodeChange: ((DetailResult.Source, DetailResult.Episode) -> Void)? = nil) {
         self.module = module; self.detail = detail
         self.externalSource = source; self.externalEpisode = episode
         _source = State(initialValue: source)
@@ -3064,6 +3073,7 @@ struct PlayerPage: View {
         self.forceResumeSeconds = forceResumeSeconds
         self.historyOrigin = historyOrigin
         self.onFullscreenChange = onFullscreenChange
+        self.onEpisodeChange = onEpisodeChange
     }
     // 内嵌小窗模式（详情顶部自动播放）：不自动全屏，点全屏钮才全屏
     var inlineEmbedded = false
@@ -3193,7 +3203,7 @@ struct PlayerPage: View {
     private var useFS: Bool {
         // CENC 加密流只有 FS 带 decryption_key 能解，自动路由直达 FS
         (kernel == "fsplayer" || probeRoutedFS
-         || (resolved?.decryptKey?.isEmpty == false && !kernelManuallySet))
+         || resolved?.decryptKey?.isEmpty == false)
             
     }
     private var probePending: Bool {
@@ -3657,7 +3667,10 @@ struct PlayerPage: View {
                             onFailure: fsFailedURL == url.absoluteString ? nil : { _ in
                                 fsFailedURL = url.absoluteString
                                 StallMemory.record(line: stallLine, badKernel: "fsplayer")
-                                if aetherFailedURL == url.absoluteString
+                                if resolved?.decryptKey?.isEmpty == false {
+                                    // 加密流只有 FS 能解，降 AV/Aether 必黑屏：直接换档/换线重解析
+                                    advanceAfterAllKernelsFailed(url: url)
+                                } else if aetherFailedURL == url.absoluteString
                                     && nativeFallbackURL == url.absoluteString {
                                     advanceAfterAllKernelsFailed(url: url)
                                 } else {
@@ -3887,6 +3900,8 @@ struct PlayerPage: View {
         triedSourceIds = []
         triedVariantIdx = []
         terminalError = nil
+        fsFailedURL = nil; aetherFailedURL = nil; nativeFallbackURL = nil
+        onEpisodeChange?(source, episode)
         Task { await resolve() }
     }
 
@@ -4069,7 +4084,13 @@ struct PlayerPage: View {
     }
     private func resolve(forceFresh: Bool = false) async {
         resolveGen += 1; let gen = resolveGen
-        loading = true; error = nil; currentURL = nil; resolved = nil; aetherTime = 0
+        // 预加载命中不先清屏闪「解析地址」，旧集画面留到新流就绪
+        let peekKey = preloadKey(sourceId: source.id, episodeId: episode.id)
+        let preloadHit = !forceFresh && preloadCache[peekKey].map {
+            Date().timeIntervalSince($0.at) < 600 } == true
+        loading = true; error = nil
+        if !preloadHit { currentURL = nil; resolved = nil }
+        aetherTime = 0
         do {
             let cacheKey = preloadKey(sourceId: source.id, episodeId: episode.id)
             let r: ResolveResult

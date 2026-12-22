@@ -901,7 +901,14 @@ final class ModuleStore: ObservableObject {
                                incomingSubId: m.subscriptionId) else {
                 return .skipped(existingVersion: existing.version)
             }
-            guard Self.compareVersions(existing.version, incoming) < 0 else {
+            // drpy 哈希版（drpy-<hash>）无大小序：代码不同即替换，
+            // 不拿哈希字典序比新旧（夜社新哈希更小被永久跳过根因）
+            let hashVersion = { (v: String) in
+                v.lowercased().hasPrefix("drpy-") || v.lowercased().hasPrefix("vdrpy-")
+            }
+            let hashReplace = (hashVersion(existing.version) || hashVersion(incoming))
+                && existing.code != m.code
+            guard hashReplace || Self.compareVersions(existing.version, incoming) < 0 else {
                 // 同版订阅重导只补订阅归属（长按更新入口/同步删除），不换代码；旧版不认领
                 if Self.compareVersions(existing.version, incoming) == 0 {
                     var changed = false
@@ -1509,7 +1516,9 @@ final class ModuleStore: ObservableObject {
             }
             if let existing = modules.first(where: { $0.id == eid }),
                existing.subscriptionId == subId,
-               Self.compareVersions(existing.version, entry.version) >= 0 {
+               Self.compareVersions(existing.version, entry.version) >= 0,
+               !(entry.version.lowercased().contains("drpy-")
+                 && existing.version.lowercased() != entry.version.lowercased()) {
                 // 增量跳过不下载，但订阅换源（同 id 换直链）必须结授权账：
                 // 更新模块订阅直链、旧来源 grants 清空待重新点选，
                 // 不许跳过路径绕过授权绑来源

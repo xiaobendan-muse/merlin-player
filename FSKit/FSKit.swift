@@ -1688,7 +1688,8 @@ private struct FSPlayerTrialView: View {
             // 首帧/上报只认真实位置：定位未落地 pos 是续播位种子，
             // 拿它报 onTime 写假进度、sawPlaying 假阳性掩盖卡死
             let realPos = p.currentPlaybackTime
-            if nowPlaying && realPos > 0 { sawPlaying = true }
+            // 黑屏有声：进度走不算首帧，只认首帧通知/naturalSize（红果黑屏播满整集根因）
+            if p.naturalSize.width > 0 && nowPlaying { sawPlaying = true }
             PlayerPrefs.publishLiveRate(rate) // 分离音轨倍速直传
             if didSeekStart || isLive || (retryResumeAt <= 5 && startAt <= 5) {
                 onTime(realPos)
@@ -1780,11 +1781,14 @@ private struct FSPlayerSurface: UIViewRepresentable {
         options.setFormatOptionValue("ALL", forKey: "allowed_extensions")
         options.setFormatOptionValue("ALL", forKey: "allowed_segment_extensions")
         options.setFormatOptionIntValue(0, forKey: "extension_picky")
-        options.setPlayerOptionIntValue(1, forKey: "videotoolbox_hwaccel")
+        options.setPlayerOptionIntValue(decryptKey?.isEmpty == false ? 0 : 1, forKey: "videotoolbox_hwaccel") // 加密流软解，硬解黑屏有声嫌疑
         options.setPlayerOptionIntValue(1, forKey: "enable-accurate-seek")
         // CENC AES-CTR（红果加密流）：FFmpeg mov decryption_key，沙盒实测解帧通过
         if let decryptKey, !decryptKey.isEmpty {
-            options.setFormatOptionValue(decryptKey, forKey: "decryption_key")
+            var key = decryptKey.trimmingCharacters(in: .whitespacesAndNewlines)
+            if key.lowercased().hasPrefix("0x") { key = String(key.dropFirst(2)) }
+            if let colon = key.lastIndex(of: ":") { key = String(key[key.index(after: colon)...]) }
+            options.setFormatOptionValue(key, forKey: "decryption_key")
         }
         if isLive {
             options.setPlayerOptionIntValue(1, forKey: "infbuf")

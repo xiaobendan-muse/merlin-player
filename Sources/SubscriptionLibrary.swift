@@ -384,22 +384,28 @@ enum ModuleHealthStore {
         return Date()
     }
 
-    /// 逐源实拉 home，条目为空再拉首分类；有数据 ok（按耗时分正常/较慢），
-    /// 报错/无数据/超时 bad 并写明原因。
+    /// 逐源实拉 home，条目为空再拉首分类；home+category 共用 20 秒总截止
+    /// （照映匣默认），截止传宿主，超时不占槽（红果详情能播却检测红根因）。
     static func probe(_ module: JSModule) async -> ModuleHealthProbe {
         let started = Date()
+        let deadline: TimeInterval = 20
+        func remaining() -> Double {
+            max(1, deadline - Date().timeIntervalSince(started))
+        }
         let host = ModuleHost(module: module)
         do {
-            let home: HomeResult = try await withTimeout(seconds: 15) {
-                try await host.call("home", params: ["extra": [:]])
+            let home: HomeResult = try await withTimeout(seconds: remaining()) {
+                try await host.call("home", params: ["scene": "library", "extra": [:]],
+                                    timeout: remaining())
             }
             if !home.items.isEmpty {
                 return .ok(slow: Date().timeIntervalSince(started) > slowThreshold)
             }
             if let first = Category.landing(in: home.categories).map({ $0.1 ?? $0.0 }) {
-                let list: ListResult = try await withTimeout(seconds: 15) {
+                let list: ListResult = try await withTimeout(seconds: remaining()) {
                     try await host.call("category", params: [
-                        "categoryId": first.id, "page": 1, "filters": [:], "extra": [:]])
+                        "categoryId": first.id, "page": 1, "filters": [:], "extra": [:]],
+                        timeout: remaining())
                 }
                 if !list.items.isEmpty {
                     return .ok(slow: Date().timeIntervalSince(started) > slowThreshold)
@@ -407,26 +413,33 @@ enum ModuleHealthStore {
             }
             return .bad("首页/分类无数据")
         } catch {
-            if error is ProbeTimeout { return .bad("检测超时（15 秒）") }
+            if error is ProbeTimeout { return .bad("检测超时（20 秒）") }
             return .bad(String(error.localizedDescription.prefix(40)))
         }
     }
 
     struct ProbeTimeout: Error {}
+    /// 非结构化竞速（照映匣 SourceCheck）：到点直接返回不等迟到任务，
+    /// 假取消不再占并发槽至 90 秒堵死整轮。
     static func withTimeout<T: Sendable>(
         seconds: Double,
         _ work: @escaping @Sendable () async throws -> T
     ) async throws -> T {
-        try await withThrowingTaskGroup(of: T.self) { group in
-            group.addTask { try await work() }
-            group.addTask {
-                try await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
-                throw ProbeTimeout()
+        let stream = AsyncStream<Result<T, Error>> { cont in
+            let workTask = Task {
+                do { cont.yield(.success(try await work())) }
+                catch { cont.yield(.failure(error)) }
+                cont.finish()
             }
-            defer { group.cancelAll() }
-            guard let result = try await group.next() else { throw ProbeTimeout() }
-            return result
+            let timer = Task {
+                try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+                cont.yield(.failure(ProbeTimeout()))
+                cont.finish()
+            }
+            cont.onTermination = { _ in workTask.cancel(); timer.cancel() }
         }
+        for await result in stream { return try result.get() }
+        throw ProbeTimeout()
     }
 }
 
