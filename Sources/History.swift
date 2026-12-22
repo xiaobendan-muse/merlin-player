@@ -144,7 +144,9 @@ final class HistoryStore: ObservableObject {
     /// 仍定位原集强制起播，播放器按本集 key 自读落盘进度；
     /// 关「记住进度」时 exact 命中的秒数仍经 force 通道带入不被吞。
     /// 首页继续观看与历史记录的猫源/Emby/模块详情共用此一机制。
-    func exactProgressSeconds(_ e: HistoryEntry) -> Int {
+    /// nonisolated：只读 UserDefaults 与入参、不碰实例状态，
+    /// HistoryRouter.destination 等 nonisolated 同步上下文可直接调
+    nonisolated func exactProgressSeconds(_ e: HistoryEntry) -> Int {
         guard let k = e.progressKey,
               let dict = UserDefaults.standard.dictionary(forKey: SettingsKey.progress)
                 as? [String: Int],
