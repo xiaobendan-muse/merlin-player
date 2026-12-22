@@ -662,9 +662,14 @@ struct LibraryView: View {
                                 }
                                 if editing { editBar }
                                 if searchQuery.isEmpty {
-                                    // 返回全部只留顶栏左上一个（0.3.122 去重）：
-                                    // 旧版子页还有个「< 全部」，与顶栏胶囊重复，
-                                    // 且顶栏在浏览内页点了等于没点（已在该页）。
+                                    // 子筛选页返回全部（0.3.122 用户令只留这个，
+                                    // 顶栏全部胶囊撤掉，不重复）
+                                    if filter != .all {
+                                        Button { filter = .all } label: {
+                                            Label("全部", systemImage: "chevron.left")
+                                                .font(.subheadline.bold())
+                                        }
+                                    }
                                     filterContent(width: geo.size.width - 32)
                                 } else {
                                     searchGrid(width: geo.size.width - 32)
@@ -680,26 +685,6 @@ struct LibraryView: View {
             .navigationBarTitleDisplayMode(.inline)
             .searchable(text: $searchText, prompt: "查找订阅中的站点")
             .toolbar {
-                // 左上角「全部」与点播源标题平齐（0.3.121 用户令），
-                // 0.3.122 去重修接线：只留这一个，双向——主页点进
-                // 订阅浏览内页，子页（浏览/猫源/Emby/已关闭）点回全部页，
-                // 子页带左箭头示返回；旧版浏览内页点它无作用、下面
-                // 还重复一个「< 全部」，两件一并治。
-                ToolbarItem(placement: .topBarLeading) {
-                    Button {
-                        filter = filter == .all ? .subscriptions : .all
-                    } label: {
-                        if filter == .all {
-                            Text("全部").font(.subheadline.bold())
-                        } else {
-                            Label("全部", systemImage: "chevron.left")
-                                .font(.subheadline.bold())
-                        }
-                    }
-                    .accessibilityLabel(filter == .all
-                        ? "全部订阅，\(store.subscriptions.count) 条"
-                        : "返回全部")
-                }
                 // 右上角：滑杆图标=环境变量（照 Hamo），与加号并排；整理桌面在订阅分区头「选择」菜单
                 ToolbarItem(placement: .topBarTrailing) {
                     Button { showEnvVars = true } label: {
