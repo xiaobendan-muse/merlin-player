@@ -2737,62 +2737,9 @@ struct EnvVarsView: View {
     @State private var newValue = ""
     @State private var addError: String?
 
-    private struct ModuleRequests {
-        var module: JSModule
-        var requests: [EnvAccess.Request]
-    }
-    // 快照一次算完（0.3.120 卡死修）：旧版计算属性 body 每求值一遍
-    // 就对全部模块重扫代码（pending/plain/account/清单各算一遍），
-    // 200+ 模块点变量卡死打不开。现后台算一次存 @State，body 只读
-    // 快照；EnvAccess 另有扫描缓存，二次打开直接命中。
-    @State private var moduleRequests: [ModuleRequests] = []
-    @State private var requestsLoaded = false
-    /// 待授权：未真注入且未被拒绝的请求（更新新键/存量期限到/
-    /// 换源账清空/nil 未建账全算），不注入等点选
-    private var pending: [(module: JSModule, request: EnvAccess.Request)] {
-        moduleRequests.flatMap { mr in
-            mr.requests.filter { r in
-                !EnvAccess.isGranted(module: mr.module,
-                                     canonical: r.canonical)
-                    && !(mr.module.envDenied ?? []).contains(r.canonical)
-            }.map { (mr.module, $0) }
-        }
-    }
-    /// 非账号键单槽行：canonical → 来源标注（声明/引用补扫/模块名）
-    private var plainKeyRows: [(key: String, sources: [String])] {
-        var map: [String: [String]] = [:]
-        for mr in moduleRequests {
-            for r in mr.requests where !EnvAccess.isAccountKey(r.canonical) {
-                let how = r.provenance.contains("declared") ? "声明" : "引用补扫"
-                let label = "\(mr.module.name)（\(how)）"
-                if !(map[r.canonical] ?? []).contains(label) {
-                    map[r.canonical, default: []].append(label)
-                }
-            }
-        }
-        return map.keys.sorted().map { ($0, map[$0] ?? []) }
-    }
-    /// 账号键只读状态行：canonical → 请求模块名
-    private var accountRows: [(key: String, sources: [String])] {
-        var map: [String: [String]] = [:]
-        for mr in moduleRequests {
-            for r in mr.requests where EnvAccess.isAccountKey(r.canonical) {
-                if !(map[r.canonical] ?? []).contains(mr.module.name) {
-                    map[r.canonical, default: []].append(mr.module.name)
-                }
-            }
-        }
-        return map.keys.sorted().map { ($0, map[$0] ?? []) }
-    }
-    private func grantBinding(_ module: JSModule,
-                              _ r: EnvAccess.Request) -> Binding<Bool> {
-        Binding(
-            get: {
-                EnvAccess.isGranted(module: module, canonical: r.canonical)
-            },
-            set: { store.setEnvGrant(moduleId: module.id,
-                                     canonical: r.canonical, granted: $0) })
-    }
+    // 变量页只管用户自己填的（2026-12-22 用户令）：不开页扫
+    // 338 源全文（一点变量卡死根因），源要用变量按既有授权账
+    // 注入，授权不在变量页批量管。
     var body: some View {
         if embeddedInStack {
             formContent
@@ -2802,60 +2749,10 @@ struct EnvVarsView: View {
     }
     private var formContent: some View {
             Form {
-                if !requestsLoaded {
-                    Section {
-                        HStack(spacing: 10) {
-                            ProgressView().controlSize(.small)
-                            Text("正在扫描模块变量请求…").foregroundStyle(.secondary)
-                        }
-                    }
-                }
-                if !pending.isEmpty {
-                    Section("待授权（新增请求/存量授权到期/换源，未放行不注入）") {
-                        ForEach(Array(pending.enumerated()), id: \.offset) { _, item in
-                            Toggle(isOn: grantBinding(item.module, item.request)) {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text("\(item.module.name) 请求 \(item.request.canonical)")
-                                        .font(.subheadline.bold())
-                                    Text(item.request.slots.sorted().joined(separator: "、"))
-                                        .font(.caption2).foregroundStyle(.secondary)
-                                }
-                            }
-                        }
-                    }
-                }
-                if !plainKeyRows.isEmpty {
-                    Section("模块变量") {
-                        ForEach(plainKeyRows, id: \.key) { entry in
-                            EnvValueRow(envKey: entry.key, sources: entry.sources)
-                        }
-                    }
-                }
-                if !accountRows.isEmpty {
-                    Section("账号变量（账号中心管理，这里只看状态）") {
-                        ForEach(accountRows, id: \.key) { entry in
-                            HStack {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(entry.key).font(.subheadline.bold())
-                                    Text("来源：\(entry.sources.joined(separator: "、")) 请求")
-                                        .font(.caption2).foregroundStyle(.secondary)
-                                }
-                                Spacer()
-                                Text(EnvAccess.value(forCanonical: entry.key) == nil
-                                     ? "未填" : "已填")
-                                    .font(.caption)
-                                    .foregroundStyle(
-                                        EnvAccess.value(forCanonical: entry.key) == nil
-                                        ? .orange : .green)
-                            }
-                        }
-                    }
-                }
                 Section("自己添加") {
                     // 已有模块行/账号键不在此重复（同键单行，旧版双行分叉）
-                    ForEach(customKeys.filter { key in
-                        !EnvAccess.isAccountKey(key)
-                            && !plainKeyRows.contains(where: { $0.key == key })
+                    ForEach(customKeys.filter {
+                        !EnvAccess.isAccountKey($0)
                     }, id: \.self) { key in
                         EnvValueRow(envKey: key, sources: ["自己添加"], deletable: true) {
                             customKeys.removeAll { $0 == key }
@@ -2874,27 +2771,6 @@ struct EnvVarsView: View {
                     }
                     Text("自己添加的键值，模块以明确引用（$env/ENV.get/environ 等）请求同名变量时注入。账号 Cookie 在账号中心填，这里不重复显示。")
                         .font(.caption2).foregroundStyle(.secondary)
-                }
-                if !moduleRequests.isEmpty {
-                    Section("逐模块授权清单（哪个模块能读哪个变量）") {
-                        ForEach(moduleRequests, id: \.module.id) { mr in
-                            DisclosureGroup(mr.module.name
-                                + (store.isModuleEnabled(mr.module)
-                                   ? "" : "（已停用，不注入）")) {
-                                ForEach(mr.requests, id: \.canonical) { r in
-                                    Toggle(isOn: grantBinding(mr.module, r)) {
-                                        VStack(alignment: .leading, spacing: 2) {
-                                            Text(r.canonical)
-                                                .font(.subheadline)
-                                            Text("\(r.slots.sorted().joined(separator: "、")) · \(EnvAccess.value(forCanonical: r.canonical) == nil ? "未填" : "已填")")
-                                                .font(.caption2)
-                                                .foregroundStyle(.secondary)
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
                 }
             }
             .navigationTitle("环境变量")
@@ -2915,18 +2791,6 @@ struct EnvVarsView: View {
                 Button("添加") { addCustom() }
             } message: {
                 Text("键名只用字母、数字、下划线；值可留空稍后填")
-            }
-            .task {
-                guard !requestsLoaded else { return }
-                let modules = store.modules
-                let snapshot = await Task.detached(priority: .userInitiated) {
-                    modules.map {
-                        ModuleRequests(module: $0,
-                                       requests: EnvAccess.requests(module: $0))
-                    }.filter { !$0.requests.isEmpty }
-                }.value
-                moduleRequests = snapshot
-                requestsLoaded = true
             }
     }
     private func addCustom() {
