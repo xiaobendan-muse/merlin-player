@@ -391,6 +391,11 @@ struct DetailLightStatusBar: UIViewControllerRepresentable {
     }
     final class Controller: UIViewController {
         var active = false
+        // 缓存导航栏弱引用：dismantle 时视图可能已脱离层级、
+        // navigationController 为 nil，恢复不能只押 viewWillDisappear
+        // 转发一条路（0.3.117 审计打回），靠缓存兜底恢复
+        private weak var cachedBar: UINavigationBar?
+        private weak var cachedNav: UINavigationController?
         private static var activeControllers =
             NSHashTable<Controller>.weakObjects()
         override var preferredStatusBarStyle: UIStatusBarStyle { .lightContent }
@@ -421,11 +426,28 @@ struct DetailLightStatusBar: UIViewControllerRepresentable {
                 restoreIfIdle()
             }
         }
-        private func apply() {
-            guard let bar = navigationController?.navigationBar else { return }
+        private func pin(_ bar: UINavigationBar) {
+            cachedBar = bar
+            cachedNav = navigationController
             bar.barStyle = .black
             bar.isUserInteractionEnabled = false
-            navigationController?.setNeedsStatusBarAppearanceUpdate()
+            (navigationController ?? cachedNav)?
+                .setNeedsStatusBarAppearanceUpdate()
+        }
+        private func apply() {
+            guard let bar = navigationController?.navigationBar else {
+                // 首帧可能还没挂进导航栈：下一 runloop 重试一次，
+                // 不只押 viewWillAppear 转发（审计打回同理）
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.active,
+                          Self.activeControllers.contains(self),
+                          let bar = self.navigationController?.navigationBar
+                    else { return }
+                    self.pin(bar)
+                }
+                return
+            }
+            pin(bar)
             // SwiftUI 本轮更新可能在 representable 之后重写 bar 外观，
             // 下一 runloop 再钉一次；已离页/active 关则不钉
             DispatchQueue.main.async { [weak self] in
@@ -433,17 +455,17 @@ struct DetailLightStatusBar: UIViewControllerRepresentable {
                       Self.activeControllers.contains(self),
                       let bar = self.navigationController?.navigationBar
                 else { return }
-                bar.barStyle = .black
-                bar.isUserInteractionEnabled = false
-                self.navigationController?.setNeedsStatusBarAppearanceUpdate()
+                self.pin(bar)
             }
         }
         private func restoreIfIdle() {
             guard Self.activeControllers.count == 0,
-                  let bar = navigationController?.navigationBar else { return }
+                  let bar = navigationController?.navigationBar ?? cachedBar
+            else { return }
             bar.barStyle = .default
             bar.isUserInteractionEnabled = true
-            navigationController?.setNeedsStatusBarAppearanceUpdate()
+            (navigationController ?? cachedNav)?
+                .setNeedsStatusBarAppearanceUpdate()
         }
     }
 }
@@ -1091,9 +1113,8 @@ struct ModuleHomeView: View {
     let module: JSModule
     var initialKeyword: String = ""
     var header: AnyView? = nil
-    // 顶部常显头（发现页双胶囊）：放分类上面，分类/搜索态也一直显示；
-    // header 仍只在推荐态（继续观看不跟进分类页）
-    var topHeader: AnyView? = nil
+    // header 只在推荐态（继续观看不跟进分类页）；发现页胶囊已提
+    // 根层单实例，不再经 AnyView 塞本页（0.3.117）
     // 外部重拉令牌（发现页豆瓣胶囊同值点按）：变化即按当前态重拉
     var reloadToken: Int = 0
     @State private var categories: [Category] = []
@@ -1145,7 +1166,6 @@ struct ModuleHomeView: View {
         ZStack {
             Theme.bg.ignoresSafeArea()
             VStack(spacing: 0) {
-                if let topHeader { topHeader }
                 if (!categories.isEmpty || !effectiveFilters.isEmpty) && !searching {
                     if !categories.isEmpty {
                     ScrollView(.horizontal, showsIndicators: false) {

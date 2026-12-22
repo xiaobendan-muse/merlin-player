@@ -1021,13 +1021,20 @@ enum InfoStreamProbe {
 }
 
 // MARK: - 顶栏间距唯一定义（三核内嵌 + 全屏共用一份，不许各核再抄字面量）
-// 内嵌右上弹幕D/投屏：图标 20 居中于 44 热区，spacing 8 时图标边距
-// 8+(44-20)=32、中心距 52，真机仍太宽（0.3.116 杯雪截图）；-12 使
-// 图标边距 12、中心距 32，热区重叠 12 由后置投屏钮吃重叠带，
-// 两钮中心点按互不串。全屏行钮 28 布局图标 20，spacing 14 时图标
-// 边距 22、中心距 42 同样偏宽；6 使边距 14、中心距 34。
+// 内嵌右上弹幕D/投屏：图标 20 居中于 44 热区。0.3.115 spacing12
+// 图标边距 36、0.3.116 spacing8 边距 32/中心距 52，真机仍太宽。
+// 下排倍速/选集等 spacing10、28 布局、图标边距 18、中心距 38
+// （三核 bottomBar 同值）；上排对齐下排视觉：弹幕—投屏这一对
+// spacing -6 使图标边距 18、中心距 38，不贴近、热区重叠 6 后置
+// 钮吃重叠带、中心点按不串。负间距只许加在这一对的子 HStack
+// 上，整行 spacing 回 8——整行负间距会把 LIVE 胶囊/信息/时钟
+// 一并压重叠（0.3.117 审计打回）。原生/Aether 投屏是系统
+// AVRoutePickerView 字形、尺寸代码未定，边距 18 只对自绘图标
+// （弹幕 D、FS 投屏）成立，系统字形视觉间距以真机为准。
+// 全屏行钮 28 布局 spacing6 边距 14/中心距 34。
 enum PlayerChromeLayout {
-    static let inlineTopBarSpacing: CGFloat = -12
+    static let inlineTopBarSpacing: CGFloat = 8
+    static let inlineTopPairSpacing: CGFloat = -6
     static let fullscreenRowSpacing: CGFloat = 6
 }
 

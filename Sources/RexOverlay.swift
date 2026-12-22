@@ -120,6 +120,8 @@ struct RexOverlay: View {
                         .foregroundStyle(.white).lineLimit(1).fixedSize()
                         .shadow(color: .black.opacity(0.8), radius: 2, y: 1)
                 }
+                // 弹幕—投屏子行：负间距只作用这一对，整行 spacing 8 不压 LIVE/时钟
+                HStack(spacing: PlayerChromeLayout.inlineTopPairSpacing) {
                 if PlayerPrefs.buttonVisible("danmaku") {
                 Button { onInteract(); onPanel("danmaku") } label: {
                     PlayerChromeDanmakuLabel(layoutSize: 44)
@@ -128,11 +130,12 @@ struct RexOverlay: View {
                 // 三钮中心61pt（0.3.115中心58，用户截图再下移约1毫米≈3pt）：
                 // 对齐公式：窗顶48+topInset8+顶栏居中22+offset(-17)=61pt；
                 // 返回 padding.top 39+22=61pt。三钮同高同尺寸44热区，
-                // 右上两钮间距走 PlayerChromeLayout 唯一定义（图标边距12）。
+                // 右上两钮间距走 PlayerChromeLayout 唯一定义（图标边距18对齐下排）。
                 .offset(y: -17) /*再下移3pt与返回中心61平齐*/
                 }
                 if PlayerPrefs.buttonVisible("airplay") {
                     airPlayButton.offset(y: -17) /*再下移3pt与返回中心61平齐*/
+                }
                 }
             // 设置只留底栏 … 一个入口，顶栏齿轮已撤（重复）
             }

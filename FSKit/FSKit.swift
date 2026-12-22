@@ -720,6 +720,8 @@ private struct FSPlayerTrialView: View {
                 }
                 // 全详情页统一（原生/Aether/FS）：弹幕左投屏右、小尺寸、
                 // offset-17 进黑顶带（三钮28视觉44热区中心同61pt，坐标见 RexOverlay）
+                // 弹幕—投屏子行：负间距只作用这一对，整行 spacing 8 不压 LIVE/时钟
+                HStack(spacing: PlayerChromeLayout.inlineTopPairSpacing) {
                 if (onOpenDanmakuPanel != nil || onToggleDanmaku != nil),
                    PlayerPrefs.buttonVisible("danmaku") {
                     Button {
@@ -744,6 +746,7 @@ private struct FSPlayerTrialView: View {
                 }
                 .accessibilityLabel("AirPlay 投屏（切原生）")
                 .offset(y: -17) /*再下移3pt与返回中心61平齐*/
+                }
                 }
             // 设置只留底栏 … 一个入口，顶栏齿轮已撤（重复）
             }

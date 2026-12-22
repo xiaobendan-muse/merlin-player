@@ -147,21 +147,26 @@ func slidingWindowSearch<T: Sendable>(
 
 // MARK: - 根标签栏
 struct RootView: View {
+    @State private var selectedTab = 0
     @State private var toast: String?
     @State private var toastToken = UUID()
     @State private var toastWork: DispatchWorkItem?
     var body: some View {
-        TabView {
+        TabView(selection: $selectedTab) {
             TMDBHomeView()
-                .tabItem { Label("首页", systemImage: "house.fill") }
+                .tabItem { Label("首页", systemImage: "house.fill") }.tag(0)
             LibraryView()
-                .tabItem { Label("点播源", systemImage: "externaldrive.fill") }
+                .tabItem { Label("点播源", systemImage: "externaldrive.fill") }.tag(1)
             MediaLibraryView()
-                .tabItem { Label("媒体库", systemImage: "square.grid.2x2.fill") }
+                .tabItem { Label("媒体库", systemImage: "square.grid.2x2.fill") }.tag(2)
             GlobalSearchView(embedded: true)
-                .tabItem { Label("搜索", systemImage: "magnifyingglass") }
+                .tabItem { Label("搜索", systemImage: "magnifyingglass") }.tag(3)
             SettingsView()
-                .tabItem { Label("设置", systemImage: "gearshape.fill") }
+                .tabItem { Label("设置", systemImage: "gearshape.fill") }.tag(4)
+        }
+        .onReceive(NotificationCenter.default.publisher(
+            for: Notification.Name("MerlinSwitchTab"))) { note in
+            if let tab = note.object as? Int { selectedTab = tab }
         }
         .tint(Theme.accent)
         .overlay(alignment: .top) {
@@ -313,16 +318,20 @@ final class DiscoverSourceStore: ObservableObject {
     @Published private(set) var selectionToken = 0
     @Published private(set) var reselectTokens: [DiscoverPageScope: Int] = [:]
     private init() {
-        source = UserDefaults.standard.string(forKey: Self.defaultsKey) ?? "douban"
+        let stored = UserDefaults.standard.string(forKey: Self.defaultsKey) ?? "douban"
+        source = (stored == "tmdb" || stored == "douban") ? stored : "douban"
     }
     // 有效源唯一口径：豆瓣被关回落 TMDB（有 Key）/源推荐（无 Key），
-    // 无 Key 时存 tmdb 也回落豆瓣/源推荐；高亮与内容共用这一份判定
+    // 选 TMDB 无 Key 停 TMDB 填 Key 面；高亮与内容共用这一份判定
     func effectiveSource(tmdbKeyEmpty: Bool, doubanAvailable: Bool) -> String {
         if source == "douban" {
             if doubanAvailable { return "douban" }
             return tmdbKeyEmpty ? "source" : "tmdb"
         }
-        return tmdbKeyEmpty ? (doubanAvailable ? "douban" : "source") : source
+        // 0.3.117：选了 TMDB 就停 TMDB 面，无 Key 显填 Key 面+源推荐。
+        // 旧版无 Key 回落豆瓣面、只靠 alert 区分，alert 一旦没弹就是
+        // 真机「TMDB 胶囊点了没反应」；切面本身必须可见，不靠弹窗。
+        return "tmdb"
     }
     func select(_ value: String) {
         // 同值也赋值并递增令牌：强制观察页重算有效源，杜绝同值死按钮
@@ -349,8 +358,7 @@ struct DiscoverSourcePicker: View {
     let pageSource: String
     // 单 alert 状态：旧版同一 HStack 挂两个 .alert，SwiftUI 只认其一，
     // 另一提示点了等于没反应；现合并成一个 alert 按 hint 换文案
-    private enum Hint { case tmdbKey, doubanDisabled }
-    @State private var hint: Hint?
+    @State private var showDoubanHint = false
     private var tmdbKey: String { SecureStore.tmdbKey }
     private var doubanAvailable: Bool {
         guard let m = store.modules.first(where: { $0.id == "lab.douban-discover" })
@@ -369,24 +377,24 @@ struct DiscoverSourcePicker: View {
         .padding(.horizontal, 16).padding(.vertical, 10)
         // 胶囊行在分类/筛选/列表之上且不被其背景层盖：显式抬层保点按
         .zIndex(1)
-        .alert(Text(hint == .tmdbKey ? "还没填 TMDB Key" : "豆瓣发现已关闭"),
-               isPresented: Binding(get: { hint != nil },
-                                    set: { if !$0 { hint = nil } })) {
+        .alert("豆瓣发现已关闭", isPresented: $showDoubanHint) {
             Button("知道了", role: .cancel) {}
         } message: {
-            Text(hint == .tmdbKey
-                 ? "到「设置 → TMDB」填入 API Key 后，就能切到 TMDB 海报墙；现在先用豆瓣发现。"
-                 : "到点播源里开启「豆瓣发现」模块（或其所属订阅）后可用。")
+            Text("到点播源里开启「豆瓣发现」模块（或其所属订阅）后可用。")
         }
     }
     private func capsule(_ title: String, icon: String, value: String) -> some View {
         let active = effectiveSource == value
         return Button {
-            // 无 Key 点 TMDB / 豆瓣被关点豆瓣不做死按钮：给提示
+            // 无 Key 点 TMDB：切到 TMDB 填 Key 面（可见切面，不靠 alert）；
+            // 豆瓣被关点豆瓣：alert+toast 双反馈，不做死按钮
             if value == "tmdb", tmdbKey.isEmpty {
-                hint = .tmdbKey
+                withAnimation(Theme.Motion.base) { discover.select(value) }
             } else if value == "douban", !doubanAvailable {
-                hint = .doubanDisabled
+                showDoubanHint = true
+                NotificationCenter.default.post(
+                    name: Notification.Name("MerlinToast"),
+                    object: "豆瓣发现已关闭，到点播源开启后可用")
             } else if value == pageSource {
                 // 本页源同值点按一律重拉本页（已有内容/空/报错同路，
                 // 保分类/筛选/搜索态由所在页的重拉实现负责）；
@@ -449,40 +457,56 @@ struct TMDBHomeView: View {
     @State private var loadGen = 0
     // 程序化导航：点击先清后设重触发，防手势竞态/identity 残留吞点击（偶发没反应）
     @State private var navItem: TMDBItem?
-    // 胶囊状态只认 DiscoverSourceStore.shared：豆瓣页胶囊经 AnyView
-    // topHeader 塞进 ModuleHomeView 也不怕快照过期——点按写的是共享
-    // 对象，本页与胶囊同观察它，必触发分支切换/同值重拉/提示。
-    // 豆瓣面与 TMDB 面各一份 scope：同值点按只重拉所在面那一页。
+    // 胶囊提到发现页根层单实例（0.3.117）：旧版豆瓣面胶囊经 AnyView
+    // topHeader 塞进 ModuleHomeView、TMDB 面另起一份，两份实例+alert
+    // 挂在 AnyView 内，真机点 TMDB 仍没反应。现根层只剩一份，scope/
+    // pageSource 随有效源走，同值点按只重拉所在面；alert 挂根层胶囊。
     private var discoverPicker: some View {
-        DiscoverSourcePicker(scope: .tmdbHome, pageSource: "tmdb")
+        DiscoverSourcePicker(
+            scope: effectiveSource == "douban" ? .doubanModule : .tmdbHome,
+            pageSource: effectiveSource == "douban" ? "douban" : "tmdb")
     }
-    private var doubanPicker: some View {
-        DiscoverSourcePicker(scope: .doubanModule, pageSource: "douban")
+    // 无 Key TMDB 面横幅：切面可见+直达设置填 Key，不靠 alert
+    private var tmdbKeyBanner: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "key.fill").foregroundStyle(Theme.accent)
+            Text("还没填 TMDB Key，填了显示 TMDB 海报墙；下面先看源推荐。")
+                .font(.footnote).foregroundStyle(.secondary)
+            Spacer()
+            Button("去填 Key") {
+                NotificationCenter.default.post(
+                    name: Notification.Name("MerlinSwitchTab"), object: 4)
+            }.font(.footnote.bold())
+        }
+        .padding(12)
+        .background(Theme.card, in: RoundedRectangle(cornerRadius: Theme.Radius.m))
+        .padding(.horizontal, 16).padding(.top, 4)
     }
     var body: some View {
         NavigationStack {
             ZStack {
                 Theme.bg.ignoresSafeArea()
+                VStack(spacing: 0) {
+                discoverPicker
                 if effectiveSource == "douban",
                    let m = store.modules.first(where: { $0.id == "lab.douban-discover" }),
                    store.isModuleEnabled(m) {
-                    // 发现页数据源切换：豆瓣无 Key 默认，TMDB 填 Key 开
+                    // 豆瓣面：分类/筛选/搜索态胶囊常显（根层单实例）
                     ModuleHomeView(module: m,
                                    header: AnyView(ContinueWatchingView()),
-                                   topHeader: AnyView(doubanPicker),
-                                   // 豆瓣胶囊同值点按令牌：变化即按当前
-                                   // home/分类/搜索态重拉，不跳态
                                    reloadToken: discover.reselectToken(.doubanModule))
                 } else if tmdbKey.isEmpty {
-                    VStack(spacing: 0) { discoverPicker; SourceHomeView() }
+                    // TMDB 无 Key 面 / 豆瓣被关源推荐面：横幅+源推荐
+                    VStack(spacing: 0) {
+                        if effectiveSource == "tmdb" { tmdbKeyBanner }
+                        SourceHomeView()
+                    }
                 } else if loading && sections.isEmpty {
                     VStack(spacing: 0) {
-                        discoverPicker
                         Spacer(); ProgressView().controlSize(.large); Spacer()
                     }
                 } else if let error, sections.isEmpty {
                     VStack(spacing: 0) {
-                    discoverPicker
                     Spacer()
                     VStack(spacing: 12) {
                         Text(error).font(.footnote).foregroundStyle(.secondary)
@@ -493,7 +517,6 @@ struct TMDBHomeView: View {
                     }
                 } else {
                     VStack(spacing: 0) {
-                    discoverPicker
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 22) {
                             if failedSections > 0 {
@@ -519,6 +542,14 @@ struct TMDBHomeView: View {
                                 .padding(.horizontal, 16)
                             }
                             ContinueWatchingView()
+                            if sections.isEmpty {
+                                VStack(spacing: 12) {
+                                    Text("TMDB 暂无内容").font(.subheadline)
+                                        .foregroundStyle(.secondary)
+                                    Button("重试") { Task { await load() } }
+                                }
+                                .frame(maxWidth: .infinity).padding(.top, 60)
+                            }
                             ForEach(orderedSections, id: \.0) { section in
                                 VStack(alignment: .leading, spacing: 10) {
                                     NavigationLink {
@@ -569,6 +600,7 @@ struct TMDBHomeView: View {
                     .refreshable { await load() }
                     }
                 }
+                }
             }
             .navigationTitle("Fengplayer")
             .toolbar {
@@ -582,7 +614,7 @@ struct TMDBHomeView: View {
             }
             .onChange(of: discover.reselectToken(.tmdbHome)) { _, _ in
                 // TMDB 胶囊同值点按：海报墙/空/报错一律重拉
-                if effectiveSource == "tmdb" { Task { await load() } }
+                if effectiveSource == "tmdb", !tmdbKey.isEmpty { Task { await load() } }
             }
             .onAppear { discover.poke() }
             .task(id: tmdbKey) {
@@ -788,7 +820,7 @@ struct TMDBGridView: View {
             // 分类网格里点豆瓣胶囊：退回首页豆瓣页，不留在 TMDB 网格。
             // 靠 selectionToken 不靠 source 变化：存值本就是 douban
             // （豆瓣曾被关、有效源回落 TMDB）时同值写入也要退得回去
-            if discover.source == "douban" { dismissGrid() }
+            if discover.source == "douban" || tmdbKey.isEmpty { dismissGrid() }
         }
         .task {
             if items.isEmpty {

@@ -28,6 +28,9 @@ enum SecureStore {
         if keychainSet(Data(value.utf8), forKey: key) {
             UserDefaults.standard.removeObject(forKey: key)
         } else {
+            // 先删旧钥匙串值再落明文：get 先读钥匙串，不删旧值会
+            // 永久遮住新值（TMDB Key 填了却读成旧/空的隐患）
+            keychainDelete(key)
             UserDefaults.standard.set(value, forKey: key)
         }
     }
@@ -55,6 +58,7 @@ enum SecureStore {
         if keychainSet(data, forKey: key) {
             UserDefaults.standard.removeObject(forKey: key)
         } else {
+            keychainDelete(key)
             UserDefaults.standard.set(data, forKey: key)
         }
     }
