@@ -598,6 +598,82 @@ enum MatchItemCleaner {
         }
         return v.isEmpty ? norm(title) : v
     }
+    /// 标题相关性（豆瓣/TMDB 共用）：0=正名（容忍前置标签/年份），
+    /// 1=正名+已知后缀（年份/季号/集数/画质/语种/版本）或英文别名，
+    /// nil=对不上不占卡。旧版子串包含：2 字片名「信号」埋在
+    /// 「户外主播直播遭遇突发山…信号…」类长句标题里也算命中，
+    /// 89 个资源大半对不上（2026-12-22 真机）。正名必须在标题
+    /// 开头（标签后），后缀只认已知词，续作数字/「之…」类异作不放行。
+    static func relevance(candidateTitle: String,
+                          targetTitle: String) -> Int? {
+        let target = norm(targetTitle)
+        var nt = norm(candidateTitle)
+        guard !target.isEmpty, !nt.isEmpty else { return nil }
+        if nt == target { return 0 }
+        // 剥前置标签/年份：【韩剧】信号、2016信号、中文信号
+        let leadTags = ["国产剧", "电视剧", "纪录片", "韩剧", "美剧",
+                        "日剧", "英剧", "港剧", "台剧", "泰剧", "电影",
+                        "动漫", "动画", "综艺", "中文", "中字", "国语",
+                        "粤语", "高清", "蓝光", "hd", "4k"]
+        var stripped = true
+        while stripped {
+            stripped = false
+            if let r = nt.range(of: "^(19|20)[0-9]{2}",
+                                options: .regularExpression),
+               nt.count > 4 {
+                nt = String(nt[r.upperBound...]); stripped = true
+            }
+            for tag in leadTags where nt.hasPrefix(tag) && nt.count > tag.count {
+                nt = String(nt.dropFirst(tag.count)); stripped = true
+                break
+            }
+        }
+        if nt == target { return 0 }
+        // 英文别名前置：Signal信号
+        if nt.hasSuffix(target) {
+            let head = String(nt.dropLast(target.count))
+            if !head.isEmpty,
+               head.allSatisfy({ $0.isASCII && $0.isLetter }) { return 1 }
+        }
+        // 候选更长：须正名开头，后缀逐段剥已知词，剥净才算
+        if nt.hasPrefix(target) {
+            var rest = String(nt.dropFirst(target.count))
+            let suffixPatterns = [
+                "更新至[0-9]+集", "全[0-9]+集", "第[0-9]+集",
+                "第[0-9]+季", "第[一二三四五六七八九十]+季",
+                "season[0-9]+", "s[0-9]{1,2}",
+                "(19|20)[0-9]{2}", "[0-9]{3,4}p",
+                "4k", "8k", "fhd", "uhd", "hd",
+                "国语", "普通话", "粤语", "中文", "中字", "双语",
+                "韩语", "日语", "英语", "泰语",
+                "高清", "超清", "蓝光", "原盘",
+                "已完结", "完结", "连载中", "全集", "合集",
+                "未删减", "导演剪辑版", "剧场版", "特别篇",
+                "修复版", "重置版", "tv版", "bd版", "web版", "dvd版"
+            ]
+            var progress = true
+            while progress, !rest.isEmpty {
+                progress = false
+                for pattern in suffixPatterns {
+                    if let r = rest.range(of: "^" + pattern,
+                                          options: .regularExpression) {
+                        rest = String(rest[r.upperBound...])
+                        progress = true
+                        break
+                    }
+                }
+            }
+            if rest.isEmpty { return 1 }
+            // 英文别名后缀：信号signal（纯字母，续作数字不放行）
+            if rest.allSatisfy({ $0.isASCII && $0.isLetter }) { return 1 }
+            return nil
+        }
+        // 候选更短：只认长正名少首/尾 1-2 字（有风的地方⊂去有风的地方），
+        // 2 字正名不走这条（1 字包含误杀面太大）
+        if nt.count >= 3, target.count - nt.count <= 2,
+           target.hasPrefix(nt) || target.hasSuffix(nt) { return 1 }
+        return nil
+    }
     static func isUsable(_ item: Item, targetTitle: String) -> Bool {
         let title = item.title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !title.isEmpty, !item.id.trimmingCharacters(in: .whitespaces).isEmpty
@@ -2425,6 +2501,25 @@ struct DetailView: View {
                 grouped.append((pair.0.name, Array(entries)))
             }
         }
+        // 卡序：正名在前、年份近在前（旧版按源名字母排，
+        // 对得上的可能埋在几十张卡后面，第一眼全是对不上的）
+        let targetYear = d.year.flatMap(Int.init)
+        func groupRank(_ g: (name: String,
+                             entries: [(JSModule, Item)])) -> (Int, Int, String) {
+            let first = g.entries[0].1
+            let rel = MatchItemCleaner.relevance(
+                candidateTitle: first.title, targetTitle: d.title) ?? 2
+            let text = first.title + " " + (first.status ?? "")
+            let iy = text.range(of: "(19|20)[0-9]{2}",
+                                options: .regularExpression)
+                .flatMap { Int(text[$0]) }
+            let yr: Int
+            if let y = targetYear, let iy {
+                yr = abs(iy - y) <= 1 ? 0 : 2
+            } else { yr = 1 }
+            return (rel, yr, g.name)
+        }
+        grouped.sort { groupRank($0) < groupRank($1) }
         return VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Text("资源").font(.title3.bold())
@@ -2550,12 +2645,10 @@ struct DetailView: View {
                 // （标题/状态/类型/简介全查，目标正名自带词不误杀）
                 guard MatchItemCleaner.isUsable(it, targetTitle: title)
                 else { continue }
-                let nt = norm(it.title)
-                if nt == target {
-                    scored.append((it, true, yearRank(it)))
-                } else if nt.count >= 2, target.count >= 2,
-                          nt.contains(target) || target.contains(nt) {
-                    scored.append((it, false, yearRank(it)))
+                // 相关性共用判定：正名开头才算，长句埋词对不上不占卡
+                if let rel = MatchItemCleaner.relevance(
+                    candidateTitle: it.title, targetTitle: title) {
+                    scored.append((it, rel == 0, yearRank(it)))
                 }
             }
             scored.sort {

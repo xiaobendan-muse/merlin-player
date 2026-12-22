@@ -2411,12 +2411,15 @@ struct TMDBDetailView: View {
             let cleanItems = r.items.filter {
                 MatchItemCleaner.isUsable($0, targetTitle: title)
             }
-            let exact = cleanItems.filter { norm($0.title) == normalizeTitle }
-            let loose = cleanItems.filter { it in
-                let nt = norm(it.title)
-                guard nt.count >= 2, normalizeTitle.count >= 2,
-                      nt != normalizeTitle else { return false }
-                return nt.contains(normalizeTitle) || normalizeTitle.contains(nt)
+            // 相关性共用判定（与豆瓣同一份）：正名开头才算，
+            // 长句埋词对不上不试 detail 不占卡
+            let exact = cleanItems.filter {
+                MatchItemCleaner.relevance(candidateTitle: $0.title,
+                                           targetTitle: title) == 0
+            }
+            let loose = cleanItems.filter {
+                MatchItemCleaner.relevance(candidateTitle: $0.title,
+                                           targetTitle: title) == 1
             }
             // 年份作排序键不硬拒：同名翻拍年份近者先试，无年份居中
             func yearRank(_ it: Item) -> Int {
