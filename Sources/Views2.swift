@@ -2539,7 +2539,8 @@ struct WatchlistView: View {
     @EnvironmentObject var store: ModuleStore
     @EnvironmentObject var embyStore: EmbyStore
     var body: some View {
-        NavigationStack {
+        // 只从首页推入：不套 NavigationStack（嵌套栈吞系统返回、
+        // 详情再推一层回不到待看），直接用外层栈
             ZStack {
                 Theme.bg.ignoresSafeArea()
                 if watchlist.titles.isEmpty && watchlist.items.isEmpty && watchlist.moduleEntries.isEmpty {
@@ -2635,7 +2636,7 @@ struct WatchlistView: View {
                 }
             }
             .navigationTitle("待看")
-        }
+            .navigationBarTitleDisplayMode(.inline)
     }
 }
 
@@ -2668,6 +2669,9 @@ struct MaskedField: View {
 // 含 javdb_user/pass）；按 canonical 单槽去重，账号键只读状态不生成
 // 可填副本行（双槽分叉断源）；待授权与逐模块授权清单可审计可撤销。
 struct EnvVarsView: View {
+    // 设置页推入时 true：用外层栈+系统返回，不套栈不显完成；
+    // 点播源 cover 呈现时 false：自带栈+完成出口
+    var embeddedInStack = false
     @EnvironmentObject var store: ModuleStore
     @Environment(\.dismiss) var dismiss
     @State private var customKeys: [String] =
@@ -2733,7 +2737,13 @@ struct EnvVarsView: View {
                                      canonical: r.canonical, granted: $0) })
     }
     var body: some View {
-        NavigationStack {
+        if embeddedInStack {
+            formContent
+        } else {
+            NavigationStack { formContent }
+        }
+    }
+    private var formContent: some View {
             Form {
                 if !pending.isEmpty {
                     Section("待授权（新增请求/存量授权到期/换源，未放行不注入）") {
@@ -2825,8 +2835,10 @@ struct EnvVarsView: View {
             .navigationTitle("环境变量")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("完成") { dismiss() }
+                if !embeddedInStack {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("完成") { dismiss() }
+                    }
                 }
             }
             .alert("添加变量", isPresented: $showAdd) {
@@ -2839,7 +2851,6 @@ struct EnvVarsView: View {
             } message: {
                 Text("键名只用字母、数字、下划线；值可留空稍后填")
             }
-        }
     }
     private func addCustom() {
         let key = newKey.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -3464,7 +3475,7 @@ struct SettingsView: View {
                         Text("打开 App 时距上次自动更新满 24 小时才更新，失败只在订阅卡标红。")
                             .font(.footnote).foregroundStyle(.secondary)
                         NavigationLink {
-                            EnvVarsView()
+                            EnvVarsView(embeddedInStack: true)
                         } label: {
                             Label("环境变量", systemImage: "slider.horizontal.3")
                         }
@@ -4854,15 +4865,19 @@ struct DirectPlayerPage: View {
             }
         }
         .overlay(alignment: .topLeading) {
-            // 独立直连播放唯一小返回跟控件显隐；内嵌小窗由详情
-            // 小返回负责只留一个，全屏由全屏 chrome 返回负责
-            if !inlineWindow && !showFullscreen {
+            // 独立直连页内核恒全屏 chrome 形态（自带关闭钮），播放中
+            // 不再叠悬浮返回成双出口；只在加载/报错/地址无效（chrome
+            // 不在场）时悬浮返回兜底。内嵌小窗由详情小返回负责。
+            if !inlineWindow && !showFullscreen
+                && (resolvingEpisode
+                    || (resolveInitialURL != nil && !initialResolved)
+                    || validURL == nil || terminalError != nil) {
                 FloatingBackButton(onDark: true, followsControls: true,
                                    controlsSource: effectiveControlsSource) {
                     closeDirectPlayer()
                 }
                     .padding(.leading, 4)
-                    .padding(.top, 46)
+                    .padding(.top, 39) /*三钮再下移3pt中心61*/
                     .zIndex(50)
             }
         }
@@ -5297,13 +5312,22 @@ struct MerlinPlayerView: View {
     @State private var settingsPage: String? = nil
     @State private var timerTick = 0
     @State private var infoOverlayOn = false  // 当前屏会话态，离开即灭
-    @State private var speedOpen = false
     // 手势设置（播放设置「手势」区，四内核同键）
     @AppStorage(SettingsKey.longPressRate) private var longPressRate = 2.0
     @AppStorage(SettingsKey.brightnessVolumeGesture) private var brightnessVolumeGesture = true
     @AppStorage("seekSeconds") private var seekSeconds = 10
     @State private var rateBeforeLongPress: Float? = nil
     @State private var gestureLocked = false
+    // 播放窗实测尺寸：手势分区/底栏让行按窗算不按屏算（内嵌小窗
+    // 高只有 16:9，按屏高判底栏 150pt 永不命中、拖底栏误 seek，
+    // Aether/FS 早已按 geo 算，原生漏改）
+    @State private var playerSize: CGSize = .zero
+    private var gestureWidth: CGFloat {
+        playerSize.width > 0 ? playerSize.width : UIScreen.main.bounds.width
+    }
+    private var gestureHeight: CGFloat {
+        playerSize.height > 0 ? playerSize.height : UIScreen.main.bounds.height
+    }
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -5342,6 +5366,8 @@ struct MerlinPlayerView: View {
                     .rotationEffect(.degrees(Double(videoRotation)))
                     .position(x: geo.size.width / 2, y: geo.size.height / 2)
                     .frame(width: geo.size.width, height: geo.size.height)
+                    .onAppear { playerSize = geo.size }
+                    .onChange(of: geo.size) { _, size in playerSize = size }
             }
             .clipped()
             // 手势只挂画面层（与 Aether 页同口径）：旧版挂整个 ZStack，
@@ -5349,11 +5375,10 @@ struct MerlinPlayerView: View {
             .contentShape(Rectangle())
             .gesture(SpatialTapGesture(count: 2).onEnded { value in
                 guard !gestureLocked else { return }
-                handleDoubleTap(x: value.location.x, width: UIScreen.main.bounds.width)
+                handleDoubleTap(x: value.location.x, width: gestureWidth)
             }.exclusively(before: TapGesture().onEnded {
                 guard !gestureLocked else { return }
                 if panel != nil { closePanel(); return }
-                if showControls { speedOpen = false }
                 withAnimation(Theme.Motion.base) { showControls.toggle() }
                 if showControls { scheduleHide() } else { hideTask?.cancel() }
             }))
@@ -5364,13 +5389,13 @@ struct MerlinPlayerView: View {
                         // 下半屏上滑 48pt 锁定（Marco）：先于亮度/音量判定，锁后只剩解锁钮
                         if !inline, value.translation.height < -48,
                            abs(value.translation.height) > abs(value.translation.width),
-                           value.startLocation.y > UIScreen.main.bounds.height * 0.55 {
+                           value.startLocation.y > gestureHeight * 0.55 {
                             gestureLocked = true; showControls = false
                             seekHint = nil; dragStartTime = nil
                             return
                         }
                         // 进度条/底栏区域让行：外层横滑不在底部 150pt 内抢 seek（双 seek/底栏误 seek）
-                        if value.startLocation.y > UIScreen.main.bounds.height - 150 { return }
+                        if value.startLocation.y > gestureHeight - 150 { return }
                         let dx = value.translation.width
                         let dy = value.translation.height
                         if abs(dx) > abs(dy) {
@@ -5384,7 +5409,7 @@ struct MerlinPlayerView: View {
                             seekHint = "\(delta >= 0 ? "+" : "")\(delta)s  \(fmt(target)) / \(coordinator.totalTime > 0 ? fmt(coordinator.totalTime) : "--:--")"
                         } else if !brightnessVolumeGesture {
                             return
-                        } else if value.startLocation.x < UIScreen.main.bounds.width / 2 {
+                        } else if value.startLocation.x < gestureWidth / 2 {
                             if dragStartTime == nil { dragStartBrightness = UIScreen.main.brightness; dragStartTime = -1 }
                             UIScreen.main.brightness = min(1, max(0, dragStartBrightness - dy / 300))
                             seekHint = "亮度 \(Int(UIScreen.main.brightness * 100))%"
@@ -5395,7 +5420,7 @@ struct MerlinPlayerView: View {
                         }
                     }
                     .onEnded { value in
-                        if value.startLocation.y > UIScreen.main.bounds.height - 150 {
+                        if value.startLocation.y > gestureHeight - 150 {
                             dragStartTime = nil
                             return
                         }
@@ -5524,8 +5549,7 @@ struct MerlinPlayerView: View {
                            isLive: isLive, inline: inline, closeAsBack: closeExitsFullscreenOnly,
                            title: title, isFavorite: isFavorite,
                            onFavorite: onToggleFavorite,
-                           hasEpisodes: !episodeNames.isEmpty,
-                           onSpeedChange: { speedOpen = $0; if !$0 { scheduleHide() } })
+                           hasEpisodes: !episodeNames.isEmpty)
                     .buttonStyle(PressableButtonStyle())
             }
             if let panel {
@@ -5594,9 +5618,9 @@ struct MerlinPlayerView: View {
                     UserDefaults.standard.removeObject(forKey: "aether.rate")
                     return legacy
                 }
-                let sk = title.components(separatedBy: "·").first?
-                    .trimmingCharacters(in: .whitespaces) ?? title
-                if !sk.isEmpty, let saved = UserDefaults.standard.object(forKey: "speed." + sk) as? Double {
+                // 按剧倍速键与 Aether/FS 同口径（只认「 · 」分隔，
+                // 裸·截断会与另两核存的键对不上、不同剧同首段串速）
+                if let saved = PlayerPrefs.savedShowRate(title: title) {
                     return saved
                 }
                 return UserDefaults.standard.object(forKey: SettingsKey.defaultRate) as? Double ?? 1.0
@@ -5834,10 +5858,7 @@ struct MerlinPlayerView: View {
                 ForEach(PlayerPrefs.rateSteps, id: \.self) { r in
                     Button {
                         coordinator.rate = r
-                        UserDefaults.standard.set(
-                            Double(r),
-                            forKey: "speed." + (title.components(separatedBy: "·").first?
-                                .trimmingCharacters(in: .whitespaces) ?? title))
+                        PlayerPrefs.rememberShowRate(title: title, rate: r)
                     } label: {
                         HStack(spacing: 2) {
                             Text(String(format: "%.2gx", r)).monospacedDigit()
@@ -5917,7 +5938,7 @@ struct MerlinPlayerView: View {
         let seconds = UserDefaults.standard.object(forKey: "controlHide") as? Int ?? 5
         hideTask = Task {
             try? await Task.sleep(nanoseconds: UInt64(max(2, seconds)) * 1_000_000_000)
-            if !Task.isCancelled && panel == nil && !speedOpen && !showSettingsSheet {
+            if !Task.isCancelled && panel == nil && !showSettingsSheet {
                 withAnimation(Theme.Motion.base) { showControls = false }
             }
         }

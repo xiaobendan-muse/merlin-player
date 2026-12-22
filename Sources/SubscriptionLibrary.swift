@@ -347,7 +347,15 @@ struct SubscriptionDetailView: View {
     }
 
     var body: some View {
-        NavigationStack {
+        // cover 呈现自带栈；媒体库推入用外层栈（套栈吞系统返回，
+        // 推入源页后回不到订阅页），只在 cover 时包 NavigationStack
+        if showsFloatingBack {
+            NavigationStack { content }
+        } else {
+            content
+        }
+    }
+    private var content: some View {
             Group {
                 if let record {
                     detailList(record)
@@ -370,7 +378,6 @@ struct SubscriptionDetailView: View {
                     }
                 }
             }
-        }
     }
 
     // MARK: 已删除占位

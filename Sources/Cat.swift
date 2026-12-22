@@ -1047,7 +1047,7 @@ struct CatDetailView: View {
                 }
                 }
                 .padding(.horizontal, 20)
-                .padding(.bottom, 32)
+                .padding(.bottom, 32 + geo.safeAreaInsets.bottom)
             }
         }
         .opacity(playerFullscreen ? 0 : 1)
@@ -1066,7 +1066,7 @@ struct CatDetailView: View {
             }
         }
         .background(Theme.bg.ignoresSafeArea())
-        .ignoresSafeArea(edges: .top)
+        .ignoresSafeArea() // 与源/TMDB/Emby 详情同口径：全屏铺满不留底安全区黑边
         .statusBarHidden(playerFullscreen)
         .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)

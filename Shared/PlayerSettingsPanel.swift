@@ -1161,7 +1161,13 @@ struct FullscreenPlayerChrome<AirPlay: View, Progress: View>: View {
                     airPlay().frame(width: 28, height: 28)
                 }
                 if PlayerPrefs.buttonVisible("rotate") {
-                    iconButton("rotate.right", label: "切竖屏", action: onRotate)
+                    iconButton("rotate.right",
+                               label: UIScreen.main.bounds.width > UIScreen.main.bounds.height
+                                   ? "切竖屏" : "切横屏",
+                               action: onRotate)
+                }
+                if PlayerPrefs.buttonVisible("refresh") {
+                    iconButton("arrow.clockwise", label: "刷新", action: onRefresh)
                 }
                 Spacer()
                 if let onPiP, PlayerPrefs.buttonVisible("pip") {

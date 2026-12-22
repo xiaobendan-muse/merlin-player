@@ -34,15 +34,9 @@ struct RexOverlay: View {
     var isFavorite: Bool? = nil
     var onFavorite: (() -> Void)? = nil
     var hasEpisodes = false
-    // 倍速浮层开合上报宿主：自动隐藏守卫纳入 showSpeed，浮层开时不关控制层
-    var onSpeedChange: (Bool) -> Void = { _ in }
-    @State private var showSpeed = false
     // 拖动进度条时只更新本地预览值，松手才 seek 一次。
     @State private var scrubTime: Double? = nil
     @AppStorage("seekSeconds") private var seekSeconds = 10
-    @AppStorage("settings.longPressRate") private var longPressRate = 2.0
-    @State private var rateBeforeLongPress: Float? = nil
-    @State private var boostHint = false
 
     var body: some View {
         ZStack(alignment: .bottomTrailing) {
@@ -61,7 +55,7 @@ struct RexOverlay: View {
             } else {
                 // 全屏照图布局；内嵌 16:9 小窗保持原样不回归
                 FullscreenPlayerChrome(
-                    title: title, infoLine: nil, isLive: isLive,
+                    title: title, infoLine: infoLine, isLive: isLive,
                     playing: !coordinator.isPaused, isFavorite: isFavorite,
                     closeAsBack: closeAsBack,
                     onClose: { onClose() },
@@ -98,19 +92,8 @@ struct RexOverlay: View {
             }
             // 倍速/选集在底部设置面板内（与弹幕/字幕同面板，2026-12-21 定版）
         }
-        .overlay(alignment: .top) {
-            if boostHint {
-                Text("\(String(format: "%g", longPressRate))× 快进中")
-                    .font(.headline.monospacedDigit()).foregroundStyle(.white)
-                    .padding(.horizontal, 18).padding(.vertical, 10)
-                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16))
-                    .padding(.top, 70).allowsHitTesting(false)
-            }
-        }
         // 长按倍速由宿主手势层统一处理（横滑调档），此处不重复挂，
         // 免两份同时改 rate 互相覆盖
-        .animation(Theme.Motion.base, value: showSpeed)
-        .onChange(of: showSpeed) { onSpeedChange($0) }
         // 倍速页在宿主底部设置面板，图标经 onPanel("speed") 打开
     }
 
@@ -128,6 +111,11 @@ struct RexOverlay: View {
                         .background(Theme.live, in: Capsule())
                 }
                 if geo.size.width >= 700 {
+                    if let info = infoText {
+                        Text(info).font(.caption2.monospacedDigit()).lineLimit(1).fixedSize()
+                            .foregroundStyle(.white)
+                            .shadow(color: .black.opacity(0.8), radius: 2, y: 1)
+                    }
                     Text(clockText).font(.subheadline.monospacedDigit())
                         .foregroundStyle(.white).lineLimit(1).fixedSize()
                         .shadow(color: .black.opacity(0.8), radius: 2, y: 1)
@@ -298,51 +286,6 @@ struct RexOverlay: View {
         .padding(.horizontal, 16)
         .transition(.asymmetric(insertion: .move(edge: .bottom).combined(with: .opacity),
                                 removal: .move(edge: .bottom).combined(with: .opacity)))
-    }
-
-    // 倍速浮层：3×3 网格防横屏溢出（旧版 9 行竖列高约 400pt，横屏裁档位）；
-    // 选中纯 accent，点外关闭。倍速读写 coordinator 真实值，无本地副本脱节。
-    private var speedGrid: some View {
-            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
-                ForEach(PlayerPrefs.rateSteps, id: \.self) { r in
-                    Button {
-                        onInteract()
-                        coordinator.rate = r
-                        UserDefaults.standard.set(Double(r), forKey: "speed." + (title.components(separatedBy: "·").first?.trimmingCharacters(in: .whitespaces) ?? title))
-                        setSpeed(false)
-                    } label: {
-                        HStack(spacing: 2) {
-                            Text(String(format: "%.2gx", r)).monospacedDigit()
-                            if coordinator.rate == r {
-                                Image(systemName: "checkmark").font(.caption.bold())
-                            }
-                        }
-                        .font(.subheadline)
-                        .foregroundStyle(coordinator.rate == r ? .white : .primary)
-                        .frame(width: 72, height: 40)
-                        .background(coordinator.rate == r ? Theme.accent : Theme.accentSoft,
-                                    in: RoundedRectangle(cornerRadius: Theme.Radius.m))
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(PressableButtonStyle())
-                }
-            }
-    }
-
-    private var speedPopover: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("倍速").font(.footnote.bold()).foregroundStyle(.secondary)
-            ScrollView { speedGrid }
-                .frame(maxHeight: 320)
-        }
-        .padding(12)
-        .frame(width: 260)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: Theme.Radius.l))
-        .shadow(color: .black.opacity(0.25), radius: 16, y: 6)
-    }
-
-    private func setSpeed(_ open: Bool) {
-        withAnimation(Theme.Motion.base) { showSpeed = open }
     }
 
     private var windowSafeArea: UIEdgeInsets {

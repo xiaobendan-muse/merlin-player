@@ -643,7 +643,7 @@ private struct FSPlayerTrialView: View {
                 }
             } else {
                 FullscreenPlayerChrome(
-                    title: title, infoLine: nil, isLive: isLive,
+                    title: title, infoLine: infoLine, isLive: isLive,
                     playing: playing, isFavorite: isFavorite,
                     closeAsBack: closeExitsFullscreenOnly,
                     onClose: { close() },
@@ -855,7 +855,7 @@ private struct FSPlayerTrialView: View {
             }
             .frame(height: 44)
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, inline ? 4 : 16) // 外层已12，内嵌合计16与原生同边距
         .transition(.asymmetric(insertion: .move(edge: .bottom).combined(with: .opacity),
                                 removal: .move(edge: .bottom).combined(with: .opacity)))
     }
@@ -887,7 +887,7 @@ private struct FSPlayerTrialView: View {
             glassButton("arrow.up.left.and.arrow.down.right") { pokeControls(); onFullscreen() }
                 .accessibilityLabel("全屏")
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, 4) // 外层已12，合计16与原生同边距
         .transition(.asymmetric(insertion: .move(edge: .bottom).combined(with: .opacity),
                                 removal: .move(edge: .bottom).combined(with: .opacity)))
     }

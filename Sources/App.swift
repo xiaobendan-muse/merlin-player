@@ -1793,7 +1793,7 @@ struct DetailView: View {
                 // 系统返回又被藏，只剩边缘右滑）
                 .overlay(alignment: .topLeading) {
                     FloatingBackButton { dismissDetail() }
-                        .padding(.leading, 4).padding(.top, 0).zIndex(20)
+                        .padding(.leading, 4).padding(.top, 39) /*三钮再下移3pt中心61*/.zIndex(20)
                 }
             }
         }
