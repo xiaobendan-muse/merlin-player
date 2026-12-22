@@ -88,8 +88,8 @@ final class HistoryStore: ObservableObject {
     /// 合并卡删除删整组：只删胜出条同名旧条会立刻回落冒出来，
     /// 用户删了等于没删
     func removeMerged(_ e: HistoryEntry) {
-        let k = Self.normTitle(e.title)
-        entries.removeAll { Self.normTitle($0.title) == k }
+        // 删组不连带同组：只删这一条，同组其他来源保留（用户2026-12-22定）
+        entries.removeAll { $0.id == e.id }
         persist()
     }
     private func persist() {
@@ -121,7 +121,9 @@ final class HistoryStore: ObservableObject {
         guard let k = e.progressKey,
               let dict = UserDefaults.standard.dictionary(forKey: SettingsKey.progress)
                 as? [String: Int] else { return 0 }
-        return dict[k] ?? 0
+        if let exact = dict[k], exact > 0 { return exact }
+        // exact对不上旧key形态时用前缀兜底秒数，不许带0进详情续播失效
+        return progressSeconds(e) ?? 0
     }
     func progressSeconds(_ e: HistoryEntry) -> Int? {
         guard let dict = UserDefaults.standard.dictionary(forKey: SettingsKey.progress) as? [String: Int]
