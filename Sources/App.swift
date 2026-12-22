@@ -399,6 +399,7 @@ struct DetailLightStatusBar: UIViewControllerRepresentable {
         private static var activeControllers =
             NSHashTable<Controller>.weakObjects()
         override var preferredStatusBarStyle: UIStatusBarStyle { .lightContent }
+        override var prefersStatusBarHidden: Bool { !active }
         override func viewDidLoad() {
             super.viewDidLoad()
             view.isHidden = true
@@ -3340,6 +3341,7 @@ struct PlayerPage: View {
         .toolbarBackground((inlineEmbedded && !showFullscreen) ? .visible : .hidden, for: .navigationBar)
         .toolbarColorScheme((inlineEmbedded && !showFullscreen) ? .dark : nil, for: .navigationBar)
         .detailLightStatusBar(active: (inlineEmbedded && !showFullscreen))
+        .statusBarHidden(showFullscreen) // 内嵌全显时间/信号/电量，只有全屏隐藏
         .task {
             if let poster = (detail.poster?.isEmpty == false ? detail.poster : sourceItem?.poster) {
                 UserDefaults.standard.set(poster, forKey: "nowPlaying.artworkURL")

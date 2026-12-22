@@ -4881,6 +4881,7 @@ struct DirectPlayerPage: View {
         .toolbarBackground(inlineWindow ? .visible : .hidden, for: .navigationBar)
         .toolbarColorScheme(inlineWindow ? .dark : nil, for: .navigationBar)
         .detailLightStatusBar(active: inlineWindow)
+        .statusBarHidden(!inlineWindow) // 内嵌全显，只有全屏隐藏
         .onChange(of: showFullscreen) { shown in
             onFullscreenChange?(shown)
             OrientationResolver.inlineMode = !shown
