@@ -969,6 +969,7 @@ final class JSModuleHost {
                    let host = comps.host, !Self.isIPLiteral(host),
                    comps.port == nil || comps.port == 80 || comps.port == 443 {
                     comps.scheme = "https"
+                    if comps.port == 80 { comps.port = nil }
                     if let httpsURL = comps.url {
                         var retry = req
                         retry.url = httpsURL
