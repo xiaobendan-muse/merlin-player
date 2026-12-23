@@ -791,6 +791,18 @@ final class ModuleStore: ObservableObject {
         case skipped(existingVersion: String)
     }
 
+    /// 哈希版（drpy-/py-/maccms- 前缀，可带 v）：无大小序，代码不同即替换。
+    /// py/maccms 无真实版本号，旧版写死 1.0.0/maccms-1 同版吞更新，
+    /// 现与 drpy 同口径用内容哈希作版本。代价：哈希版无法区分新旧，
+    /// 订阅回退旧代码也会替换（与 drpy 既有取舍一致）；数字版的
+    /// 倒退保护不变（旧版数字重导仍跳过）。
+    static func isHashVersion(_ v: String) -> Bool {
+        var s = v.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if s.hasPrefix("v") { s.removeFirst() }
+        return s.hasPrefix("drpy-") || s.hasPrefix("py-")
+            || s.hasPrefix("maccms-")
+    }
+
     /// 版本比较：容忍 v 前缀、x.y.z、缺段补 0、非数字段按数字前缀+字符串兜底。
     /// 返回 -1（a<b）/ 0（相等）/ 1（a>b）。
     static func compareVersions(_ a: String, _ b: String) -> Int {
@@ -901,12 +913,10 @@ final class ModuleStore: ObservableObject {
                                incomingSubId: m.subscriptionId) else {
                 return .skipped(existingVersion: existing.version)
             }
-            // drpy 哈希版（drpy-<hash>）无大小序：代码不同即替换，
+            // 哈希版（drpy-/py-/maccms-）无大小序：代码不同即替换，
             // 不拿哈希字典序比新旧（夜社新哈希更小被永久跳过根因）
-            let hashVersion = { (v: String) in
-                v.lowercased().hasPrefix("drpy-") || v.lowercased().hasPrefix("vdrpy-")
-            }
-            let hashReplace = (hashVersion(existing.version) || hashVersion(incoming))
+            let hashReplace = (Self.isHashVersion(existing.version)
+                               || Self.isHashVersion(incoming))
                 && existing.code != m.code
             guard hashReplace || Self.compareVersions(existing.version, incoming) < 0 else {
                 // 同版订阅重导只补订阅归属（长按更新入口/同步删除），不换代码；旧版不认领
@@ -1116,7 +1126,8 @@ final class ModuleStore: ObservableObject {
                                           kind: "python",
                                           forcedId: "py." + base,
                                           forcedName: nil,
-                                          forcedVersion: "1.0.0")
+                                          forcedVersion: DrpyAdapter.hashVersion(
+                                              prefix: "py", seed: code))
             } catch {
                 throw JSError.message(Self.humanImportError(error))
             }
@@ -1403,7 +1414,10 @@ final class ModuleStore: ObservableObject {
                                   ext: entry.kind == "python" ? entry.ext : nil,
                                   forcedId: entry.kind == "python" ? "py." + entry.key : nil,
                                   forcedName: entry.kind == "python" ? entry.name : nil,
-                                  forcedVersion: entry.kind == "python" ? "1.0.0" : nil))
+                                  forcedVersion: entry.kind == "python"
+                                      ? DrpyAdapter.hashVersion(prefix: "py",
+                                                                seed: code)
+                                      : nil))
             } catch {
                 // 下载 transient 失败不计非 transient；maccms 不取
                 // outcome，下载失败在此不算失败（wrap 后 probe 判）
@@ -1514,11 +1528,19 @@ final class ModuleStore: ObservableObject {
                 result.failures.append("\(entry.name)：category \(cat) 不合法，已跳过")
                 continue
             }
-            if let existing = modules.first(where: { $0.id == eid }),
+            // 增量跳过须双侧看哈希版：存量是哈希版（drpy/py/maccms）、
+            // 清单是数字版时 compareVersions 会把哈希版判成更大而永久
+            // 跳过不下载；任一侧哈希版且版本串不同就必须下载走 upsert
+            // 代码比对，同串才可跳过。
+            let existingModule = modules.first(where: { $0.id == eid })
+            let hashMismatch = (Self.isHashVersion(existingModule?.version ?? "")
+                                || Self.isHashVersion(entry.version))
+                && existingModule?.version.lowercased()
+                    != entry.version.lowercased()
+            if let existing = existingModule,
                existing.subscriptionId == subId,
                Self.compareVersions(existing.version, entry.version) >= 0,
-               !(entry.version.lowercased().contains("drpy-")
-                 && existing.version.lowercased() != entry.version.lowercased()) {
+               !hashMismatch {
                 // 增量跳过不下载，但订阅换源（同 id 换直链）必须结授权账：
                 // 更新模块订阅直链、旧来源 grants 清空待重新点选，
                 // 不许跳过路径绕过授权绑来源

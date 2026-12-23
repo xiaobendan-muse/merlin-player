@@ -5284,6 +5284,11 @@ struct MerlinPlayerView: View {
     @State private var stallFired = false
     @StateObject private var coordinator = NativePlayerCoordinator()
     @State private var seekHint: String?
+    // 提示代次+手势守卫：同文案连发也重启消失计时（旧 .task(id:文案)
+    // 同文案不重启、手指未松 0.8s 消失闪烁）；裸 0.6s 定时器已删，
+    // 松手 bump 代次统一走 .task 兜底，不误清新提示。
+    @State private var seekHintGen = 0
+    @State private var seekHintHeld = false
     @State private var dragStartTime: Int?
     @State private var dragStartBrightness: CGFloat = 0.5
     @State private var dragStartVolume: Float = 0.5
@@ -5377,7 +5382,7 @@ struct MerlinPlayerView: View {
                            abs(value.translation.height) > abs(value.translation.width),
                            value.startLocation.y > gestureHeight * 0.55 {
                             gestureLocked = true; showControls = false
-                            seekHint = nil; dragStartTime = nil
+                            clearSeekHint(); dragStartTime = nil
                             return
                         }
                         // 进度条/底栏区域让行：外层横滑不在底部 150pt 内抢 seek（双 seek/底栏误 seek）
@@ -5392,22 +5397,22 @@ struct MerlinPlayerView: View {
                             var target = max(0, (dragStartTime ?? 0) + delta)
                             let end = coordinator.seekableEnd
                             if end > 0 { target = min(target, max(0, Int(end) - 1)) }
-                            seekHint = "\(delta >= 0 ? "+" : "")\(delta)s  \(fmt(target)) / \(coordinator.totalTime > 0 ? fmt(coordinator.totalTime) : "--:--")"
+                            showSeekHint("\(delta >= 0 ? "+" : "")\(delta)s  \(fmt(target)) / \(coordinator.totalTime > 0 ? fmt(coordinator.totalTime) : "--:--")", held: true)
                         } else if !brightnessVolumeGesture {
                             return
                         } else if value.startLocation.x < gestureWidth / 2 {
                             if dragStartTime == nil { dragStartBrightness = UIScreen.main.brightness; dragStartTime = -1 }
                             UIScreen.main.brightness = min(1, max(0, dragStartBrightness - dy / 300))
-                            seekHint = "亮度 \(Int(UIScreen.main.brightness * 100))%"
+                            showSeekHint("亮度 \(Int(UIScreen.main.brightness * 100))%", held: true)
                         } else {
                             if dragStartTime == nil { dragStartVolume = coordinator.volume; dragStartTime = -1 }
                             coordinator.volume = min(1, max(0, dragStartVolume - Float(dy) / 300))
-                            seekHint = "音量 \(Int(coordinator.volume * 100))%"
+                            showSeekHint("音量 \(Int(coordinator.volume * 100))%", held: true)
                         }
                     }
                     .onEnded { value in
                         if value.startLocation.y > gestureHeight - 150 {
-                            dragStartTime = nil; seekHint = nil
+                            dragStartTime = nil; clearSeekHint()
                             return
                         }
                         if abs(value.translation.width) > abs(value.translation.height),
@@ -5415,7 +5420,7 @@ struct MerlinPlayerView: View {
                             coordinator.seek(time: TimeInterval(max(0, start + Int(value.translation.width / 10))))
                         }
                         dragStartTime = nil
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { seekHint = nil }
+                        releaseSeekHint()
                     }
             )
             .simultaneousGesture(
@@ -5428,7 +5433,7 @@ struct MerlinPlayerView: View {
                             // 长按横滑调档 1.25–3×，松手恢复原倍速
                             coordinator.rate = PlayerGesturePrefs.adjustedRate(
                                 base: longPressRate, dx: drag?.translation.width ?? 0)
-                            seekHint = PlayerGesturePrefs.rateText(coordinator.rate)
+                            showSeekHint(PlayerGesturePrefs.rateText(coordinator.rate), held: true)
                         }
                     }
                     .onEnded { _ in endLongPress() }
@@ -5586,9 +5591,14 @@ struct MerlinPlayerView: View {
                 .environment(\.colorScheme, .dark)
         }
         .animation(Theme.Motion.fast, value: seekHint)
-        .task(id: seekHint) { // 提示自动消失兜底：手势取消/onEnded 不触发也不停留
+        .task(id: seekHintGen) { // 提示自动消失兜底：手势取消/onEnded 不触发也不停留
             guard seekHint != nil else { return }
             try? await Task.sleep(nanoseconds: 800_000_000)
+            // 手指未松（钳位/慢滑/长按倍速同文案）不消失；上限防手势取消后 held 卡死
+            var waits = 0
+            while seekHintHeld, waits < 50, !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 200_000_000); waits += 1
+            }
             if !Task.isCancelled { seekHint = nil }
         }
         .onChange(of: coordinator.currentTime) { t in
@@ -5756,8 +5766,7 @@ struct MerlinPlayerView: View {
             let back = PlayerGesturePrefs.doubleTapAction(x: x, width: width) == "seekBack"
             let target = max(0, coordinator.currentTime + (back ? -seekSeconds : seekSeconds))
             coordinator.seek(time: TimeInterval(target))
-            seekHint = "\(back ? "-" : "+")\(seekSeconds)s  \(fmt(target)) / \(coordinator.totalTime > 0 ? fmt(coordinator.totalTime) : "--:--")"
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { seekHint = nil }
+            showSeekHint("\(back ? "-" : "+")\(seekSeconds)s  \(fmt(target)) / \(coordinator.totalTime > 0 ? fmt(coordinator.totalTime) : "--:--")", held: false)
         case "fullscreen":
             if let onFullscreenTap { onFullscreenTap() } else { toggleOrientation() }
         case "off":
@@ -5772,7 +5781,17 @@ struct MerlinPlayerView: View {
         guard let prev = rateBeforeLongPress else { return }
         rateBeforeLongPress = nil
         coordinator.rate = prev
-        seekHint = nil
+        clearSeekHint()
+    }
+    private func showSeekHint(_ text: String, held: Bool) {
+        seekHint = text; seekHintHeld = held; seekHintGen += 1
+    }
+    private func clearSeekHint() {
+        seekHint = nil; seekHintHeld = false; seekHintGen += 1
+    }
+    /// 松手：重启消失计时（替代旧裸 0.6s 定时器，无 token 会误清新提示）
+    private func releaseSeekHint() {
+        seekHintHeld = false; seekHintGen += 1
     }
 
     private func closePanel() {

@@ -248,6 +248,11 @@ struct AetherTrialView: View {
     @State private var dragStartVolume: Float = 0.5
     @State private var verticalDragActive = false
     @State private var seekHintText: String? = nil
+    // 提示代次+手势守卫：同文案连发也重启消失计时（旧 .task(id:文案)
+    // 同文案不重启、手指未松 0.8s 消失闪烁）；裸 0.6s 定时器已删，
+    // 松手 bump 代次统一走 .task 兜底，不误清新提示。
+    @State private var seekHintGen = 0
+    @State private var seekHintHeld = false
     @State private var hintOnRight = false  // 手势指示对侧边，不被手指挡
     @State private var entryBrightness: CGFloat? = nil  // 进播放前亮度，退出恢复
     @State private var pos: Double = 0
@@ -382,7 +387,7 @@ struct AetherTrialView: View {
                             if !inline, v.translation.height < -48,
                                abs(v.translation.height) > abs(v.translation.width),
                                v.startLocation.y > geo.size.height * 0.55 {
-                                gestureLocked = true; showControls = false; seekHintText = nil
+                                gestureLocked = true; showControls = false; clearSeekHint()
                                 return
                             }
                             // 进度条/底栏区域让行：外层横滑不在底部 150pt 内抢 seek（双 seek/底栏误 seek）
@@ -398,7 +403,7 @@ struct AetherTrialView: View {
                                 if v.startLocation.x < geo.size.width / 2 {
                                     UIScreen.main.brightness = min(1, max(0, dragStartBrightness - v.translation.height / 300))
                                     hintOnRight = true
-                                    seekHintText = "亮度 \(Int(UIScreen.main.brightness * 100))%"
+                                    showSeekHint("亮度 \(Int(UIScreen.main.brightness * 100))%", held: true)
                                 } else {
                                     let vol = min(1, max(0, dragStartVolume - Float(v.translation.height) / 300))
                                     AetherSystemVolume.set(vol)
@@ -408,26 +413,26 @@ struct AetherTrialView: View {
                                         syncMuteSession()
                                     }
                                     hintOnRight = false
-                                    seekHintText = "音量 \(Int(vol * 100))%"
+                                    showSeekHint("音量 \(Int(vol * 100))%", held: true)
                                 }
                                 return
                             }
                             guard !isLive, dur > 0 else { return }
                             let target = min(max(pos + v.translation.width / 5, 0), dur)
                             let delta = Int(target - pos)
-                            seekHintText = "\(delta >= 0 ? "+" : "")\(delta)s  \(fmt(target)) / \(fmt(dur))"
+                            showSeekHint("\(delta >= 0 ? "+" : "")\(delta)s  \(fmt(target)) / \(fmt(dur))", held: true)
                         }
                         .onEnded { v in
                             defer { verticalDragActive = false }
-                            guard v.startLocation.y <= geo.size.height - 150 else { seekHintText = nil; return }
+                            guard v.startLocation.y <= geo.size.height - 150 else { clearSeekHint(); return }
                             if abs(v.translation.height) > abs(v.translation.width) {
-                                Task { try? await Task.sleep(nanoseconds: 600_000_000); seekHintText = nil }
+                                releaseSeekHint()
                                 return
                             }
-                            guard !isLive, dur > 0 else { seekHintText = nil; return }
+                            guard !isLive, dur > 0 else { clearSeekHint(); return }
                             let target = min(max(pos + v.translation.width / 5, 0), dur)
                             seekAndResume(target)
-                            Task { try? await Task.sleep(nanoseconds: 600_000_000); seekHintText = nil }
+                            releaseSeekHint()
                         })
                     .simultaneousGesture(
                         LongPressGesture(minimumDuration: 0.45)
@@ -439,7 +444,7 @@ struct AetherTrialView: View {
                                     rate = PlayerGesturePrefs.adjustedRate(
                                         base: longPressRate, dx: drag?.translation.width ?? 0)
                                     engine.setRate(rate)
-                                    seekHintText = PlayerGesturePrefs.rateText(rate)
+                                    showSeekHint(PlayerGesturePrefs.rateText(rate), held: true)
                                 }
                             }
                             .onEnded { _ in endLongPress() }
@@ -648,9 +653,14 @@ struct AetherTrialView: View {
         }
         .animation(AetherTheme.Motion.drawer, value: panel)
         .animation(AetherTheme.Motion.fast, value: seekHintText)
-            .task(id: seekHintText) {
+            .task(id: seekHintGen) { // 提示自动消失兜底：手势取消/onEnded 不触发也不停留
                 guard seekHintText != nil else { return }
                 try? await Task.sleep(nanoseconds: 800_000_000)
+                // 手指未松（钳位/慢滑/长按倍速同文案）不消失；上限防手势取消后 held 卡死
+                var waits = 0
+                while seekHintHeld, waits < 50, !Task.isCancelled {
+                    try? await Task.sleep(nanoseconds: 200_000_000); waits += 1
+                }
                 if !Task.isCancelled { seekHintText = nil }
             }
         .ignoresSafeArea(edges: inline ? [] : .all)
@@ -1928,8 +1938,7 @@ struct AetherTrialView: View {
             let back = PlayerGesturePrefs.doubleTapAction(x: x, width: width) == "seekBack"
             let target = min(max(pos + Double(back ? -seekSeconds : seekSeconds), 0), dur)
             seekAndResume(target)
-            seekHintText = "\(back ? "-" : "+")\(seekSeconds)s  \(fmt(target)) / \(fmt(dur))"
-            Task { try? await Task.sleep(nanoseconds: 600_000_000); seekHintText = nil }
+            showSeekHint("\(back ? "-" : "+")\(seekSeconds)s  \(fmt(target)) / \(fmt(dur))", held: false)
         case "fullscreen":
             onFullscreen()
         case "off":
@@ -1944,7 +1953,17 @@ struct AetherTrialView: View {
         rateBeforeLongPress = nil
         rate = prev
         engine?.setRate(prev)
-        seekHintText = nil
+        clearSeekHint()
+    }
+    private func showSeekHint(_ text: String, held: Bool) {
+        seekHintText = text; seekHintHeld = held; seekHintGen += 1
+    }
+    private func clearSeekHint() {
+        seekHintText = nil; seekHintHeld = false; seekHintGen += 1
+    }
+    /// 松手：重启消失计时（替代旧裸 0.6s 定时器，无 token 会误清新提示）
+    private func releaseSeekHint() {
+        seekHintHeld = false; seekHintGen += 1
     }
 
     @MainActor private func togglePlay() {

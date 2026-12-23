@@ -45,9 +45,7 @@ enum DrpyAdapter {
             body.replaceSubrange(range, with: "const __drpyExports =")
         }
         // 版本用代码哈希：订阅更新后能看出变化（旧版写死 1.0.0 永远同版）
-        var hash: UInt64 = 1469598103934665603
-        for byte in code.utf8 { hash ^= UInt64(byte); hash = hash &* 1099511628211 }
-        let versionJSON = jsonString("drpy-" + String(hash, radix: 16).prefix(8))
+        let versionJSON = jsonString(hashVersion(prefix: "drpy", seed: code))
         let idJSON = jsonString(id)
         let nameJSON = jsonString(name)
         let extJSON = jsonString(ext)
@@ -249,6 +247,14 @@ enum DrpyAdapter {
         """
     }
 
+    /// 无版本号形态（drpy/py/maccms）的版本：前缀 + 内容 FNV 哈希。
+    /// 无大小序，upsert 按「代码不同即替换」处理（见 ModuleStore.isHashVersion）。
+    static func hashVersion(prefix: String, seed: String) -> String {
+        var hash: UInt64 = 1469598103934665603
+        for byte in seed.utf8 { hash ^= UInt64(byte); hash = hash &* 1099511628211 }
+        return prefix + "-" + String(hash, radix: 16).prefix(8)
+    }
+
     private static func jsonString(_ s: String) -> String {
         guard let data = try? JSONSerialization.data(
             withJSONObject: s, options: [.fragmentsAllowed]),
@@ -262,6 +268,10 @@ enum DrpyAdapter {
         let apiJSON = jsonString(api)
         let idJSON = jsonString(id)
         let nameJSON = jsonString(name)
+        // 版本用 api+name 哈希（旧版写死 maccms-1，同 id 换 api 代码不同
+        // 也被同版跳过永久吞更新，与 drpy/py 哈希版同口径）
+        let versionJSON = jsonString(hashVersion(prefix: "maccms",
+                                                 seed: api + "|" + name))
         return """
         ;(function(){
           var API = \(apiJSON);
@@ -327,7 +337,7 @@ enum DrpyAdapter {
           globalThis.hawk = {
             apiVersion: 3,
             type: 'source',
-            meta: { id: \(idJSON), name: \(nameJSON), version: 'maccms-1' },
+            meta: { id: \(idJSON), name: \(nameJSON), version: \(versionJSON) },
             capabilities: ['home','category','search','detail','resolve'],
             home: async function(params){
               var r = await get({ac: 'list'});
