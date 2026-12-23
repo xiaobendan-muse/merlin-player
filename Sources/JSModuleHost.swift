@@ -926,6 +926,15 @@ final class JSModuleHost {
         ].contains(code)
     }
 
+    /// host 是不是 IP 字面量（IPv4 四段数字 / IPv6 带冒号）。
+    private static func isIPLiteral(_ host: String) -> Bool {
+        if host.contains(":") { return true }
+        let parts = host.split(separator: ".")
+        return parts.count == 4 && parts.allSatisfy { part in
+            !part.isEmpty && part.allSatisfy(\.isNumber)
+        }
+    }
+
     private static let sharedHTTPSession: URLSession = {
         let config = URLSessionConfiguration.default
         config.httpShouldSetCookies = true
@@ -951,17 +960,25 @@ final class JSModuleHost {
                 // http 站安全连接被拦：升 https 同地址重试一次
                 // （大师兄影视 http 主机真机报 ATS，模块内还把 https 改回 http，
                 // 宿主层升协议是唯一能绕开的路；只重试一次，不循环）
+                // 升 https 只对域名+默认端口：IP 字面量或非默认端口多半是
+                // 明文服务口（如橘汁 18004），升 https 必挂证书错 -1200
+                // 还盖住原始 http 失败（2026-12-23 真机案）。
                 if Self.isSecureConnectionError(err),
                    var comps = req.url.flatMap({ URLComponents(url: $0, resolvingAgainstBaseURL: false) }),
-                   comps.scheme?.lowercased() == "http" {
+                   comps.scheme?.lowercased() == "http",
+                   let host = comps.host, !Self.isIPLiteral(host),
+                   comps.port == nil || comps.port == 80 || comps.port == 443 {
                     comps.scheme = "https"
                     if let httpsURL = comps.url {
                         var retry = req
                         retry.url = httpsURL
                         session.dataTask(with: retry) { data2, resp2, err2 in
                             if let err2 {
+                                // 重试也失败报原始 http 错误，不让 https
+                                // 的证书错盖住真病因。
+                                _ = err2
                                 completion(Self.chineseNetError(
-                                    err2, host: httpsURL.host), nil)
+                                    err, host: req.url?.host), nil)
                                 return
                             }
                             Self.finishHTTP(o: o, urlStr: httpsURL.absoluteString,
